@@ -1,3 +1,4 @@
+import { consultantHistory } from './context.ts';
 import { ConsultantResponseUnavailable, generateConsultantReply } from './response.ts';
 import { CONSULTANT_DIRECTORY_BY_ID } from '../_shared/consultant-directory.ts';
 import { OpenAI } from 'https://deno.land/x/openai@v4.68.1/mod.ts';
@@ -72,6 +73,14 @@ Deno.serve(async (req) => {
     if (existingRequest && (existingRequest.service_id !== serviceId || existingRequest.audience !== audience || existingRequest.message_text !== message)) return json({ error: 'This request id is already bound to a different consultant message or audience' }, 409);
     if (existingRequest?.status === 'answered' || existingRequest?.status === 'assumes_care') return json({ message: existingRequest.response, disposition: existingRequest.disposition, orderId: existingRequest.consult_order_id, requestId: existingRequest.id, idempotent: true });
 
+    const { data: priorOrder, error: priorOrderError } = await admin.from('consultant_requests').select('consult_order_id').eq('assignment_id', payload.assignmentId).eq('service_id', serviceId).eq('audience', audience).not('consult_order_id', 'is', null).neq('status', 'failed').order('created_at', { ascending: true }).limit(1).maybeSingle();
+    if (priorOrderError) throw priorOrderError;
+    const { data: thread, error: threadError } = await admin.from('consultant_chat_messages')
+      .select('role, content').eq('assignment_id', payload.assignmentId)
+      .eq('service_id', serviceId).eq('audience', audience)
+      .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(40);
+    if (threadError) throw threadError;
+
     requestCreatedHere = !existingRequest;
     const { data: consultRequest, error: requestError } = await admin.from('consultant_requests').upsert({ assignment_id: payload.assignmentId, patient_id: patientId, room_id: roomId, service_id: serviceId, service_label: service.label, audience, message_text: message || clinicalQuestion, specialty, summary, clinical_question: clinicalQuestion, reason, urgency, client_request_id: request.clientRequestId, status: 'requested' }, { onConflict: 'assignment_id,client_request_id' }).select('id').single();
     if (requestError) throw requestError;
@@ -82,12 +91,16 @@ Deno.serve(async (req) => {
       model: getOpenAIModel('chat'), max_completion_tokens: maxCompletionTokens, response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: behavior },
+        { role: 'system', content: `Trusted application state (not clinical findings): ${JSON.stringify({
+          routing: { serviceId, serviceLabel: service.label, audience },
+          linkedConsultOrder: priorOrder?.consult_order_id ? { exists: true, id: priorOrder.consult_order_id } : { exists: false },
+        })}` },
+        ...consultantHistory(thread ?? []),
         { role: 'user', content: JSON.stringify({ routing: { serviceId, serviceLabel: service.label, audience }, message }) },
       ],
     }));
     const answer = reply.message;
     const disposition = reply.disposition;
-    const { data: priorOrder } = await admin.from('consultant_requests').select('consult_order_id').eq('assignment_id', payload.assignmentId).eq('service_id', serviceId).eq('audience', audience).not('consult_order_id', 'is', null).neq('status', 'failed').order('created_at', { ascending: true }).limit(1).maybeSingle();
     let order = priorOrder?.consult_order_id ? { id: priorOrder.consult_order_id } : null;
     let orderError: { message: string } | null = null;
     if (!order) {
