@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Send, Loader2, User2, Wand2, ExternalLink, Stethoscope, ChevronDown, ChevronUp, Lightbulb } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { findPersistedNurseReply, runRecoverableNurseTurn } from '../lib/nurseTurnRecovery';
 import { resolveAssignmentRoom } from '../lib/assignmentBaseline';
 import { useNavigate } from 'react-router-dom';
 import { savedCompletedAtFrom } from '../lib/completionTimestamp';
@@ -150,6 +151,8 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
   const navigate = useNavigate();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
+  const [nurseReplyError, setNurseReplyError] = useState<string | null>(null);
+  const [retryNurseTurn, setRetryNurseTurn] = useState<{ message: string; saved: boolean; studentMessageId?: string } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isCompleting, setIsCompleting] = useState(false);
   const [status, setStatus] = useState(assignmentStatus);
@@ -600,66 +603,71 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
     }
   }, [assignmentId, queueMessageForDisplay, initializeChat]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!input.trim() || isLoading || !assignmentId || status === 'completed') return;
-
-    const userMessage = input.trim();
-    setInput('');
+  const submitNurseTurn = async (userMessage: string, alreadySaved = false, persistedMessageId?: string) => {
+    if (isLoading || isCompleting || !assignmentId || status === 'completed') return;
+    let saved = alreadySaved;
+    let studentMessageId = persistedMessageId;
     setIsLoading(true);
-
+    setNurseReplyError(null);
+    setRetryNurseTurn(null);
     try {
-      // Insert the student's message
-      const { data: insertedStudentMessage, error: insertError } = await supabase
-        .from('chat_messages')
-        .insert([
-          {
-            assignment_id: assignmentId,
-            role: 'student',
-            content: userMessage
+      await runRecoverableNurseTurn({
+        alreadySaved,
+        save: async () => {
+          const { data, error } = await supabase.from('chat_messages')
+            .insert([{ assignment_id: assignmentId, role: 'student', content: userMessage }]).select();
+          if (error) throw error;
+          if (!data?.length) throw new Error('Student message could not be saved');
+          studentMessageId = data[0].id;
+          queueMessageForDisplay(data[0], { simulateDelay: false });
+        },
+        onSaved: () => { saved = true; },
+        reply: async () => {
+          // Read the durable timeline instead of racing the asynchronous UI
+          // queue. A lost HTTP response may already have persisted a reply.
+          const { data: history, error: historyError } = await supabase.from('chat_messages')
+            .select('*').eq('assignment_id', assignmentId).order('created_at', { ascending: true });
+          if (historyError) throw historyError;
+          const timeline = history ?? [];
+          const persistedReply = findPersistedNurseReply(timeline, studentMessageId);
+          if (alreadySaved && persistedReply) {
+            queueMessageForDisplay(persistedReply, { simulateDelay: false });
+            return;
           }
-        ])
-        .select();
-
-      if (insertError) throw insertError;
-      
-      // Manually add the student message to state
-      if (insertedStudentMessage && insertedStudentMessage.length > 0) {
-        queueMessageForDisplay(insertedStudentMessage[0], { simulateDelay: false });
-      }
-
-      // Get the system prompt for context
-      const systemPrompt = await generateInitialPrompt(roomNumber);
-      if (!systemPrompt) {
-        throw new Error('Failed to generate system prompt');
-      }
-
-      // Get AI response with full context including system prompt
-      const { data: aiResponse, error: aiError } = await supabase.functions.invoke<ChatFunctionResponse>('chat', {
-        body: { 
-          assignmentId,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            ...messagesRef.current.map(m => ({
-              role: m.role === 'student' ? 'user' : 'assistant',
-              content: m.content
-            })),
-            { role: 'user', content: userMessage }
-          ]
-        }
+          const systemPrompt = await generateInitialPrompt(roomNumber);
+          if (!systemPrompt) throw new Error('Failed to generate system prompt');
+          const { data: aiResponse, error: aiError } = await supabase.functions.invoke<ChatFunctionResponse>('chat', {
+            body: {
+              assignmentId,
+              messages: [
+                { role: 'system', content: systemPrompt },
+                ...timeline.map(m => ({ role: m.role === 'student' ? 'user' : 'assistant', content: m.content })),
+              ],
+            },
+          });
+          if (aiError) throw aiError;
+          if (!aiResponse?.chatMessage) throw new Error('Assistant response missing chat message');
+          queueMessageForDisplay(aiResponse.chatMessage);
+        },
       });
-
-      if (aiError) throw aiError;
-      if (!aiResponse?.chatMessage) {
-        throw new Error('Assistant response missing chat message');
-      }
-      
-      queueMessageForDisplay(aiResponse.chatMessage);
     } catch (error) {
       console.error('Error in chat:', error);
+      if (!saved) setInput(userMessage);
+      setRetryNurseTurn({ message: userMessage, saved, studentMessageId });
+      setNurseReplyError(saved
+        ? 'Your message was saved, but the nurse reply could not be loaded. Retry the reply without resending your message.'
+        : 'Your message could not be saved. Your draft has been restored; check your connection and try again.');
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!input.trim() || isLoading || isCompleting || !assignmentId || status === 'completed') return;
+    const userMessage = input.trim();
+    setInput('');
+    await submitNurseTurn(userMessage);
   };
 
   const completeAssignment = async () => {
@@ -983,6 +991,10 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
         </div>
       </div>
 
+      {nurseReplyError && <div role="alert" className="border-t bg-red-50 px-4 py-3 text-sm text-red-800">
+        <p>{nurseReplyError}</p>
+        {retryNurseTurn?.saved && <button type="button" disabled={isLoading || isCompleting || status === 'completed'} onClick={() => { void submitNurseTurn(retryNurseTurn.message, true, retryNurseTurn.studentMessageId); }} className="mt-2 font-semibold underline disabled:opacity-50">Retry nurse reply</button>}
+      </div>}
       <form onSubmit={handleSubmit} className="p-4 border-t">
         <div className="flex space-x-2">
           <input
@@ -995,6 +1007,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
           />
           <button
             type="submit"
+            aria-label="Send nurse message"
             disabled={isLoading || isCompleting || status === 'completed'}
             className="p-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50"
           >
