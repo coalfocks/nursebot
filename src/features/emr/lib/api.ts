@@ -1323,6 +1323,30 @@ export const emrApi = {
 
   async addOrder(order: MedicalOrder, roomId?: number | null): Promise<MedicalOrder | null> {
     const overrideScope = deriveScope(order.overrideScope, order.assignmentId, order.roomId ?? roomId ?? null);
+    // Legacy ordered_by is a display/actor-role label, not an immutable audit
+    // identity. Capture a learner label only from the authenticated owner of
+    // this assignment; a chart's attending name is not the placing learner.
+    let orderedBy: string | null = order.orderedBy || null;
+    if (overrideScope === 'assignment' && order.assignmentId) {
+      orderedBy = null;
+      try {
+        const { data: auth, error: authError } = await supabase.auth.getUser();
+        if (!authError && auth.user) {
+          const { data: profile, error: profileError } = await supabase.from('profiles')
+            .select('role').eq('id', auth.user.id).maybeSingle();
+          if (!profileError && (profile?.role === 'student' || profile?.role === 'test_user')) {
+            const { data: assignment, error: assignmentError } = await supabase.from('student_room_assignments')
+              .select('student_id').eq('id', order.assignmentId).maybeSingle();
+            if (!assignmentError && assignment?.student_id === auth.user.id) orderedBy = 'Student';
+          } else if (!profileError && (profile?.role === 'school_admin' || profile?.role === 'super_admin')) {
+            // Preserve existing administrator/authored-order display semantics.
+            orderedBy = order.orderedBy || null;
+          }
+        }
+      } catch (error) {
+        console.error('Could not capture order actor label', error);
+      }
+    }
     const { data, error } = await supabase.from('medical_orders').insert({
       patient_id: order.patientId,
       assignment_id: order.assignmentId ?? null,
@@ -1335,7 +1359,7 @@ export const emrApi = {
       dose: order.dose,
       priority: order.priority,
       status: order.status,
-      ordered_by: order.orderedBy,
+      ordered_by: orderedBy,
       order_time: order.orderTime,
       scheduled_time: order.scheduledTime,
       instructions: order.instructions,
