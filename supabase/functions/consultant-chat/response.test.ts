@@ -10,9 +10,9 @@ Deno.test('rejects truncated, empty, missing and invalid clinical envelopes', ()
 });
 Deno.test('regenerates incomplete output once with bounded increased budget', async () => {
   const budgets: number[] = [];
-  const reply = await generateConsultantReply(async (budget) => {
+  const reply = await generateConsultantReply((budget) => {
     budgets.push(budget);
-    return budgets.length === 1 ? completion('', 'length') : completion(valid);
+    return Promise.resolve(budgets.length === 1 ? completion('', 'length') : completion(valid));
   });
   assertEquals(budgets, [2048, 4096]);
   assertEquals(reply.message, 'Please assess now.');
