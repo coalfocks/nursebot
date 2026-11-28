@@ -1,3 +1,4 @@
+import { ConsultantResponseUnavailable, generateConsultantReply } from './response.ts';
 import { CONSULTANT_DIRECTORY_BY_ID } from '../_shared/consultant-directory.ts';
 import { OpenAI } from 'https://deno.land/x/openai@v4.68.1/mod.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
@@ -77,17 +78,15 @@ Deno.serve(async (req) => {
     createdRequestId = consultRequest.id;
 
     const openai = new OpenAI({ apiKey: Deno.env.get('OPENAI_API_KEY') });
-    const completion = await openai.chat.completions.create({
-      model: getOpenAIModel('chat'), max_completion_tokens: 500, response_format: { type: 'json_object' },
+    const reply = await generateConsultantReply((maxCompletionTokens) => openai.chat.completions.create({
+      model: getOpenAIModel('chat'), max_completion_tokens: maxCompletionTokens, response_format: { type: 'json_object' },
       messages: [
-          { role: 'system', content: behavior },
+        { role: 'system', content: behavior },
         { role: 'user', content: JSON.stringify({ routing: { serviceId, serviceLabel: service.label, audience }, message }) },
       ],
-    });
-    const parsed = record(JSON.parse(completion.choices[0]?.message?.content ?? '{}'));
-    const answer = typeof parsed.message === 'string' ? parsed.message.trim() : '';
-    if (!answer) throw new Error('Consultant response was empty');
-    const disposition = parsed.disposition === 'assumes_care' ? 'assumes_care' : 'routine_review';
+    }));
+    const answer = reply.message;
+    const disposition = reply.disposition;
     const { data: priorOrder } = await admin.from('consultant_requests').select('consult_order_id').eq('assignment_id', payload.assignmentId).eq('service_id', serviceId).eq('audience', audience).not('consult_order_id', 'is', null).neq('status', 'failed').order('created_at', { ascending: true }).limit(1).maybeSingle();
     let order = priorOrder?.consult_order_id ? { id: priorOrder.consult_order_id } : null;
     let orderError: { message: string } | null = null;
@@ -123,6 +122,6 @@ Deno.serve(async (req) => {
       if (createdOrderId) await admin.from('medical_orders').delete().eq('id', createdOrderId);
       await admin.from('consultant_requests').update({ status: 'failed' }).eq('id', createdRequestId);
     }
-    return json({ error: error instanceof Error ? error.message : 'Consultant response failed' }, 500);
+    return json({ error: error instanceof Error ? error.message : 'Consultant response failed', ...(error instanceof ConsultantResponseUnavailable ? { code: 'CONSULTANT_RESPONSE_UNAVAILABLE', retryable: true } : {}) }, error instanceof ConsultantResponseUnavailable ? 502 : 500);
   }
 });
