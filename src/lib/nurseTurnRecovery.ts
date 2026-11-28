@@ -1,12 +1,15 @@
 /** Retry the response step without persisting an already-saved student turn twice. */
 export async function runRecoverableNurseTurn<T>(options: {
   alreadySaved: boolean;
+  isCurrent?: () => boolean;
   save: () => Promise<void>;
   reply: () => Promise<T>;
   onSaved: () => void;
-}): Promise<T> {
+}): Promise<T | undefined> {
+  if (options.isCurrent && !options.isCurrent()) return;
   if (!options.alreadySaved) {
     await options.save();
+    if (options.isCurrent && !options.isCurrent()) return;
     options.onSaved();
   }
   return options.reply();

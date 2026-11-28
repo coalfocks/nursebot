@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Send, Loader2, User2, Wand2, ExternalLink, Stethoscope, ChevronDown, ChevronUp, Lightbulb } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { findPersistedNurseReply, runRecoverableNurseTurn } from '../lib/nurseTurnRecovery';
+import { useNurseTurnScope } from '../hooks/useNurseTurnScope';
 import { resolveAssignmentRoom } from '../lib/assignmentBaseline';
 import { useNavigate } from 'react-router-dom';
 import { savedCompletedAtFrom } from '../lib/completionTimestamp';
@@ -151,9 +152,16 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
   const navigate = useNavigate();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
-  const [nurseReplyError, setNurseReplyError] = useState<string | null>(null);
-  const [retryNurseTurn, setRetryNurseTurn] = useState<{ message: string; saved: boolean; studentMessageId?: string } | null>(null);
+  const [nurseReplyError, setNurseReplyError] = useState<{ assignmentId: string; message: string } | null>(null);
+  const [retryNurseTurn, setRetryNurseTurn] = useState<{ assignmentId: string; message: string; saved: boolean; studentMessageId?: string } | null>(null);
+  const { capture: captureNurseScope, isCurrent: isNurseScopeCurrent } = useNurseTurnScope(assignmentId);
   const [isLoading, setIsLoading] = useState(false);
+  useEffect(() => {
+    setNurseReplyError(null);
+    setRetryNurseTurn(null);
+    setInput('');
+    setIsLoading(false);
+  }, [assignmentId]);
   const [isCompleting, setIsCompleting] = useState(false);
   const [status, setStatus] = useState(assignmentStatus);
   const [isAssistantTyping, setIsAssistantTyping] = useState(false);
@@ -215,6 +223,8 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
 
   const queueMessageForDisplay = useCallback(
     (message: ChatMessage, options: { simulateDelay?: boolean } = {}) => {
+      const messageScope = captureNurseScope();
+      if (!isNurseScopeCurrent(messageScope) || message.assignment_id !== assignmentId) return;
       const messageKey = getMessageKey(message);
 
       if (
@@ -225,9 +235,11 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
       }
 
       const addMessageToState = () => {
+        if (!isNurseScopeCurrent(messageScope)) return;
         messageTimeoutsRef.current.delete(messageKey);
         messageIdsRef.current.add(messageKey);
         setMessages(prev => {
+          if (!isNurseScopeCurrent(messageScope)) return prev;
           if (prev.some(existing => getMessageKey(existing) === messageKey)) {
             return prev;
           }
@@ -271,7 +283,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
 
       addMessageToState();
     },
-    []
+    [assignmentId, captureNurseScope, isNurseScopeCurrent]
   );
 
   const fetchMessages = useCallback(async () => {
@@ -359,6 +371,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
   useEffect(() => {
     const timeouts = messageTimeoutsRef.current;
     const pendingMessages = pendingAssistantMessagesRef.current;
+    setIsAssistantTyping(false);
 
     return () => {
       timeouts.forEach(timeoutId => {
@@ -367,7 +380,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
       timeouts.clear();
       pendingMessages.clear();
     };
-  }, []);
+  }, [assignmentId]);
 
   useEffect(() => {
     let isActive = true;
@@ -605,6 +618,9 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
 
   const submitNurseTurn = async (userMessage: string, alreadySaved = false, persistedMessageId?: string) => {
     if (isLoading || isCompleting || !assignmentId || status === 'completed') return;
+    const capturedAssignmentId = assignmentId;
+    const requestScope = captureNurseScope();
+    const isCurrent = () => isNurseScopeCurrent(requestScope);
     let saved = alreadySaved;
     let studentMessageId = persistedMessageId;
     setIsLoading(true);
@@ -613,9 +629,11 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
     try {
       await runRecoverableNurseTurn({
         alreadySaved,
+        isCurrent,
         save: async () => {
           const { data, error } = await supabase.from('chat_messages')
-            .insert([{ assignment_id: assignmentId, role: 'student', content: userMessage }]).select();
+            .insert([{ assignment_id: capturedAssignmentId, role: 'student', content: userMessage }]).select();
+          if (!isCurrent()) return;
           if (error) throw error;
           if (!data?.length) throw new Error('Student message could not be saved');
           studentMessageId = data[0].id;
@@ -623,10 +641,12 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
         },
         onSaved: () => { saved = true; },
         reply: async () => {
+          if (!isCurrent()) return;
           // Read the durable timeline instead of racing the asynchronous UI
           // queue. A lost HTTP response may already have persisted a reply.
           const { data: history, error: historyError } = await supabase.from('chat_messages')
-            .select('*').eq('assignment_id', assignmentId).order('created_at', { ascending: true });
+            .select('*').eq('assignment_id', capturedAssignmentId).order('created_at', { ascending: true });
+          if (!isCurrent()) return;
           if (historyError) throw historyError;
           const timeline = history ?? [];
           const persistedReply = findPersistedNurseReply(timeline, studentMessageId);
@@ -635,30 +655,33 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
             return;
           }
           const systemPrompt = await generateInitialPrompt(roomNumber);
+          if (!isCurrent()) return;
           if (!systemPrompt) throw new Error('Failed to generate system prompt');
           const { data: aiResponse, error: aiError } = await supabase.functions.invoke<ChatFunctionResponse>('chat', {
             body: {
-              assignmentId,
+              assignmentId: capturedAssignmentId,
               messages: [
                 { role: 'system', content: systemPrompt },
                 ...timeline.map(m => ({ role: m.role === 'student' ? 'user' : 'assistant', content: m.content })),
               ],
             },
           });
+          if (!isCurrent()) return;
           if (aiError) throw aiError;
           if (!aiResponse?.chatMessage) throw new Error('Assistant response missing chat message');
           queueMessageForDisplay(aiResponse.chatMessage);
         },
       });
     } catch (error) {
+      if (!isCurrent()) return;
       console.error('Error in chat:', error);
       if (!saved) setInput(userMessage);
-      setRetryNurseTurn({ message: userMessage, saved, studentMessageId });
-      setNurseReplyError(saved
+      setRetryNurseTurn({ assignmentId: capturedAssignmentId, message: userMessage, saved, studentMessageId });
+      setNurseReplyError({ assignmentId: capturedAssignmentId, message: saved
         ? 'Your message was saved, but the nurse reply could not be loaded. Retry the reply without resending your message.'
-        : 'Your message could not be saved. Your draft has been restored; check your connection and try again.');
+        : 'Your message could not be saved. Your draft has been restored; check your connection and try again.' });
     } finally {
-      setIsLoading(false);
+      if (isCurrent()) setIsLoading(false);
     }
   };
 
@@ -991,9 +1014,9 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
         </div>
       </div>
 
-      {nurseReplyError && <div role="alert" className="border-t bg-red-50 px-4 py-3 text-sm text-red-800">
-        <p>{nurseReplyError}</p>
-        {retryNurseTurn?.saved && <button type="button" disabled={isLoading || isCompleting || status === 'completed'} onClick={() => { void submitNurseTurn(retryNurseTurn.message, true, retryNurseTurn.studentMessageId); }} className="mt-2 font-semibold underline disabled:opacity-50">Retry nurse reply</button>}
+      {nurseReplyError && nurseReplyError.assignmentId === assignmentId && <div role="alert" className="border-t bg-red-50 px-4 py-3 text-sm text-red-800">
+        <p>{nurseReplyError.message}</p>
+        {retryNurseTurn && retryNurseTurn.assignmentId === assignmentId && retryNurseTurn.saved && <button type="button" disabled={isLoading || isCompleting || status === 'completed'} onClick={() => { void submitNurseTurn(retryNurseTurn.message, true, retryNurseTurn.studentMessageId); }} className="mt-2 font-semibold underline disabled:opacity-50">Retry nurse reply</button>}
       </div>}
       <form onSubmit={handleSubmit} className="p-4 border-t">
         <div className="flex space-x-2">
