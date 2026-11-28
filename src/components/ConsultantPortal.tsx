@@ -1,7 +1,8 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Send, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { ConsultantAudience, ConsultantService, CONSULTANT_DIRECTORY, CONSULTANT_DIRECTORY_BY_ID, searchConsultants } from '../lib/consultantDirectory';
+import { ConsultantAudience, ConsultantService, CONSULTANT_DIRECTORY_BY_ID, searchConsultants } from '../lib/consultantDirectory';
 
 type Props = { assignmentId: string; open: boolean; onClose: () => void };
 export type ConsultantMessage = {
@@ -46,7 +47,7 @@ export function ConsultantPortal({ assignmentId, open, onClose }: Props) {
     setError(null); setDisposition(null); setLoadingHistory(true);
     setAudience(''); setServiceId(''); setSearch(''); setClientRequestId(null);
     void (async () => {
-      const { data, error: loadError } = await (supabase as any).from('consultant_chat_messages')
+      const { data, error: loadError } = await (supabase as SupabaseClient).from('consultant_chat_messages')
         .select('id, role, content, created_at, service_id, service_label, audience, request_id')
         .eq('assignment_id', assignmentId).order('created_at').order('id');
       if (epoch !== historyEpoch.current) return;
@@ -143,5 +144,3 @@ export function ConsultantPortal({ assignmentId, open, onClose }: Props) {
     </div>
   </div>;
 }
-
-export { CONSULTANT_DIRECTORY };
