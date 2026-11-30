@@ -1,3 +1,6 @@
+import { consultantHistory } from './context.ts';
+import { ConsultantResponseUnavailable, generateConsultantReply } from './response.ts';
+import { CONSULTANT_DIRECTORY_BY_ID } from '../_shared/consultant-directory.ts';
 import { OpenAI } from 'https://deno.land/x/openai@v4.68.1/mod.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { corsHeaders } from '../_shared/cors.ts';
@@ -18,70 +21,7 @@ type ConsultantRequest = {
   clientRequestId?: string;
 };
 type Payload = { assignmentId?: string; request?: ConsultantRequest };
-const SPECIALTIES = new Set([
-  'Attending', 'Medicine', 'Surgery', 'Pediatrics', 'OB/GYN', 'Cardiology',
-  'ICU', 'Neurology', 'Nephrology', 'Infectious Disease', 'Orthopedics', 'ENT',
-  'Anesthesiology', 'Endocrinology', 'Hematology', 'Toxicology',
-  'Pediatric Hepatology', 'Pediatric Cardiology', 'Pediatric Surgery',
-  'Pediatric Emergency Medicine', 'Oncology', 'Pulmonology', 'Gastroenterology',
-]);
-const DIRECTORY: Record<string, { label: string; audience: 'adult' | 'pediatric'; aliases: string[] }> = {
-  'adult-attending': { label: 'Attending / Hospital Medicine', audience: 'adult', aliases: ['attending', 'hospitalist', 'medicine'] },
-  'adult-critical-care': { label: 'Adult Critical Care / ICU', audience: 'adult', aliases: ['icu'] },
-  'adult-cardiology': { label: 'Cardiology', audience: 'adult', aliases: ['heart'] },
-  'adult-interventional-cardiology': { label: 'Interventional Cardiology', audience: 'adult', aliases: ['cath'] },
-  'adult-pulmonology': { label: 'Pulmonology', audience: 'adult', aliases: ['lung'] },
-  'adult-gastroenterology': { label: 'Gastroenterology', audience: 'adult', aliases: ['gi'] },
-  'adult-nephrology': { label: 'Nephrology', audience: 'adult', aliases: ['kidney'] },
-  'adult-infectious-disease': { label: 'Infectious Disease', audience: 'adult', aliases: ['id'] },
-  'adult-endocrinology': { label: 'Endocrinology', audience: 'adult', aliases: ['diabetes'] },
-  'adult-neurology': { label: 'Neurology', audience: 'adult', aliases: ['neuro'] },
-  'adult-hematology-oncology': { label: 'Hematology / Oncology', audience: 'adult', aliases: ['heme', 'oncology'] },
-  'adult-rheumatology': { label: 'Rheumatology', audience: 'adult', aliases: ['rheum'] },
-  'adult-general-surgery': { label: 'General Surgery', audience: 'adult', aliases: ['surgery'] },
-  'adult-colorectal-surgery': { label: 'Colorectal Surgery', audience: 'adult', aliases: ['colorectal'] },
-  'adult-neurosurgery': { label: 'Neurosurgery', audience: 'adult', aliases: [] },
-  'adult-orthopedic-surgery': { label: 'Orthopedic Surgery', audience: 'adult', aliases: ['orthopedics'] },
-  'adult-vascular-surgery': { label: 'Vascular Surgery', audience: 'adult', aliases: ['vascular'] },
-  'adult-cardiothoracic-surgery': { label: 'Cardiothoracic Surgery', audience: 'adult', aliases: ['ct surgery'] },
-  'adult-trauma-surgery': { label: 'Trauma Surgery', audience: 'adult', aliases: ['trauma'] },
-  'adult-urology': { label: 'Urology', audience: 'adult', aliases: ['uro'] },
-  'adult-otolaryngology': { label: 'Otolaryngology (ENT)', audience: 'adult', aliases: ['ent'] },
-  'adult-ophthalmology': { label: 'Ophthalmology', audience: 'adult', aliases: ['eye'] },
-  'adult-psychiatry': { label: 'Psychiatry', audience: 'adult', aliases: [] },
-  'adult-anesthesia-pain': { label: 'Anesthesiology / Pain', audience: 'adult', aliases: ['anesthesia', 'pain'] },
-  'adult-ob-gyn': { label: 'OB/GYN', audience: 'adult', aliases: ['obgyn'] },
-  'adult-mfm': { label: 'Maternal-Fetal Medicine', audience: 'adult', aliases: ['mfm'] },
-  'adult-palliative-care': { label: 'Palliative Care', audience: 'adult', aliases: ['palliative'] },
-  'adult-radiology': { label: 'Radiology', audience: 'adult', aliases: ['imaging'] },
-  'adult-interventional-radiology': { label: 'Interventional Radiology', audience: 'adult', aliases: ['ir'] },
-  'adult-transfusion-medicine': { label: 'Transfusion Medicine', audience: 'adult', aliases: ['blood bank'] },
-  'pediatric-hospital-medicine': { label: 'Pediatric Hospital Medicine', audience: 'pediatric', aliases: ['pediatrics', 'peds'] },
-  'pediatric-critical-care': { label: 'Pediatric Critical Care / PICU', audience: 'pediatric', aliases: ['picu'] },
-  'pediatric-neonatology': { label: 'Neonatology / NICU', audience: 'pediatric', aliases: ['nicu'] },
-  'pediatric-cardiology': { label: 'Pediatric Cardiology', audience: 'pediatric', aliases: ['peds cardiology'] },
-  'pediatric-pulmonology': { label: 'Pediatric Pulmonology', audience: 'pediatric', aliases: [] },
-  'pediatric-gastroenterology': { label: 'Pediatric Gastroenterology / GI', audience: 'pediatric', aliases: ['peds gi'] },
-  'pediatric-nephrology': { label: 'Pediatric Nephrology', audience: 'pediatric', aliases: [] },
-  'pediatric-infectious-disease': { label: 'Pediatric Infectious Disease', audience: 'pediatric', aliases: ['peds id'] },
-  'pediatric-endocrinology': { label: 'Pediatric Endocrinology', audience: 'pediatric', aliases: [] },
-  'pediatric-neurology': { label: 'Pediatric Neurology', audience: 'pediatric', aliases: [] },
-  'pediatric-hematology-oncology': { label: 'Pediatric Hematology / Oncology', audience: 'pediatric', aliases: ['pediatric oncology'] },
-  'pediatric-rheumatology': { label: 'Pediatric Rheumatology', audience: 'pediatric', aliases: [] },
-  'pediatric-general-surgery': { label: 'Pediatric General Surgery', audience: 'pediatric', aliases: ['peds surgery'] },
-  'pediatric-colorectal-surgery': { label: 'Pediatric Colorectal Surgery', audience: 'pediatric', aliases: [] },
-  'pediatric-neurosurgery': { label: 'Pediatric Neurosurgery', audience: 'pediatric', aliases: [] },
-  'pediatric-orthopedic-surgery': { label: 'Pediatric Orthopedic Surgery', audience: 'pediatric', aliases: ['peds ortho'] },
-  'pediatric-urology': { label: 'Pediatric Urology', audience: 'pediatric', aliases: [] },
-  'pediatric-otolaryngology': { label: 'Pediatric ENT', audience: 'pediatric', aliases: ['peds ent'] },
-  'pediatric-ophthalmology': { label: 'Pediatric Ophthalmology', audience: 'pediatric', aliases: [] },
-  'pediatric-psychiatry': { label: 'Child and Adolescent Psychiatry', audience: 'pediatric', aliases: ['child psych'] },
-  'pediatric-anesthesia-pain': { label: 'Pediatric Anesthesiology / Pain', audience: 'pediatric', aliases: ['peds anesthesia'] },
-  'pediatric-palliative-care': { label: 'Pediatric Palliative Care', audience: 'pediatric', aliases: [] },
-  'pediatric-radiology': { label: 'Pediatric Radiology', audience: 'pediatric', aliases: [] },
-  'pediatric-interventional-radiology': { label: 'Pediatric Interventional Radiology', audience: 'pediatric', aliases: ['peds ir'] },
-  'pediatric-transfusion-medicine': { label: 'Pediatric Transfusion Medicine', audience: 'pediatric', aliases: [] },
-};
+const DIRECTORY = CONSULTANT_DIRECTORY_BY_ID;
 const url = Deno.env.get('SUPABASE_URL');
 const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
 if (!url || !serviceKey) throw new Error('Missing Supabase service credentials');
@@ -133,24 +73,34 @@ Deno.serve(async (req) => {
     if (existingRequest && (existingRequest.service_id !== serviceId || existingRequest.audience !== audience || existingRequest.message_text !== message)) return json({ error: 'This request id is already bound to a different consultant message or audience' }, 409);
     if (existingRequest?.status === 'answered' || existingRequest?.status === 'assumes_care') return json({ message: existingRequest.response, disposition: existingRequest.disposition, orderId: existingRequest.consult_order_id, requestId: existingRequest.id, idempotent: true });
 
+    const { data: priorOrder, error: priorOrderError } = await admin.from('consultant_requests').select('consult_order_id').eq('assignment_id', payload.assignmentId).eq('service_id', serviceId).eq('audience', audience).not('consult_order_id', 'is', null).neq('status', 'failed').order('created_at', { ascending: true }).limit(1).maybeSingle();
+    if (priorOrderError) throw priorOrderError;
+    const { data: thread, error: threadError } = await admin.from('consultant_chat_messages')
+      .select('role, content').eq('assignment_id', payload.assignmentId)
+      .eq('service_id', serviceId).eq('audience', audience)
+      .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(40);
+    if (threadError) throw threadError;
+
     requestCreatedHere = !existingRequest;
     const { data: consultRequest, error: requestError } = await admin.from('consultant_requests').upsert({ assignment_id: payload.assignmentId, patient_id: patientId, room_id: roomId, service_id: serviceId, service_label: service.label, audience, message_text: message || clinicalQuestion, specialty, summary, clinical_question: clinicalQuestion, reason, urgency, client_request_id: request.clientRequestId, status: 'requested' }, { onConflict: 'assignment_id,client_request_id' }).select('id').single();
     if (requestError) throw requestError;
     createdRequestId = consultRequest.id;
 
     const openai = new OpenAI({ apiKey: Deno.env.get('OPENAI_API_KEY') });
-    const completion = await openai.chat.completions.create({
-      model: getOpenAIModel('chat'), max_completion_tokens: 500, response_format: { type: 'json_object' },
+    const reply = await generateConsultantReply((maxCompletionTokens) => openai.chat.completions.create({
+      model: getOpenAIModel('chat'), max_completion_tokens: maxCompletionTokens, response_format: { type: 'json_object' },
       messages: [
-          { role: 'system', content: behavior },
+        { role: 'system', content: behavior },
+        { role: 'system', content: `Trusted application state (not clinical findings): ${JSON.stringify({
+          routing: { serviceId, serviceLabel: service.label, audience },
+          linkedConsultOrder: priorOrder?.consult_order_id ? { exists: true, id: priorOrder.consult_order_id } : { exists: false },
+        })}` },
+        ...consultantHistory(thread ?? []),
         { role: 'user', content: JSON.stringify({ routing: { serviceId, serviceLabel: service.label, audience }, message }) },
       ],
-    });
-    const parsed = record(JSON.parse(completion.choices[0]?.message?.content ?? '{}'));
-    const answer = typeof parsed.message === 'string' ? parsed.message.trim() : '';
-    if (!answer) throw new Error('Consultant response was empty');
-    const disposition = parsed.disposition === 'assumes_care' ? 'assumes_care' : 'routine_review';
-    const { data: priorOrder } = await admin.from('consultant_requests').select('consult_order_id').eq('assignment_id', payload.assignmentId).eq('service_id', serviceId).eq('audience', audience).not('consult_order_id', 'is', null).neq('status', 'failed').order('created_at', { ascending: true }).limit(1).maybeSingle();
+    }));
+    const answer = reply.message;
+    const disposition = reply.disposition;
     let order = priorOrder?.consult_order_id ? { id: priorOrder.consult_order_id } : null;
     let orderError: { message: string } | null = null;
     if (!order) {
@@ -185,6 +135,6 @@ Deno.serve(async (req) => {
       if (createdOrderId) await admin.from('medical_orders').delete().eq('id', createdOrderId);
       await admin.from('consultant_requests').update({ status: 'failed' }).eq('id', createdRequestId);
     }
-    return json({ error: error instanceof Error ? error.message : 'Consultant response failed' }, 500);
+    return json({ error: error instanceof Error ? error.message : 'Consultant response failed', ...(error instanceof ConsultantResponseUnavailable ? { code: 'CONSULTANT_RESPONSE_UNAVAILABLE', retryable: true } : {}) }, error instanceof ConsultantResponseUnavailable ? 502 : 500);
   }
 });
