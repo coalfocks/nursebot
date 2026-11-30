@@ -21,6 +21,7 @@
   - STAT labs and manual “Generate AI Labs” call Supabase Edge Function `lab-results` with rich context (patient, room, assignment, clinical notes, vitals, prior labs, current orders, room EMR/nurse context, expected diagnosis/treatment, goals, difficulty, objective, progress note, completion hint). Results are saved to `lab_results`; Labs tab refreshes. Fallback to local generator only on error.
   - Lab templates mapped from order names (`resolveLabTemplates` in `aiLabGenerator.ts`) to select appropriate tests.
   - Pending/non-STAT labs are not auto-generated.
+- New UI assignment orders capture the legacy `ordered_by` role label from the authenticated placing account only when its profile is a student/test user and it owns the assignment. Baseline/room and administrator-authored labels retain their existing behavior. Missing identity or ownership evidence remains unrecorded. This client capture is not an immutable security-grade actor audit trail: `ordered_by` is mutable text and contains no actor UUID. Durable server-owned provenance remains tracked separately; do not backfill historic authorship or relax evaluation evidence safeguards.
 - **Medications**
   - Order picker pulls from `ordersData.ts` which now merges a CSV-driven set of ~360 meds (`generatedMedicationOrders.ts`) with the legacy 5 meds; deduped by name. Med entries carry routes, frequencies, default dose text, and renal/hepatic notes as instructions.
 - **Vitals**
