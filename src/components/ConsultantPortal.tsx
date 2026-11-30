@@ -1,7 +1,8 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Send, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { ConsultantAudience, ConsultantService, CONSULTANT_DIRECTORY, CONSULTANT_DIRECTORY_BY_ID, searchConsultants } from '../lib/consultantDirectory';
+import { ConsultantAudience, ConsultantService, CONSULTANT_DIRECTORY_BY_ID, searchConsultants } from '../lib/consultantDirectory';
 
 type Props = { assignmentId: string; open: boolean; onClose: () => void };
 export type ConsultantMessage = {
@@ -31,6 +32,7 @@ export function ConsultantPortal({ assignmentId, open, onClose }: Props) {
   const [disposition, setDisposition] = useState<string | null>(null);
   const [clientRequestId, setClientRequestId] = useState<string | null>(null);
   const scopeEpoch = useRef(0);
+  const historyEpoch = useRef(0);
 
   const selectedService = serviceId ? CONSULTANT_DIRECTORY_BY_ID.get(serviceId) : undefined;
   const visibleServices = useMemo(() => searchConsultants(audience, search), [audience, search]);
@@ -39,14 +41,16 @@ export function ConsultantPortal({ assignmentId, open, onClose }: Props) {
 
   useEffect(() => {
     if (!open) return;
-    const epoch = ++scopeEpoch.current;
+    scopeEpoch.current += 1;
+    const epoch = ++historyEpoch.current;
+    const selectionEpoch = scopeEpoch.current;
     setError(null); setDisposition(null); setLoadingHistory(true);
     setAudience(''); setServiceId(''); setSearch(''); setClientRequestId(null);
     void (async () => {
-      const { data, error: loadError } = await (supabase as any).from('consultant_chat_messages')
-        .select('id, role, content, service_id, service_label, audience, request_id')
+      const { data, error: loadError } = await (supabase as SupabaseClient).from('consultant_chat_messages')
+        .select('id, role, content, created_at, service_id, service_label, audience, request_id')
         .eq('assignment_id', assignmentId).order('created_at').order('id');
-      if (epoch !== scopeEpoch.current) return;
+      if (epoch !== historyEpoch.current) return;
       if (loadError) setError(loadError.message);
       const grouped: Record<string, ConsultantMessage[]> = {};
       const rows = ((data ?? []) as Array<Record<string, unknown>>).sort((left, right) => {
@@ -68,10 +72,14 @@ export function ConsultantPortal({ assignmentId, open, onClose }: Props) {
       setThreads(grouped);
       const saved = window.localStorage.getItem(selectedServiceStorageKey(assignmentId));
       const restored = saved ? CONSULTANT_DIRECTORY_BY_ID.get(saved) : undefined;
-      if (restored && grouped[threadKey(restored)]) { setAudience(restored.audience); setServiceId(restored.id); }
+      if (selectionEpoch === scopeEpoch.current && restored && grouped[threadKey(restored)]) { setAudience(restored.audience); setServiceId(restored.id); }
       setLoadingHistory(false);
-    })();
-    return () => { scopeEpoch.current += 1; };
+    })().catch((cause: unknown) => {
+      if (epoch !== historyEpoch.current) return;
+      setError(cause instanceof Error ? cause.message : 'Consultant history could not be loaded');
+      setLoadingHistory(false);
+    });
+    return () => { scopeEpoch.current += 1; historyEpoch.current += 1; };
   }, [assignmentId, open]);
 
   const chooseService = (service: ConsultantService) => {
@@ -136,5 +144,3 @@ export function ConsultantPortal({ assignmentId, open, onClose }: Props) {
     </div>
   </div>;
 }
-
-export { CONSULTANT_DIRECTORY };
