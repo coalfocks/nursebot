@@ -72,10 +72,13 @@ export const buildVitalUpdate = (original: VitalSigns, values: VitalEditValues):
     const parsed = parseOptional(raw);
     if (parsed === null) continue;
     if (field === 'temperature') {
-      const fahrenheit = parsed === undefined ? undefined : normalizeTemperatureF(parsed);
-      if (!sameNumber(fahrenheit, normalizeTemperatureF(original.temperature))) {
-        if (fahrenheit !== undefined) update.temperature = fahrenheit;
-      }
+      if (parsed === undefined) continue;
+      // Compare against the value the admin was shown (°C), not the raw stored °F:
+      // 98.7°F displays as 37.1°C, and re-encoding 37.1 yields 98.8°F. Without this
+      // guard an untouched temperature would be rewritten whenever another field changed.
+      const displayedCelsius = normalizeTemperatureC(original.temperature);
+      if (displayedCelsius !== undefined && Math.abs(parsed - displayedCelsius) < 0.05) continue;
+      update.temperature = normalizeTemperatureF(parsed);
       continue;
     }
     if (!sameNumber(parsed, original[field])) {

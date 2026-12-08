@@ -70,6 +70,18 @@ describe('buildVitalUpdate', () => {
     expect(buildVitalUpdate(original, { temperature: '38.9' })).toEqual({ temperature: 102 });
   });
 
+  it('does not include temperature when only another field changed (F→C display rounding)', () => {
+    const original = row({ temperature: 98.7, respiratoryRate: 118 });
+    const values = vitalToEditValues(original);
+    expect(values.temperature).toBe('37.1');
+    expect(buildVitalUpdate(original, { ...values, respiratoryRate: '18' })).toEqual({ respiratoryRate: 18 });
+  });
+
+  it('still records an intentional temperature edit made from the displayed value', () => {
+    const original = row({ temperature: 98.7 });
+    expect(buildVitalUpdate(original, { temperature: '38.9' })).toEqual({ temperature: 102 });
+  });
+
   it('does not rewrite a Celsius-stored temperature that is displayed unchanged', () => {
     const original = row({ temperature: 37 });
     expect(buildVitalUpdate(original, vitalToEditValues(original))).toEqual({});
