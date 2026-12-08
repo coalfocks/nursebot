@@ -159,4 +159,25 @@ describe('Analytics scope persistence and evidence routing', () => {
     await screen.findByText('Completed / assigned');
     expect(scopeText()).toContain('Learner: Synthetic Learner 2');
   });
+
+  it('keeps the headline metrics verifiable for the selected scope: completion, feedback coverage, timing n, both domains and all six subscores', async () => {
+    mocks.fallback = { data: [
+      rawAnalyticsRecord(analyticsFixture(0)),
+      rawAnalyticsRecord(analyticsFixture(1, { feedbackStatus: 'failed' })),
+      rawAnalyticsRecord(analyticsFixture(2, { status: 'assigned', completedAt: null, caseStartedAt: null })),
+      rawAnalyticsRecord(analyticsFixture(3, { caseStartedAt: '2026-10-03T09:30:00Z' })),
+    ], error: null };
+    renderAt('/admin/analytics');
+    await screen.findByText('Completed / assigned');
+    const card = (name: string) => screen.getByText(name).parentElement!;
+    expect(card('Completed / assigned')).toHaveTextContent('3 / 4');
+    expect(card('Completed with feedback')).toHaveTextContent('2 / 3');
+    // Start-to-Complete (20, 20, 50 min) includes pauses; valid n counts attempts with both timestamps, completed n counts every completed attempt.
+    expect(screen.getByText(/Average 30 min · median 20 min · valid n = 3 · completed n = 3/)).toBeInTheDocument();
+    const domains = screen.getByRole('heading', { name: 'Domain performance and subscores' }).closest('section')!;
+    expect(within(domains).getByRole('heading', { name: /Communication/ })).toBeInTheDocument();
+    expect(within(domains).getByRole('heading', { name: /Clinical Reasoning/ })).toBeInTheDocument();
+    ['Focused information gathering', 'Closed-loop team communication', 'Efficiency deduction', 'Orders / monitoring quality', 'Reasoning / documentation', 'Safety deduction']
+      .forEach((label) => expect(within(domains).getByText(label)).toBeInTheDocument());
+  });
 });
