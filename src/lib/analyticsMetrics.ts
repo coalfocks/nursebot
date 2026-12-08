@@ -248,7 +248,7 @@ const narrativeText = (item: Narrative, growth: boolean): string | null => {
  * Any saved canonical value, including an explicit empty array `[]`, supersedes the legacy copy:
  * an explicit empty list must stay empty and never gets a legacy growth area appended.
  */
-const useLegacyGrowthAreas = (debrief: Record<string, unknown>): boolean => debrief.improvements === undefined || debrief.improvements === null;
+const readsLegacyGrowthAreas = (debrief: Record<string, unknown>): boolean => debrief.improvements === undefined || debrief.improvements === null;
 
 export const extractEvidenceBackedThemes = (rows: AnalyticsRow[], minimumLearners = 3): { strengths: AnalyticsTheme[]; growth: AnalyticsTheme[] } => {
   const supporters = new Map<AnalyticsTheme, Set<string>>();
@@ -273,7 +273,7 @@ export const extractEvidenceBackedThemes = (rows: AnalyticsRow[], minimumLearner
     if (!row.studentId) return;
     const debrief = row.feedbackDebrief ?? {};
     collect(strengths, debrief.strengths, false, row.studentId);
-    if (useLegacyGrowthAreas(debrief)) collect(growth, debrief.growth_areas, true, row.studentId);
+    if (readsLegacyGrowthAreas(debrief)) collect(growth, debrief.growth_areas, true, row.studentId);
     collect(growth, debrief.improvements, true, row.studentId);
   });
   return { strengths: [...strengths.values()].filter((item) => item.count >= minimumLearners).sort((a, b) => b.count - a.count || a.text.localeCompare(b.text)), growth: [...growth.values()].filter((item) => item.count >= minimumLearners).sort((a, b) => b.count - a.count || a.text.localeCompare(b.text)) };
@@ -610,7 +610,7 @@ export const savedCommentsFor = (row: AnalyticsRow): SavedComment[] => {
   if (isAbsentField(debrief.strengths)) read(legacy('strengths'), 'strength', 'legacy_evaluation_feedback'); else read(debrief.strengths, 'strength');
   if (isAbsentField(debrief.improvements)) read(legacy('areas_for_improvement'), 'improvement', 'legacy_evaluation_feedback'); else read(debrief.improvements, 'improvement');
   // Legacy growth areas only when canonical improvements are absent; an explicit [] stays empty.
-  if (useLegacyGrowthAreas(debrief)) read(debrief.growth_areas, 'improvement');
+  if (readsLegacyGrowthAreas(debrief)) read(debrief.growth_areas, 'improvement');
   return out;
 };
 
