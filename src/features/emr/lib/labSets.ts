@@ -24,6 +24,16 @@ export const showsPerResultTiming = (lab: Pick<LabResult, 'overrideScope'>) => !
 
 export const labStoredTime = (lab: Pick<LabResult, 'collectionTime' | 'resultTime'>) => lab.collectionTime ?? lab.resultTime ?? null;
 
+/**
+ * Legacy authored baseline rows are stamped with a 2000-01-01 placeholder
+ * (RoomEditor / api fallback). It is not a real collection time and must never
+ * be shown or used to compute elapsed time.
+ */
+export const isPlaceholderLabTime = (time: string | null | undefined) => Boolean(time?.startsWith('2000-01-01'));
+
+/** Label for a historical set that has no saved or legacy timing. */
+export const UNTIMED_BASELINE_LABEL = 'Baseline';
+
 export const baselineSetKey = (lab: Pick<LabResult, 'baselineSetId' | 'collectionTime' | 'resultTime'>) =>
   lab.baselineSetId ?? `legacy:${labStoredTime(lab)}`;
 
@@ -37,6 +47,10 @@ export const effectiveBaselineOffset = (labs: Array<Pick<LabResult, 'baselineRel
   const legacy = labs.find((lab) => isKnownOffset(lab.relativeOffsetHours))?.relativeOffsetHours;
   return isKnownOffset(legacy) ? legacy : null;
 };
+
+/** Set timing label: the authored offset when known, otherwise a plain "Baseline". */
+export const formatBaselineSetLabel = (hours: number | null | undefined) =>
+  isKnownOffset(hours) ? formatPriorOffsetHours(hours) : UNTIMED_BASELINE_LABEL;
 
 export type BaselineLabSet = {
   setKey: string;
@@ -81,7 +95,7 @@ export const groupBaselineLabSets = (labs: LabResult[]): BaselineLabSet[] => {
         setId: setLabs[0]?.baselineSetId ?? null,
         storedTime: labStoredTime(setLabs[0]),
         offsetHours,
-        label: formatPriorOffsetHours(offsetHours),
+        label: formatBaselineSetLabel(offsetHours),
         labs: setLabs,
       };
       return { set, offsetHours, storedTime: set.storedTime, index };

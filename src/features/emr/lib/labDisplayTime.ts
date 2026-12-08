@@ -1,6 +1,14 @@
 import type { LabResult } from './types';
 import { formatPriorOffsetHours, formatStudentRelativeTime } from './studentDisplayTime';
-import { effectiveBaselineOffset, groupBaselineLabSets, isBaselineLab, labStoredTime } from './labSets';
+import {
+  UNTIMED_BASELINE_LABEL,
+  effectiveBaselineOffset,
+  formatBaselineSetLabel,
+  groupBaselineLabSets,
+  isBaselineLab,
+  isPlaceholderLabTime,
+  labStoredTime,
+} from './labSets';
 
 export type LabDisplayColumn = {
   key: string;
@@ -88,13 +96,14 @@ const formatColumnLabs = (
   // The saved lab-set offset is the source of truth; the legacy per-row offset is only a fallback.
   const authoredOffset = effectiveBaselineOffset(columnLabs);
   if (studentView) {
-    return isBaseline ? formatPriorOffsetHours(authoredOffset) : formatStudentRelativeTime(time, caseClock);
+    return isBaseline ? formatBaselineSetLabel(authoredOffset) : formatStudentRelativeTime(time, caseClock);
   }
   const runtimeReference = latestRuntimeTime(allLabs);
   if (isBaseline && authoredOffset !== null) return formatPriorOffsetHours(authoredOffset);
-  if (isBaseline && !runtimeReference) return `Baseline · ${new Date(time).toLocaleString()}`;
+  // No saved or legacy timing: never surface the stored (often 2000-01-01 placeholder) date.
+  if (isBaseline && (!runtimeReference || isPlaceholderLabTime(time))) return UNTIMED_BASELINE_LABEL;
   const relative = formatLabRelativeTime(time, runtimeReference ?? time);
-  return isBaseline ? `Baseline · ${relative}` : relative;
+  return isBaseline ? `${UNTIMED_BASELINE_LABEL} · ${relative}` : relative;
 };
 
 /** Header label for a display column; each baseline set is labelled from its own rows only. */

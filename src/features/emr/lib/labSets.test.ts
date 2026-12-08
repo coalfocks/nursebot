@@ -80,10 +80,10 @@ describe('groupBaselineLabSets', () => {
     expect(set.label).toBe('12 hours prior');
   });
 
-  it('labels a legacy set with no timing as unavailable rather than inventing one', () => {
+  it('labels a legacy set with no timing plain Baseline rather than inventing one', () => {
     const [set] = groupBaselineLabSets([lab('l1', 'WBC')]);
     expect(set.offsetHours).toBeNull();
-    expect(set.label).toBe('Time unavailable');
+    expect(set.label).toBe('Baseline');
   });
 
   it('treats rows without a scope as baseline (legacy rows)', () => {

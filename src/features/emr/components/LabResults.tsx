@@ -15,13 +15,16 @@ import { instantLabs, pendingLabs } from '../lib/labCatalog';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { readSupabaseErrorDiagnostic } from '../../../lib/supabaseErrorDiagnostic';
 import { buildLabDisplayColumns, datetimeLocalToUtc, formatLabDisplayColumnLabel, formatLabRelativeTime } from '../lib/labDisplayTime';
-import { firstRuntimeTime, formatPriorOffsetHours, formatStudentRelativeTime } from '../lib/studentDisplayTime';
+import { firstRuntimeTime, formatStudentRelativeTime } from '../lib/studentDisplayTime';
 import {
+  UNTIMED_BASELINE_LABEL,
   applyBaselineSetOffset,
   effectiveBaselineOffset,
+  formatBaselineSetLabel,
   formatOffsetDraft,
   groupBaselineLabSets,
   isBaselineLab,
+  isPlaceholderLabTime,
   joinBaselineSet,
   parseBaselineOffsetInput,
   showsPerResultTiming,
@@ -616,9 +619,11 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
           ...entry,
           time: studentView
             ? entry.isBaseline
-              ? formatPriorOffsetHours(entry.baselineOffsetHours)
+              ? formatBaselineSetLabel(entry.baselineOffsetHours)
               : formatStudentRelativeTime(entry.time, studentCaseClock)
-            : formatLabRelativeTime(entry.time, data[data.length - 1]?.time),
+            : entry.isBaseline && isPlaceholderLabTime(entry.time)
+              ? formatBaselineSetLabel(entry.baselineOffsetHours)
+              : formatLabRelativeTime(entry.time, data[data.length - 1]?.time),
         })),
     ]),
   );
@@ -701,6 +706,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
         <div className="text-xs font-semibold text-muted-foreground">
           Lab set {setNumber} · {set.labs.length} result{set.labs.length === 1 ? '' : 's'}
         </div>
+        {set.offsetHours === null && <div className="text-xs text-muted-foreground">{UNTIMED_BASELINE_LABEL}</div>}
         <div className="flex items-center gap-1">
           <input
             aria-label={`Lab set ${setNumber} time`}

@@ -35,7 +35,14 @@ describe('lab display time', () => {
     expect(formatStudentRelativeTime('2026-11-01T00:00:00.000Z', '2026-11-03T00:00:00.000Z')).toBe('2 days prior');
   });
   it('does not turn a legacy baseline timestamp into a huge elapsed-hour claim', () => {
-    expect(formatLabColumnLabel('2000-01-01T00:00:00.000Z', [lab('2000-01-01T00:00:00.000Z', 'baseline')], true, '2026-11-03T12:00:00.000Z')).toBe('Time unavailable');
+    expect(formatLabColumnLabel('2000-01-01T00:00:00.000Z', [lab('2000-01-01T00:00:00.000Z', 'baseline')], true, '2026-11-03T12:00:00.000Z')).toBe('Baseline');
+  });
+  it('labels an untimed legacy set plain Baseline in the admin header, never the placeholder date', () => {
+    const placeholder = '2000-01-01T00:00:00.000Z';
+    expect(formatLabColumnLabel(placeholder, [lab(placeholder, 'baseline')])).toBe('Baseline');
+    const withRuntime = [lab(placeholder, 'baseline'), lab('2026-11-03T12:00:00.000Z', 'assignment')];
+    expect(formatLabColumnLabel(placeholder, withRuntime)).toBe('Baseline');
+    expect(formatLabColumnLabel(placeholder, withRuntime, true, '2026-11-03T12:00:00.000Z')).toBe('Baseline');
   });
   it('shows the saved baseline offset in the admin header instead of the legacy stored date', () => {
     const baseline = '2000-01-01T00:00:00.000Z';
