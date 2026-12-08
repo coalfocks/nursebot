@@ -24,6 +24,7 @@ import { useAuthStore } from '../../../stores/authStore';
 import { isSuperAdmin } from '../../../lib/roles';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { selectLatestVitals } from '../lib/vitalSelection';
+import { normalizeTemperatureC, normalizeTemperatureF } from '../lib/temperature';
 
 interface VitalSignsProps {
   patient: Patient;
@@ -207,11 +208,8 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
 
   const latestVitals = selectLatestVitals(vitals, assignmentId);
 
-  // Convert Fahrenheit to Celsius
-  const fahrenheitToCelsius = (f: number | undefined) => {
-    if (!f) return undefined;
-    return Number(((f - 32) * 5 / 9).toFixed(1));
-  };
+  // Convert to Celsius for display, tolerating rows stored in either unit
+  const fahrenheitToCelsius = (f: number | undefined) => normalizeTemperatureC(f);
 
   // Prepare data for trending charts
   const vitalTrends = vitals
@@ -232,9 +230,12 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
     if (!value) return 'normal';
 
     switch (vital) {
-      case 'temperature':
-        // Check in Fahrenheit (stored value), display in Celsius
-        return value < 97 || value > 100.4 ? 'abnormal' : 'normal';
+      case 'temperature': {
+        // Check in Fahrenheit regardless of the stored unit, display in Celsius
+        const f = normalizeTemperatureF(value);
+        if (f === undefined) return 'normal';
+        return f < 97 || f > 100.4 ? 'abnormal' : 'normal';
+      }
       case 'heartRate':
         return value < 60 || value > 100 ? 'abnormal' : 'normal';
       case 'systolic':
