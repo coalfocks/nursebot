@@ -7,7 +7,7 @@ import { useAuthStore } from '../stores/authStore';
 import { hasAdminAccess, isSuperAdmin } from '../lib/roles';
 import { supabase } from '../lib/supabase';
 import { buildAnalyticsSelect, CASE_START_UNAVAILABLE_NOTICE, describeAnalyticsLoadError, isMissingCaseStartColumn } from '../lib/analyticsQuery';
-import { normalizeThemeMinimum, THEME_MINIMUM_OPTIONS, buildLearnerOverview, computeDashboardMetrics, computeGroupedAnalytics, extractRecurringBehaviorThemes, extractRubricComponentThemes, isAssessed, type AnalyticsRow } from '../lib/analyticsMetrics';
+import { normalizeThemeMinimum, THEME_MINIMUM_OPTIONS, buildLearnerOverview, safetyFlagFor, computeDashboardMetrics, computeGroupedAnalytics, extractRecurringBehaviorThemes, extractRubricComponentThemes, isAssessed, type AnalyticsRow } from '../lib/analyticsMetrics';
 import { ANALYTICS_PATH, ANALYTICS_STATUSES, buildAttemptReviewPath, DEFAULT_ANALYTICS_SCOPE, describeAnalyticsScope, effectiveFromDate, filterAnalyticsRows, formatScopeDescription, parseAnalyticsScope, serializeAnalyticsScope, TIME_SCOPE_LABELS, TIME_SCOPES, type AnalyticsScope, type AttemptReviewPanel } from '../lib/analyticsScope';
 
 import { downloadAnalyticsWorkbook } from '../lib/analyticsExport';
@@ -169,6 +169,7 @@ export default function AdminAnalytics() {
   const eligibleLearners = useMemo(() => new Set(filteredRows.map((row) => row.studentId).filter(Boolean)).size, [filteredRows]);
   const metrics = useMemo(() => computeDashboardMetrics(filteredRows, eligibleLearners), [filteredRows, eligibleLearners]);
   const reviewQueue = filteredRows.filter((row) => row.status === 'completed' && row.feedbackStatus !== 'completed').slice(0, 12);
+  const safetyFlagCount = filteredRows.filter((row) => row.status === 'completed' && safetyFlagFor(row)).length;
   const maxTrend = Math.max(1, ...metrics.trend.map((point) => point.attempts));
 
   // Themes follow ONE scope: the screen filters. With a learner selected the themes are that learner's (no threshold);
@@ -186,6 +187,14 @@ export default function AdminAnalytics() {
   // Evidence opens the authorized admin review flow for the exact attempt; returnTo carries this exact scope back.
   const returnPath = `${ANALYTICS_PATH}${searchParams.toString() ? `?${searchParams.toString()}` : ''}`;
   const openAttempt = (attemptId: string, panel: AttemptReviewPanel = 'evidence') => navigate(buildAttemptReviewPath(attemptId, panel, returnPath));
+
+  const jumpTo = (id: string) => {
+    const target = document.getElementById(id);
+    if (!target) return;
+    if (target instanceof HTMLDetailsElement) target.open = true;
+    target.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    target.focus?.({ preventScroll: true });
+  };
 
   const exportBlockedReason = load.status === 'loading' ? 'Excel is available once this scope has finished loading.'
     : load.status === 'error' ? 'Excel is unavailable because analytics for this scope failed to load.'
@@ -237,11 +246,14 @@ export default function AdminAnalytics() {
         : load.status === 'error' ? <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-6 text-sm text-red-800"><p className="flex items-start gap-2"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />{load.message}</p><p className="mt-2 text-xs">No numbers are shown because none could be read; this is not an empty result.</p><button type="button" onClick={() => setReloadKey((key) => key + 1)} className="mt-3 inline-flex items-center gap-2 rounded-lg border border-red-300 bg-white px-3 py-2 text-sm font-medium text-red-800"><RefreshCw className="h-4 w-4" />Retry</button></div>
         : !filteredRows.length ? <EmptyState noData={!rows.length} /> : <>
         {caseStartUnavailable && <div role="status" className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{CASE_START_UNAVAILABLE_NOTICE}</div>}
+        <nav aria-label="Review shortcuts" className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white p-3 text-sm"><span className="mr-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Review</span>
+          {[['analytics-safety-review', `Safety flags (${safetyFlagCount})`], ['analytics-feedback-review', `Feedback needing review (${reviewQueue.length}${reviewQueue.length === 12 ? '+' : ''})`], ['analytics-learner-attempts', `Learner attempts and evidence (${filteredRows.length})`]].map(([target, text]) => <button key={target} type="button" onClick={() => jumpTo(target)} className="rounded-md border border-slate-200 px-3 py-1.5 text-slate-700 hover:bg-slate-50">{text}</button>)}</nav>
         <section className="grid gap-4 md:grid-cols-2">{[
           ['Completed / assigned', `${metrics.completedAssignments} / ${metrics.eligibleAssignments}`, `${pct(metrics.completionRate)} completed · ${metrics.participatingLearners} of ${metrics.eligibleLearners} learners participating`],
           ['Completed with feedback', `${metrics.assessedAssignments} / ${metrics.completedAssignments}`, `${pct(metrics.assessmentCoverageRate)} of completed attempts have saved feedback`],
         ].map(([label, value, detail]) => <div key={String(label)} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><p className="text-sm text-slate-500">{label}</p><p className="mt-2 text-2xl font-semibold text-slate-900">{value}</p><p className="mt-1 text-xs text-slate-500">{detail}</p></div>)}</section>
         <SafetyReview rows={filteredRows} onOpen={(id) => openAttempt(id, 'evidence')} />
+        <section id="analytics-feedback-review" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h2 className="font-semibold text-slate-900">Feedback processing review ({reviewQueue.length}{reviewQueue.length === 12 ? '+' : ''})</h2><p className="mt-1 text-xs text-slate-500">Completed attempts in this scope whose saved feedback is not complete. Opens the admin feedback review for that exact attempt.</p><div className="mt-3 space-y-2">{reviewQueue.length ? reviewQueue.map((row) => <button key={row.id} type="button" onClick={() => openAttempt(row.id, 'feedback')} className="block w-full rounded border p-3 text-left text-sm text-blue-700">{row.studentName} · Room {row.roomNumber} · Feedback {row.feedbackStatus ?? 'missing'}</button>) : <p className="text-sm text-slate-600">No completed attempts currently need feedback review.</p>}</div></section>
         <DomainPerformance metrics={metrics} />
         <Panel title="Selected learner summary" subtitle="Strengths and next practice goals taken from this learner's saved evaluations, with links to the source case and evaluation.">{learnerOverview ? <LearnerSummary overview={learnerOverview} learnerName={learnerName} onOpen={openAttempt} /> : <p className="text-sm text-slate-600">Choose a learner in the filters to see their summary.</p>}</Panel>
         <Panel title="Completion time by case" subtitle="Complete − Start, pauses included. Valid n counts attempts with both timestamps; completed n counts all completed attempts."><CaseTiming metrics={metrics} /></Panel>
@@ -257,8 +269,7 @@ export default function AdminAnalytics() {
         <details className="rounded-2xl border border-slate-200 bg-white p-5"><summary className="cursor-pointer font-semibold text-slate-900">Activity trends and cohort comparison</summary><div className="mt-4 space-y-5"><Panel title="Attempts over time" subtitle="Assignment activity, not time-on-task."><PagedRows rows={metrics.trend} label="activity dates">{(dates) => <div className="space-y-3">{dates.map((point) => <div key={point.label} className="grid grid-cols-[7rem_1fr_8rem] items-center gap-3 text-sm"><span>{point.label}</span><div className="h-5 rounded bg-slate-100"><div className="h-5 rounded bg-blue-500" style={{ width: `${(point.attempts / maxTrend) * 100}%` }} /></div><span className="text-right text-xs text-slate-600">{point.completed}/{point.attempts} complete</span></div>)}</div>}</PagedRows></Panel>
         <GroupedTable rows={filteredRows} groupBy="specialty" />
         {superAdmin && <GroupedTable rows={filteredRows} groupBy="school" />}</div></details>
-        <details className="rounded-2xl border border-slate-200 bg-white p-5"><summary className="cursor-pointer font-semibold text-slate-900">Feedback processing review ({reviewQueue.length}{reviewQueue.length === 12 ? '+' : ''})</summary><div className="mt-3 space-y-2">{reviewQueue.length ? reviewQueue.map((row) => <button key={row.id} type="button" onClick={() => openAttempt(row.id, 'feedback')} className="block w-full rounded border p-3 text-left text-sm text-blue-700">{row.studentName} · Room {row.roomNumber} · Feedback {row.feedbackStatus ?? 'missing'}</button>) : <p className="text-sm text-slate-600">No completed attempts currently need feedback review.</p>}</div></details>
-        <details className="rounded-2xl border border-slate-200 bg-white p-5"><summary className="cursor-pointer font-semibold text-slate-900">Learner attempts and evidence links ({filteredRows.length})</summary><div className="mt-3"><p className="mb-4 text-xs text-slate-500">These are the same attempts the Download Excel button exports.</p><PagedRows rows={filteredRows} label="learner attempts" pageSize={25}>{(page) => <LearnerTable rows={page} onOpen={openAttempt} />}</PagedRows></div></details>
+        <details id="analytics-learner-attempts" className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5"><summary className="cursor-pointer font-semibold text-slate-900">Learner attempts and evidence links ({filteredRows.length})</summary><div className="mt-3"><p className="mb-4 text-xs text-slate-500">These are the same attempts the Download Excel button exports.</p><PagedRows rows={filteredRows} label="learner attempts" pageSize={25}>{(page) => <LearnerTable rows={page} onOpen={openAttempt} />}</PagedRows></div></details>
       </>}
     </div>
   </AdminLayout>;

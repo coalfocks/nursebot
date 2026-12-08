@@ -137,4 +137,26 @@ describe('Analytics scope persistence and evidence routing', () => {
     expect(screen.getByLabelText('Theme scope')).toHaveTextContent('Cohort themes for the scope shown above: 4 assessed attempts from 4 learners');
     expect(screen.getByLabelText('Minimum learners per theme')).toHaveValue('5');
   });
+
+  it('keeps named safety and feedback review within one click, and routes feedback review to the exact attempt', async () => {
+    mocks.fallback = { data: [
+      rawAnalyticsRecord(analyticsFixture(0, { safetyResult: { level: 'critical', rationale: 'Synthetic unsafe dose' } })),
+      rawAnalyticsRecord(analyticsFixture(1, { feedbackStatus: 'failed' })),
+    ], error: null };
+    renderAt('/admin/analytics?learner=synthetic-learner-1');
+    await screen.findByText('Completed / assigned');
+    expect(scopeText()).toContain('Learner: Synthetic Learner 2');
+    const shortcuts = screen.getByRole('navigation', { name: 'Review shortcuts' });
+    expect(within(shortcuts).getByRole('button', { name: 'Safety flags (0)' })).toBeInTheDocument();
+    expect(within(shortcuts).getByRole('button', { name: 'Feedback needing review (1)' })).toBeInTheDocument();
+    const attemptsDetails = screen.getByText('Learner attempts and evidence links (1)').closest('details')!;
+    expect(attemptsDetails).not.toHaveAttribute('open');
+    fireEvent.click(within(shortcuts).getByRole('button', { name: 'Learner attempts and evidence (1)' }));
+    expect(attemptsDetails).toHaveAttribute('open');
+    fireEvent.click(screen.getByRole('button', { name: /Synthetic Learner 2 · Room 305 · Feedback failed/ }));
+    expect(await screen.findByText('Reviewing synthetic-attempt-1 (feedback)')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('link', { name: 'Back to Analytics' }));
+    await screen.findByText('Completed / assigned');
+    expect(scopeText()).toContain('Learner: Synthetic Learner 2');
+  });
 });

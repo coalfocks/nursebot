@@ -508,3 +508,42 @@ describe('legacy growth areas vs canonical improvements', () => {
     expect(extractEvidenceBackedThemes([row], 1).growth.map((t) => t.text)).toEqual(['Legacy growth area duplicate']);
   });
 });
+
+describe('explicit empty canonical improvements stay empty (River QA, #73)', () => {
+  const canonical = { text: 'Reassess after the urgent order', evidence_event_ids: ['order-1'] };
+  const legacyGrowth = { title: 'Legacy growth area duplicate', evidence: [{ event_id: 'order-1' }] };
+  const learnerImprovementTexts = (debrief: Record<string, unknown>) => {
+    const row = analyticsRow({ id: 'e1', studentId: 'learner-e', feedbackDebrief: debrief });
+    const overview = buildLearnerOverview([row]);
+    return {
+      saved: savedCommentsFor(row).filter((c) => c.kind === 'improvement').map((c) => c.text),
+      selectedLearner: [...overview.nextPractice, ...overview.unsupported.filter((c) => c.kind === 'improvement')].map((c) => c.text),
+      cohort: extractEvidenceBackedThemes([row], 1).growth.map((t) => t.text),
+    };
+  };
+
+  it('canonical [] -> no legacy growth area appended (cohort and selected learner)', () => {
+    expect(learnerImprovementTexts({ strengths: [], improvements: [], growth_areas: [legacyGrowth] })).toEqual({ saved: [], selectedLearner: [], cohort: [] });
+  });
+
+  it.each([
+    ['absent', {}],
+    ['null', { improvements: null }],
+    ['undefined', { improvements: undefined }],
+  ])('canonical %s -> legacy growth area fallback (cohort and selected learner)', (_label, field) => {
+    expect(learnerImprovementTexts({ strengths: [], ...field, growth_areas: [legacyGrowth] })).toEqual({
+      saved: ['Legacy growth area duplicate'], selectedLearner: ['Legacy growth area duplicate'], cohort: ['Legacy growth area duplicate'],
+    });
+  });
+
+  it('canonical non-empty -> no legacy growth area appended (cohort and selected learner)', () => {
+    expect(learnerImprovementTexts({ strengths: [], improvements: [canonical], growth_areas: [legacyGrowth] })).toEqual({
+      saved: ['Reassess after the urgent order'], selectedLearner: ['Reassess after the urgent order'], cohort: ['Reassess after the urgent order'],
+    });
+  });
+
+  it('cohort themes across learners never mix legacy growth into a learner whose canonical list is []', () => {
+    const rows = ['a', 'b', 'c'].map((id) => analyticsRow({ id: `c-${id}`, studentId: `learner-${id}`, feedbackDebrief: { strengths: [], improvements: [], growth_areas: [legacyGrowth] } }));
+    expect(extractEvidenceBackedThemes(rows, 3).growth).toEqual([]);
+  });
+});
