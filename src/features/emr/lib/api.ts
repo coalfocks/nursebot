@@ -213,6 +213,13 @@ type ManualMarRpc = {
 const manualMarRpc = (): ManualMarRpc => supabase as unknown as ManualMarRpc;
 const marSupabase = supabase as unknown as { from: (table: string) => any };
 
+/** numeric columns can arrive as strings from PostgREST; keep null/undefined as-is. */
+const toOptionalNumber = (value: number | string | null | undefined) => {
+  if (value === null || value === undefined) return value;
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
 const mapLabResult = (row: LabResultRow, fallbackPatientId: string): LabResult => {
   const valueType = (row.value_type as LabResult['valueType']) ?? (row.value !== null ? 'numeric' : 'coded');
   return {
@@ -240,7 +247,8 @@ const mapLabResult = (row: LabResultRow, fallbackPatientId: string): LabResult =
     deletedAt: row.deleted_at,
     sourceOrderId: (row as LabResultRow & { source_order_id?: string | null }).source_order_id,
     baselineSetId: (row as LabResultRow & { baseline_set_id?: string | null }).baseline_set_id,
-    baselineRelativeOffsetHours: (row as LabResultRow & { baseline_relative_offset_hours?: number | null }).baseline_relative_offset_hours,
+    baselineRelativeOffsetHours: toOptionalNumber((row as LabResultRow & { baseline_relative_offset_hours?: number | string | null }).baseline_relative_offset_hours),
+    relativeOffsetHours: toOptionalNumber((row as LabResultRow & { relative_offset_hours?: number | string | null }).relative_offset_hours),
   };
 };
 

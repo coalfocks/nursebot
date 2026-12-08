@@ -96,6 +96,8 @@ export interface LabResult {
   baselineSetId?: string | null;
   /** Shared authored learner-facing offset for this baseline set; null means legacy offset unknown. */
   baselineRelativeOffsetHours?: number | null;
+  /** Legacy per-row authored offset (relative_offset_hours); fallback only when the set offset is missing. */
+  relativeOffsetHours?: number | null;
 }
 
 export type LabWriteResult =
