@@ -22,11 +22,13 @@ import {
   type AssignmentTimelineRow,
   type ChatMessage,
 } from './chatTimeline';
+import {
+  getBedsideSpeakerLabel,
+  toBedsideTranscript,
+  type BedsideTranscriptMessage,
+} from './bedsideSpeaker';
 
-type BedsidePatientMessage = {
-  role: 'student' | 'patient';
-  content: string;
-};
+type BedsidePatientMessage = BedsideTranscriptMessage;
 
 type BedsideConfig = {
   exam: string | null;
@@ -400,6 +402,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
       if (roomError) {
         console.error('Error loading room hints', roomError);
       }
+      let roomSpeaker: BedsideConfig['speaker'] = 'patient';
       if (isActive) {
         const pinnedRoom = resolveAssignmentRoom(roomData ?? {}, scenarioBaseline) as typeof roomData;
         setBedsideHint(pinnedRoom?.bedside_hint ?? null);
@@ -414,7 +417,9 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
             speaker: pinnedRoom?.patient_speaker_type,
           },
         };
-        setBedsideConfig(parseBedsideConfig(structuredContext));
+        const nextBedsideConfig = parseBedsideConfig(structuredContext);
+        roomSpeaker = nextBedsideConfig.speaker;
+        setBedsideConfig(nextBedsideConfig);
         setCompletionHints(parseCompletionHints(pinnedRoom?.completion_hint ?? null));
       }
 
@@ -432,10 +437,10 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
           console.error('Error loading patient conversation', transcriptError);
           if (isActive) setBedsideError('Patient conversation could not be loaded.');
         } else if (isActive) {
-          setBedsideMessages((transcript ?? []).map((message) => ({
-            role: message.role === 'student' ? 'student' : 'patient',
-            content: message.content,
-          })));
+          setBedsideMessages(toBedsideTranscript(
+            transcript ?? [],
+            roomSpeaker,
+          ));
         }
       }
     })();
@@ -892,7 +897,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
 
       if (error) throw error;
       if (!data?.message) throw new Error('Patient response missing');
-      setBedsideMessages((prev) => [...prev, { role: 'patient', content: data.message }]);
+      setBedsideMessages((prev) => [...prev, { role: bedsideConfig.speaker, content: data.message }]);
       patientRequestIdRef.current = null;
       setBedsideInput('');
     } catch (error) {
@@ -1161,7 +1166,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
               <div className="space-y-3">
                 <div className="max-h-80 space-y-2 overflow-y-auto rounded-md border border-slate-200 bg-slate-50 p-3">
                   {bedsideMessages.length === 0 ? (
-                    <p className="text-sm text-slate-500">Ask the patient a focused bedside question.</p>
+                    <p className="text-sm text-slate-500">Ask the {bedsideConfig.speaker} a focused bedside question.</p>
                   ) : (
                     bedsideMessages.map((message, index) => (
                       <div
@@ -1173,7 +1178,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
                         }`}
                       >
                         <p className="text-[11px] font-semibold uppercase text-slate-500">
-                          {message.role === 'student' ? 'You' : 'Patient'}
+                          {getBedsideSpeakerLabel(message.role)}
                         </p>
                         <p className="mt-1 whitespace-pre-wrap">{message.content}</p>
                       </div>
@@ -1181,7 +1186,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
                   )}
                   {isPatientReplying && (
                     <div className="mr-8 rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-500">
-                      Patient is answering...
+                      {getBedsideSpeakerLabel(bedsideConfig.speaker)} is answering...
                     </div>
                   )}
                 </div>
