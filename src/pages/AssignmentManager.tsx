@@ -299,8 +299,7 @@ export default function AssignmentManager() {
       }
       open(data as Assignment);
     })();
-    // handleReviewFeedback/handleViewEvidence are plain component functions; the ref guard makes this run once per link.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Guarded by handledAttemptLinkRef so each deep link opens once, even when the list reloads.
   }, [assignments, loadError, loading, requestedAttemptId, requestedPanel, scopedSchoolId]);
 
   const clearAttemptLink = () => {

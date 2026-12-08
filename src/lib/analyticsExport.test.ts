@@ -83,11 +83,12 @@ describe('workbook scope matches the selected filters', () => {
     const filtered = filterAnalyticsRows(rows, scope);
     const description = formatScopeDescription(describeAnalyticsScope(scope, { schoolName: 'Synthetic Training School', caseLabel: '305', learnerName: null }));
     const workbook = buildAnalyticsWorkbook(filtered, 'https://example.test', description);
-    const attempts = workbook.find((x) => x.sheet === 'Learner attempts')!.data;
+    const cells = (name: string) => workbook.find((x) => x.sheet === name)!.data as Array<Array<{ value: unknown }>>;
+    const attempts = cells('Learner attempts');
     expect(attempts.slice(1).map((row) => row[0].value)).toEqual(['synthetic-attempt-1', 'synthetic-attempt-3']);
-    const cases = workbook.find((x) => x.sheet === 'Case performance')!.data;
+    const cases = cells('Case performance');
     expect(cases.slice(1).map((row) => row[1].value)).toEqual(['305']);
-    const definitions = workbook.find((x) => x.sheet === 'Definitions')!.data;
+    const definitions = cells('Definitions');
     expect(definitions.find((row) => row[0].value === 'Scope')![1].value).toBe(description);
     expect(description).toContain('Case: Room 305');
     const links = attempts.slice(1).map((row) => String(row[row.length - 1].value));
