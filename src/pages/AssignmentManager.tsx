@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { Loader2, Plus, Search, MessageSquare, Download, Eye, RefreshCw, X, ArrowUp, ArrowDown } from 'lucide-react';
 import AdminLayout from '../components/admin/AdminLayout';
@@ -15,7 +15,8 @@ import {
 import { getSchoolDisplayName } from '../hooks/useSchools';
 import { classifyFeedbackScore } from '../lib/feedbackScore';
 import { withTimeout } from '../lib/asyncTimeout';
-import { buildAssignmentListQuery } from '../lib/assignmentQueries';
+import { buildAssignmentByIdQuery, buildAssignmentListQuery } from '../lib/assignmentQueries';
+import { safeAnalyticsReturnPath } from '../lib/analyticsScope';
 import { downloadText, eventContent, eventLabel, manifestToCsv, type AssignmentEventManifest } from '../lib/assignmentEventManifest';
 import { getMissingAssignmentRows, type PendingAssignmentCreate } from '../lib/assignmentCreation';
 import { FeedbackSheet, feedbackSheetStyles, mapFeedbackSheet, renderFeedbackSheetHtml } from '../lib/feedbackSheet';
@@ -108,6 +109,12 @@ export default function AssignmentManager() {
   const assignableStudents = students.filter((student) => isAssignableStudentProfile(student));
   const assignableStudentCutoff = getAssignableStudentCutoffDate();
   const requestedStudentId = searchParams.get('studentId');
+  // Deep link from educator Analytics: open the authorized admin review for this exact attempt.
+  const requestedAttemptId = searchParams.get('attempt');
+  const requestedPanel: 'feedback' | 'evidence' = searchParams.get('panel') === 'feedback' ? 'feedback' : 'evidence';
+  const analyticsReturnPath = safeAnalyticsReturnPath(searchParams.get('returnTo'));
+  const [attemptLinkStatus, setAttemptLinkStatus] = useState<{ kind: 'info' | 'error'; message: string } | null>(null);
+  const handledAttemptLinkRef = useRef<string | null>(null);
   const pendingAssignmentStorageKey = user
     ? `assignment-create-pending:${user.id}:${scopedSchoolId ?? 'all-schools'}`
     : null;
@@ -269,6 +276,40 @@ export default function AssignmentManager() {
     setShowAssignModal(true);
     setSearchParams({}, { replace: true });
   }, [assignableStudents, loading, pendingAssignmentCreate, requestedStudentId, setSearchParams, showAssignModal]);
+
+  useEffect(() => {
+    if (loading || loadError || !requestedAttemptId) return;
+    const linkKey = `${scopedSchoolId ?? 'all'}:${requestedAttemptId}:${requestedPanel}`;
+    if (handledAttemptLinkRef.current === linkKey) return;
+    handledAttemptLinkRef.current = linkKey;
+    const open = (assignment: Assignment) => {
+      setAttemptLinkStatus(null);
+      if (requestedPanel === 'feedback') handleReviewFeedback(assignment);
+      else void handleViewEvidence(assignment);
+    };
+    const listed = assignments.find((assignment) => assignment.id === requestedAttemptId);
+    if (listed) { open(listed); return; }
+    // Not in the default list (e.g. a test/sandbox attempt). Read it by id with the same school scope; RLS still decides.
+    setAttemptLinkStatus({ kind: 'info', message: 'Opening the linked attempt…' });
+    void (async () => {
+      const { data, error } = await buildAssignmentByIdQuery(supabase as never, requestedAttemptId, scopedSchoolId);
+      if (error || !data || !(data as Assignment).room) {
+        setAttemptLinkStatus({ kind: 'error', message: 'The linked attempt is not available to you in the current school scope.' });
+        return;
+      }
+      open(data as Assignment);
+    })();
+    // handleReviewFeedback/handleViewEvidence are plain component functions; the ref guard makes this run once per link.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assignments, loadError, loading, requestedAttemptId, requestedPanel, scopedSchoolId]);
+
+  const clearAttemptLink = () => {
+    if (!requestedAttemptId) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('attempt');
+    next.delete('panel');
+    setSearchParams(next, { replace: true });
+  };
 
   const fetchAssignments = async () => {
     const query = buildAssignmentListQuery(supabase, scopedSchoolId);
@@ -937,6 +978,7 @@ export default function AssignmentManager() {
         {/* Header */}
         <div className="px-4 sm:px-0 mb-8 space-y-4 sm:space-y-0 sm:flex sm:items-center sm:justify-between">
           <div>
+            {analyticsReturnPath && <Link to={analyticsReturnPath} className="mb-2 inline-block text-sm font-medium text-blue-700 hover:underline">← Back to Analytics</Link>}
             <h1 className="text-2xl font-bold text-gray-900">Case Assignments</h1>
             <p className="mt-1 text-sm text-gray-600">Manage and track assignments for your selected school.</p>
           </div>
@@ -954,6 +996,12 @@ export default function AssignmentManager() {
             </button>
           </div>
         </div>
+
+        {attemptLinkStatus && (
+          <div role={attemptLinkStatus.kind === 'error' ? 'alert' : 'status'} className={`mb-6 rounded-md border px-4 py-3 text-sm ${attemptLinkStatus.kind === 'error' ? 'border-red-200 bg-red-50 text-red-800' : 'border-blue-200 bg-blue-50 text-blue-800'}`}>
+            {attemptLinkStatus.message}
+          </div>
+        )}
 
         {createStatus && !showAssignModal && (
           <div
@@ -1814,21 +1862,23 @@ export default function AssignmentManager() {
             setShowEvidenceModal(false);
             setEvidenceAudit(null);
             setEvidenceError(null);
+            clearAttemptLink();
           }}
         />
       )}
 
       {reviewAssignment && (
         <div className="fixed inset-0 z-20 overflow-y-auto" role="presentation">
-          <div className="fixed inset-0 bg-gray-500 bg-opacity-75" onClick={() => setReviewAssignment(null)} aria-hidden="true" />
+          <div className="fixed inset-0 bg-gray-500 bg-opacity-75" onClick={() => { setReviewAssignment(null); clearAttemptLink(); }} aria-hidden="true" />
           <div className="flex min-h-screen items-end justify-center px-4 pt-4 pb-20 text-center sm:block sm:p-0">
             <div role="dialog" aria-modal="true" aria-labelledby="review-feedback-title" className="relative inline-block w-full max-w-5xl transform overflow-hidden rounded-lg bg-white px-4 pt-5 pb-4 text-left align-bottom shadow-xl sm:my-8 sm:p-6 sm:align-middle">
               <div className="max-h-[75vh] overflow-y-auto">
                 <h2 id="review-feedback-title" className="sr-only">Review feedback</h2>
                 <FeedbackSheet model={getFeedbackSheetModel(reviewAssignment)} />
               </div>
-              <div className="mt-5 flex justify-end">
-                <button type="button" onClick={() => setReviewAssignment(null)} className="rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">Close</button>
+              <div className="mt-5 flex justify-end gap-2">
+                {analyticsReturnPath && <Link to={analyticsReturnPath} className="rounded-md border border-blue-200 bg-white px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50">Back to Analytics</Link>}
+                <button type="button" onClick={() => { setReviewAssignment(null); clearAttemptLink(); }} className="rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">Close</button>
               </div>
             </div>
           </div>
