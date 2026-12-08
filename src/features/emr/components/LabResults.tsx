@@ -121,6 +121,13 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
   }, [patient.id, patient.roomId, assignmentId, refreshToken, isSandbox, sandboxLabs, capture, isCurrent]);
 
   useEffect(() => {
+    // Set targets/drafts belong to one chart; never carry them to another patient or room.
+    setTargetBaselineSetKey('new');
+    setBaselineOffsetDrafts({});
+    setBaselineOffsetErrors({});
+  }, [patient.id, patient.roomId, assignmentId]);
+
+  useEffect(() => {
     const request = capture();
     setRoomMeta(null);
     if (!patient.roomId) {
