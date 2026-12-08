@@ -9,3 +9,12 @@ export const analyticsFixture = (index = 0, overrides: Partial<AnalyticsRow> = {
   nurseFeedback: null, feedbackDebrief: { strengths: [{ text: 'Focused escalation to the senior clinician', evidence_event_ids: [`synthetic-event-${index}`] }], improvements: [{ text: 'Document reassessment after urgent monitoring', evidence_event_ids: [`synthetic-event-${index}`] }] },
   ...overrides,
 });
+
+/** The same synthetic attempt, shaped like a student_room_assignments row from the Analytics select. */
+export const rawAnalyticsRecord = (row: AnalyticsRow) => ({
+  id: row.id, school_id: row.schoolId, school: { id: row.schoolId, name: row.schoolName }, is_sandbox: false, student_id: row.studentId, room_id: row.roomId,
+  status: row.status, feedback_status: row.feedbackStatus, communication_score: row.communicationScore, mdm_score: row.mdmScore, created_at: row.createdAt,
+  scoring_start_at: row.scoringStartAt, case_started_at: row.caseStartedAt, safety_result: row.safetyResult, completed_at: row.completedAt,
+  communication_breakdown: row.communicationBreakdown, mdm_breakdown: row.mdmBreakdown, feedback_debrief: row.feedbackDebrief,
+  student: { id: row.studentId, full_name: row.studentName, role: row.studentRole }, room: { id: row.roomId, room_number: row.roomNumber, specialty_id: null, specialty_ids: [] },
+});
