@@ -25,6 +25,14 @@ import { isSuperAdmin } from '../../../lib/roles';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { selectLatestVitals } from '../lib/vitalSelection';
 import { normalizeTemperatureC, normalizeTemperatureF } from '../lib/temperature';
+import {
+  buildVitalUpdate,
+  validateVitalEditValues,
+  vitalFieldRanges,
+  vitalToEditValues,
+  type VitalEditValues,
+  type VitalEditableField,
+} from '../lib/vitalEdit';
 
 interface VitalSignsProps {
   patient: Patient;
@@ -34,6 +42,11 @@ interface VitalSignsProps {
 export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) {
   const [vitals, setVitals] = useState<VitalSigns[]>(mockVitals);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [editingVital, setEditingVital] = useState<VitalSigns | null>(null);
+  const [editValues, setEditValues] = useState<VitalEditValues>({});
+  const [editErrors, setEditErrors] = useState<string[]>([]);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [editNotice, setEditNotice] = useState<string | null>(null);
   const { profile } = useAuthStore();
   const isAdmin = isSuperAdmin(profile);
   const [roomMeta, setRoomMeta] = useState<{
@@ -207,6 +220,44 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
   };
 
   const latestVitals = selectLatestVitals(vitals, assignmentId);
+
+  const openVitalEditor = (vital: VitalSigns) => {
+    setEditingVital(vital);
+    setEditValues(vitalToEditValues(vital));
+    setEditErrors([]);
+    setEditNotice(null);
+  };
+
+  const reloadVitals = async () => {
+    const data = await emrApi.listVitals(patient.id, assignmentId, patient.roomId ?? null);
+    setVitals(data);
+  };
+
+  const handleSaveVitalEdit = async () => {
+    if (!editingVital) return;
+    const errors = validateVitalEditValues(editValues);
+    setEditErrors(errors);
+    if (errors.length) return;
+    const update = buildVitalUpdate(editingVital, editValues);
+    if (!Object.keys(update).length) {
+      setEditNotice('No changes to save.');
+      return;
+    }
+    setIsSavingEdit(true);
+    try {
+      const saved = await emrApi.updateVitalRow(editingVital.id, update);
+      if (!saved) {
+        setEditErrors(['Could not save the vital sign. Try again.']);
+        return;
+      }
+      await reloadVitals();
+      setEditingVital(null);
+      setEditValues({});
+      setEditNotice('Vital sign updated.');
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
 
   // Convert to Celsius for display, tolerating rows stored in either unit
   const fahrenheitToCelsius = (f: number | undefined) => normalizeTemperatureC(f);
@@ -428,6 +479,8 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
         </div>
       )}
 
+      {editNotice && <p className="text-sm text-green-700">{editNotice}</p>}
+
       <Tabs defaultValue="trends" className="w-full">
         <TabsList>
           <TabsTrigger value="trends">Trending Charts</TabsTrigger>
@@ -538,6 +591,8 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
                       <TableHead>RR</TableHead>
                       <TableHead>SpO₂</TableHead>
                       <TableHead>Pain</TableHead>
+                      {isAdmin && <TableHead>Timestamp</TableHead>}
+                      {isAdmin && <TableHead />}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -569,6 +624,18 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
                         <TableCell className={getStatusColor(getVitalStatus('pain', vital.pain))}>
                           {vital.pain}/10
                         </TableCell>
+                        {isAdmin && (
+                          <TableCell className="text-xs text-muted-foreground">
+                            {vital.timestamp ? new Date(vital.timestamp).toLocaleString() : '—'}
+                          </TableCell>
+                        )}
+                        {isAdmin && (
+                          <TableCell>
+                            <Button variant="outline" className="h-7 px-2 text-xs" onClick={() => openVitalEditor(vital)}>
+                              Edit
+                            </Button>
+                          </TableCell>
+                        )}
                       </TableRow>
                     ))}
                   </TableBody>
@@ -577,6 +644,49 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
             </CardContent>
           </Card>
         </TabsContent>
+
+        {isAdmin && editingVital && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
+            <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-lg max-h-[90vh] overflow-y-auto space-y-4">
+              <div>
+                <h3 className="text-lg font-semibold">Edit vital sign</h3>
+                <p className="text-xs text-muted-foreground break-all">
+                  Row {editingVital.id} · collected {new Date(editingVital.timestamp).toLocaleString()} (timestamp is preserved)
+                </p>
+              </div>
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                {(Object.keys(vitalFieldRanges) as VitalEditableField[]).map((field) => (
+                  <label key={field} className="text-sm text-muted-foreground">
+                    {vitalFieldRanges[field].label} ({vitalFieldRanges[field].unit})
+                    <input
+                      type="number"
+                      step="0.1"
+                      aria-label={vitalFieldRanges[field].label}
+                      className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm"
+                      value={editValues[field] ?? ''}
+                      onChange={(e) => setEditValues((prev) => ({ ...prev, [field]: e.target.value }))}
+                    />
+                  </label>
+                ))}
+              </div>
+              {editErrors.length > 0 && (
+                <ul className="text-sm text-red-600 space-y-1">
+                  {editErrors.map((error) => (
+                    <li key={error}>{error}</li>
+                  ))}
+                </ul>
+              )}
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" onClick={() => setEditingVital(null)} disabled={isSavingEdit}>
+                  Cancel
+                </Button>
+                <Button onClick={handleSaveVitalEdit} disabled={isSavingEdit}>
+                  {isSavingEdit ? 'Saving...' : 'Save'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
 
         <TabsContent value="flowsheet" className="mt-6">
           <Card>
