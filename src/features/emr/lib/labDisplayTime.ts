@@ -7,6 +7,8 @@ export type LabDisplayColumn = {
   time: string;
   /** True for an authored historical (baseline) set; timing is shown once in the header. */
   isBaseline: boolean;
+  /** groupBaselineLabSets setKey for baseline columns. */
+  setKey?: string;
   labs: LabResult[];
 };
 
@@ -25,7 +27,7 @@ export const buildLabDisplayColumns = (labs: LabResult[]): { columns: LabDisplay
   groupBaselineLabSets(labs.filter((lab) => Boolean(labStoredTime(lab)))).forEach((set) => {
     const key = `baseline:${set.setId ?? set.storedTime}`;
     set.labs.forEach((lab) => keyByLabId.set(lab.id, key));
-    baselineColumns.push({ key, time: set.storedTime as string, isBaseline: true, labs: set.labs });
+    baselineColumns.push({ key, time: set.storedTime as string, isBaseline: true, setKey: set.setKey, labs: set.labs });
   });
 
   const runtimeColumns = new Map<string, LabDisplayColumn>();

@@ -14,8 +14,19 @@ import { isSuperAdmin } from '../../../lib/roles';
 import { instantLabs, pendingLabs } from '../lib/labCatalog';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { readSupabaseErrorDiagnostic } from '../../../lib/supabaseErrorDiagnostic';
-import { buildLabDisplayColumns, datetimeLocalToUtc, formatLabColumnLabel, formatLabRelativeTime } from '../lib/labDisplayTime';
+import { buildLabDisplayColumns, datetimeLocalToUtc, formatLabDisplayColumnLabel, formatLabRelativeTime } from '../lib/labDisplayTime';
 import { firstRuntimeTime, formatPriorOffsetHours, formatStudentRelativeTime } from '../lib/studentDisplayTime';
+import {
+  applyBaselineSetOffset,
+  effectiveBaselineOffset,
+  formatOffsetDraft,
+  groupBaselineLabSets,
+  isBaselineLab,
+  joinBaselineSet,
+  parseBaselineOffsetInput,
+  showsPerResultTiming,
+  type BaselineLabSet,
+} from '../lib/labSets';
 
 interface LabResultsProps {
   patient: Patient;
@@ -56,9 +67,13 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
     resultTime: '',
   });
   const [isSavingLabEdit, setIsSavingLabEdit] = useState(false);
+  /** Only sets the admin is editing have a draft; otherwise the saved label is shown. */
   const [baselineOffsetDrafts, setBaselineOffsetDrafts] = useState<Record<string, string>>({});
+  const [baselineOffsetErrors, setBaselineOffsetErrors] = useState<Record<string, string>>({});
   const [savingBaselineSet, setSavingBaselineSet] = useState<string | null>(null);
-  const [newBaselineSetOffset, setNewBaselineSetOffset] = useState('12');
+  const [newBaselineSetOffset, setNewBaselineSetOffset] = useState('12 hours prior');
+  /** 'new' creates an independent set; otherwise the setKey of an existing set to add labs to. */
+  const [targetBaselineSetKey, setTargetBaselineSetKey] = useState<string>('new');
   const [studentFallbackClock] = useState(() => new Date().toISOString());
   const [manualLabForm, setManualLabForm] = useState({
     testName: '',
@@ -106,22 +121,6 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
   }, [patient.id, patient.roomId, assignmentId, refreshToken, isSandbox, sandboxLabs, capture, isCurrent]);
 
   useEffect(() => {
-    if (!canEdit) return;
-    setBaselineOffsetDrafts((current) => {
-      const next = { ...current };
-      labResults
-        .filter((lab) => (lab.overrideScope ?? 'baseline') === 'baseline')
-        .forEach((lab) => {
-          const key = lab.baselineSetId ?? `legacy:${lab.collectionTime ?? lab.resultTime}`;
-          if (!(key in next)) {
-            next[key] = lab.baselineRelativeOffsetHours == null ? '' : String(lab.baselineRelativeOffsetHours);
-          }
-        });
-      return next;
-    });
-  }, [canEdit, labResults]);
-
-  useEffect(() => {
     const request = capture();
     setRoomMeta(null);
     if (!patient.roomId) {
@@ -167,8 +166,133 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
     })();
   }, [assignmentId, patient.id, patient.roomId, capture, isCurrent]);
 
+  const baselineSets = useMemo(() => groupBaselineLabSets(labResults), [labResults]);
+  const baselineSetNumber = useMemo(
+    () => new Map(baselineSets.map((set, index) => [set.setKey, index + 1])),
+    [baselineSets],
+  );
+  const baselineSetByKey = useMemo(
+    () => new Map(baselineSets.map((set) => [set.setKey, set])),
+    [baselineSets],
+  );
+
+  const commitLabs = (updater: (labs: LabResult[]) => LabResult[]) => {
+    setLabResults((current) => {
+      const updated = updater(current);
+      if (isSandbox) onSandboxLabsChange?.(updated);
+      return updated;
+    });
+  };
+
+  /** Gives a legacy (id-less) set a persisted id so labs can be added to it; labels only, no values/timestamps change. */
+  const ensureBaselineSetId = async (set: BaselineLabSet): Promise<string | null> => {
+    if (set.setId) return set.setId;
+    if (isSandbox) {
+      const sandboxId = crypto.randomUUID();
+      commitLabs((current) => applyBaselineSetOffset(current, set, set.offsetHours, sandboxId));
+      return sandboxId;
+    }
+    if (!set.storedTime) return null;
+    const assigned = await emrApi.assignLegacyBaselineSet(patient.id, set.storedTime, set.offsetHours);
+    if (assigned) commitLabs((current) => applyBaselineSetOffset(current, set, set.offsetHours, assigned));
+    return assigned;
+  };
+
+  /**
+   * Validates where newly authored baseline labs go: a new independently
+   * timed set, or an existing set (which keeps its id, stored time and offset).
+   */
+  const planAuthoringTarget = (): { stamp: (labs: LabResult[]) => Promise<LabResult[] | null> } | null => {
+    setLabSaveError(null);
+    const existing = targetBaselineSetKey === 'new'
+      ? null
+      : baselineSets.find((set) => set.setKey === targetBaselineSetKey) ?? null;
+    if (targetBaselineSetKey !== 'new' && !existing) {
+      setLabSaveError('The selected lab set no longer exists. Choose another set or create a new one.');
+      return null;
+    }
+    if (existing) {
+      return {
+        stamp: async (labs) => {
+          const setId = await ensureBaselineSetId(existing);
+          if (!setId) {
+            setLabSaveError('Could not prepare the selected lab set. No lab values or timestamps were changed.');
+            return null;
+          }
+          if (setId !== existing.setId) setTargetBaselineSetKey(setId);
+          return joinBaselineSet(labs, { setId, storedTime: existing.storedTime, offsetHours: existing.offsetHours });
+        },
+      };
+    }
+    const parsed = parseBaselineOffsetInput(newBaselineSetOffset);
+    if (!parsed.ok || parsed.hours === null) {
+      setLabSaveError(parsed.ok ? 'Enter a time for the new lab set, for example "12 hours prior".' : parsed.error);
+      return null;
+    }
+    const hours = parsed.hours;
+    const setId = crypto.randomUUID();
+    return {
+      stamp: async (labs) => labs.map((lab) => ({
+        ...lab,
+        overrideScope: 'baseline' as const,
+        baselineSetId: setId,
+        baselineRelativeOffsetHours: hours,
+      })),
+    };
+  };
+
+  const saveBaselineOffset = async (set: BaselineLabSet) => {
+    const draft = baselineOffsetDrafts[set.setKey];
+    if (draft === undefined) return;
+    const parsed = parseBaselineOffsetInput(draft);
+    if (!parsed.ok) {
+      setBaselineOffsetErrors((current) => ({ ...current, [set.setKey]: parsed.error }));
+      return;
+    }
+    const offset = parsed.hours;
+    setSavingBaselineSet(set.setKey);
+    setBaselineOffsetErrors((current) => {
+      const next = { ...current };
+      delete next[set.setKey];
+      return next;
+    });
+    setLabSaveError(null);
+    try {
+      let assignedSetId: string | null = set.setId;
+      let saved = true;
+      if (isSandbox) {
+        assignedSetId = set.setId ?? crypto.randomUUID();
+      } else if (set.setId) {
+        saved = await emrApi.updateBaselineSetRelativeOffset(patient.id, set.setId, offset);
+      } else {
+        assignedSetId = set.storedTime ? await emrApi.assignLegacyBaselineSet(patient.id, set.storedTime, offset) : null;
+        saved = Boolean(assignedSetId);
+      }
+      if (!saved) {
+        setBaselineOffsetErrors((current) => ({
+          ...current,
+          [set.setKey]: 'Could not save this lab set time. No lab values or timestamps were changed.',
+        }));
+        return;
+      }
+      commitLabs((current) => applyBaselineSetOffset(current, set, offset, assignedSetId));
+      setBaselineOffsetDrafts((current) => {
+        const next = { ...current };
+        delete next[set.setKey];
+        return next;
+      });
+      if (targetBaselineSetKey === set.setKey && assignedSetId && assignedSetId !== set.setId) {
+        setTargetBaselineSetKey(assignedSetId);
+      }
+    } finally {
+      setSavingBaselineSet(null);
+    }
+  };
+
   const handleGenerateLabResults = async () => {
     if (!aiLabName.trim()) return;
+    const target = forceBaseline ? planAuthoringTarget() : null;
+    if (forceBaseline && !target) return;
     const orderName = aiLabName.trim();
     const requestDetails = aiLabRequest.trim();
     setIsGenerating(true);
@@ -247,12 +371,6 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
 
       const roomIdForScope = forceBaseline ? null : patient.roomId ?? null;
       const assignmentForScope = forceBaseline ? null : assignmentId ?? null;
-      const authoredOffset = Number(newBaselineSetOffset);
-      if (forceBaseline && (!Number.isFinite(authoredOffset) || authoredOffset < 0 || authoredOffset > 720)) {
-        setLabSaveError('New lab set time must be between 0 and 720 hours prior.');
-        return;
-      }
-      const authoredBaselineSetId = forceBaseline ? crypto.randomUUID() : undefined;
 
       const generatedLabs =
         aiLabs?.length && requestedTests.length
@@ -268,14 +386,12 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
             });
 
       const runTimestamp = new Date().toISOString();
-      const labsWithAssignment: LabResult[] = generatedLabs.map((lab, index) => ({
+      const generatedRows: LabResult[] = generatedLabs.map((lab, index) => ({
         id: (lab as { id?: string }).id ?? `lab-${Date.now()}-${index}`,
         patientId: patient.id,
         assignmentId: assignmentForScope,
         roomId: roomIdForScope,
         overrideScope: forceBaseline ? 'baseline' : undefined,
-        baselineSetId: authoredBaselineSetId,
-        baselineRelativeOffsetHours: forceBaseline ? authoredOffset : undefined,
         testName: (lab as { testName?: string }).testName ?? requestedTests[index]?.testName ?? 'Lab',
         value: (lab as { value?: string | number }).value ?? '',
         unit: (lab as { unit?: string }).unit ?? requestedTests[index]?.unit ?? '',
@@ -286,6 +402,8 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
         resultTime: runTimestamp,
         orderedBy: patient.attendingPhysician ?? 'Attending',
       }));
+      const labsWithAssignment = target ? await target.stamp(generatedRows) : generatedRows;
+      if (!labsWithAssignment) return;
       if (isSandbox) {
         setLabResults((prev) => {
           const updated = [...labsWithAssignment, ...prev];
@@ -458,59 +576,9 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
     return sorted;
   }, [labsByTest]);
 
-  const formatCollectionLabel = (columnKey: string) => {
-    const column = labDisplayColumns.columns.find((entry) => entry.key === columnKey);
-    return column ? formatLabColumnLabel(column.time, labResults, studentView, studentCaseClock) : 'Not recorded';
-  };
-
-  const formatStudentLabTime = (lab: LabResult, value?: string | null) => {
-    if ((lab.overrideScope ?? 'baseline') === 'baseline') return formatPriorOffsetHours(lab.baselineRelativeOffsetHours);
-    return formatStudentRelativeTime(value, studentCaseClock);
-  };
-
-  const baselineSets = useMemo(() => {
-    const sets = new Map<string, LabResult[]>();
-    labResults
-      .filter((lab) => (lab.overrideScope ?? 'baseline') === 'baseline')
-      .forEach((lab) => {
-        const setKey = lab.baselineSetId ?? `legacy:${lab.collectionTime ?? lab.resultTime}`;
-        if (!sets.has(setKey)) sets.set(setKey, []);
-        sets.get(setKey)!.push(lab);
-      });
-    return Array.from(sets.entries()).map(([setKey, labs]) => ({
-      setKey,
-      setId: labs[0]?.baselineSetId ?? null,
-      legacyTime: labs[0]?.collectionTime ?? labs[0]?.resultTime ?? null,
-      labs,
-    }));
-  }, [labResults]);
-
-  const saveBaselineOffset = async (setKey: string, setId: string | null, legacyTime: string | null) => {
-    const raw = baselineOffsetDrafts[setKey]?.trim() ?? '';
-    const offset = raw === '' ? null : Number(raw);
-    if (offset !== null && (!Number.isFinite(offset) || offset < 0 || offset > 720)) {
-      setLabSaveError('Baseline offset must be blank or between 0 and 720 hours prior.');
-      return;
-    }
-    setSavingBaselineSet(setKey);
-    setLabSaveError(null);
-    const assignedSetId = setId ?? (legacyTime ? await emrApi.assignLegacyBaselineSet(patient.id, legacyTime, offset) : null);
-    const saved = setId
-      ? await emrApi.updateBaselineSetRelativeOffset(patient.id, setId, offset)
-      : Boolean(assignedSetId);
-    if (!saved || (!setId && !assignedSetId)) {
-      setLabSaveError('Could not save this baseline set offset. No lab values or timestamps were changed.');
-    } else {
-      setLabResults((current) => current.map((lab) => {
-        const matches = setId
-          ? lab.baselineSetId === setId
-          : (lab.baselineSetId == null && (lab.collectionTime ?? lab.resultTime) === legacyTime);
-        return matches
-          ? { ...lab, baselineSetId: assignedSetId ?? lab.baselineSetId, baselineRelativeOffsetHours: offset }
-          : lab;
-      }));
-    }
-    setSavingBaselineSet(null);
+  const formatRuntimeLabTime = (value?: string | null) => {
+    if (studentView) return formatStudentRelativeTime(value, studentCaseClock);
+    return value ? new Date(value).toLocaleString() : 'Not recorded';
   };
 
   // Group labs by category for trending
@@ -526,8 +594,8 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
       time: lab.collectionTime,
       value: numericValue,
       status: lab.status,
-      baselineOffsetHours: (lab.overrideScope ?? 'baseline') === 'baseline' ? lab.baselineRelativeOffsetHours : undefined,
-      isBaseline: (lab.overrideScope ?? 'baseline') === 'baseline',
+      baselineOffsetHours: isBaselineLab(lab) ? effectiveBaselineOffset([lab]) : undefined,
+      isBaseline: isBaselineLab(lab),
     });
     return acc;
   }, {});
@@ -615,6 +683,54 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
     }
   };
 
+  const renderBaselineSetHeader = (set: BaselineLabSet) => {
+    const draft = baselineOffsetDrafts[set.setKey];
+    const value = draft ?? formatOffsetDraft(set.offsetHours);
+    const error = baselineOffsetErrors[set.setKey];
+    const isSaving = savingBaselineSet === set.setKey;
+    const setNumber = baselineSetNumber.get(set.setKey);
+    return (
+      <div className="space-y-1 py-1 font-normal">
+        <div className="text-xs font-semibold text-muted-foreground">
+          Lab set {setNumber} · {set.labs.length} result{set.labs.length === 1 ? '' : 's'}
+        </div>
+        <div className="flex items-center gap-1">
+          <input
+            aria-label={`Lab set ${setNumber} time`}
+            aria-invalid={Boolean(error)}
+            type="text"
+            className={`w-36 rounded-md border px-2 py-1 text-sm ${error ? 'border-red-500' : 'border-border'}`}
+            placeholder="e.g. 12 hours prior"
+            value={value}
+            onChange={(event) => {
+              const next = event.target.value;
+              setBaselineOffsetDrafts((current) => ({ ...current, [set.setKey]: next }));
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') void saveBaselineOffset(set);
+            }}
+          />
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={isSaving || draft === undefined}
+            onClick={() => void saveBaselineOffset(set)}
+          >
+            {isSaving ? 'Saving…' : 'Save'}
+          </Button>
+        </div>
+        {error && <p role="alert" className="max-w-xs whitespace-normal text-xs text-red-600">{error}</p>}
+        <button
+          type="button"
+          className="text-xs text-blue-600 hover:text-blue-800"
+          onClick={() => setTargetBaselineSetKey(set.setKey)}
+        >
+          {targetBaselineSetKey === set.setKey ? 'Adding labs to this set' : 'Add labs to this set'}
+        </button>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6">
       {labSaveError && (
@@ -640,7 +756,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
               Add Manual Lab
             </Button>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-[1.3fr,1fr,auto] gap-3 items-end">
+          <div className="grid grid-cols-1 md:grid-cols-[1.3fr,1fr,auto,auto] gap-3 items-end">
             <div className="space-y-1">
               <label className="text-sm text-muted-foreground">Choose a lab to generate</label>
               <div className="flex gap-2">
@@ -670,19 +786,32 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
             </div>
             {forceBaseline && (
               <div className="space-y-1">
-                <label className="text-sm text-muted-foreground">New lab set time</label>
-                <div className="flex items-center gap-2">
-                  <input
-                    aria-label="New lab set time"
-                    type="number"
-                    min="0"
-                    max="720"
-                    step="1"
-                    className="w-28 rounded-md border border-border px-3 py-2 text-sm"
-                    value={newBaselineSetOffset}
-                    onChange={(event) => setNewBaselineSetOffset(event.target.value)}
-                  />
-                  <span className="text-sm text-muted-foreground">hours prior</span>
+                <label className="text-sm text-muted-foreground" htmlFor="lab-set-target">Add to</label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    id="lab-set-target"
+                    aria-label="Add to lab set"
+                    className="rounded-md border border-border px-3 py-2 text-sm"
+                    value={targetBaselineSetKey}
+                    onChange={(event) => setTargetBaselineSetKey(event.target.value)}
+                  >
+                    <option value="new">New lab set</option>
+                    {baselineSets.map((set) => (
+                      <option key={set.setKey} value={set.setKey}>
+                        Lab set {baselineSetNumber.get(set.setKey)} · {set.label} ({set.labs.length} result{set.labs.length === 1 ? '' : 's'})
+                      </option>
+                    ))}
+                  </select>
+                  {targetBaselineSetKey === 'new' && (
+                    <input
+                      aria-label="New lab set time"
+                      type="text"
+                      className="w-40 rounded-md border border-border px-3 py-2 text-sm"
+                      placeholder="e.g. 12 hours prior"
+                      value={newBaselineSetOffset}
+                      onChange={(event) => setNewBaselineSetOffset(event.target.value)}
+                    />
+                  )}
                 </div>
               </div>
             )}
@@ -693,7 +822,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
                 className="flex items-center gap-2 whitespace-nowrap"
               >
                 <Sparkles className="h-4 w-4" />
-                {isGenerating ? 'Generating...' : forceBaseline ? 'Add lab set' : 'Generate AI Labs'}
+                {isGenerating ? 'Generating...' : forceBaseline ? (targetBaselineSetKey === 'new' ? 'Add lab set' : 'Add to lab set') : 'Generate AI Labs'}
               </Button>
             </div>
           </div>
@@ -708,37 +837,6 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
             </p>
           </div>
         </div>
-      )}
-
-      {canEdit && baselineSets.length > 0 && (
-        <Card>
-          <CardHeader><CardTitle>Lab set time</CardTitle></CardHeader>
-          <CardContent className="space-y-3">
-            <p className="text-sm text-muted-foreground">Set the learner-facing relative time for each authored lab set. This changes timing metadata only; values, provenance, and stored timestamps remain unchanged.</p>
-            {baselineSets.map(({ setKey, setId, legacyTime, labs }, index) => (
-              <div key={setKey} className="flex flex-wrap items-center gap-2">
-                <span className="min-w-48 text-sm font-medium">Lab set {index + 1}{setId ? ` · ${setId}` : ' · existing set'}</span>
-                <input
-                  aria-label={`Lab set time ${setKey}`}
-                  type="number"
-                  min="0"
-                  max="720"
-                  step="1"
-                  className="w-28 rounded-md border border-border px-3 py-2 text-sm"
-                  placeholder="Unknown"
-                  value={baselineOffsetDrafts[setKey] ?? ''}
-                  onChange={(event) => setBaselineOffsetDrafts((current) => ({ ...current, [setKey]: event.target.value }))}
-                />
-                <span className="text-sm text-muted-foreground">hours prior</span>
-                <Button size="sm" variant="outline" disabled={savingBaselineSet === setKey} onClick={() => void saveBaselineOffset(setKey, setId, legacyTime)}>
-                  {savingBaselineSet === setKey ? 'Saving…' : 'Save lab set time'}
-                </Button>
-                {!setId && <span className="text-xs text-muted-foreground">{labs.length} existing result(s) will receive an ID.</span>}
-              </div>
-            ))}
-            <p className="text-xs text-muted-foreground">Use “Add lab set” above to create another independent authored set.</p>
-          </CardContent>
-        </Card>
       )}
 
       <Tabs defaultValue="results" className="w-full">
@@ -766,11 +864,16 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
                     <TableHeader>
                       <TableRow>
                         <TableHead>Test</TableHead>
-                        {labDisplayColumns.columns.map((column) => (
-                          <TableHead key={column.key} className="whitespace-nowrap">
-                            {formatCollectionLabel(column.key)}
-                          </TableHead>
-                        ))}
+                        {labDisplayColumns.columns.map((column) => {
+                          const set = column.setKey ? baselineSetByKey.get(column.setKey) : undefined;
+                          return (
+                            <TableHead key={column.key} className="whitespace-nowrap align-top">
+                              {canEdit && !studentView && set
+                                ? renderBaselineSetHeader(set)
+                                : formatLabDisplayColumnLabel(column, labResults, studentView, studentCaseClock)}
+                            </TableHead>
+                          );
+                        })}
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -802,10 +905,12 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
                                         </div>
                                         <div className="text-xs text-muted-foreground">{lab.referenceRange}</div>
                                         <div className="text-xs text-muted-foreground">{lab.status}</div>
-                                        <div className="text-xs text-muted-foreground">
-                                          Collected {studentView ? formatStudentLabTime(lab, lab.collectionTime) : (lab.collectionTime ? new Date(lab.collectionTime).toLocaleString() : 'Not recorded')}
-                                          {lab.resultTime && ` • Resulted ${studentView ? formatStudentLabTime(lab, lab.resultTime) : new Date(lab.resultTime).toLocaleString()}`}
-                                        </div>
+                                        {showsPerResultTiming(lab) && (
+                                          <div className="text-xs text-muted-foreground">
+                                            Collected {formatRuntimeLabTime(lab.collectionTime)}
+                                            {lab.resultTime && ` • Resulted ${formatRuntimeLabTime(lab.resultTime)}`}
+                                          </div>
+                                        )}
                                         {canEdit && (
                                           <div className="flex items-center gap-2 text-xs text-muted-foreground">
                                             <button
@@ -900,9 +1005,13 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
               <label className="block text-sm font-medium">Reference range
                 <input className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm" value={labEditForm.referenceRange} onChange={(event) => setLabEditForm((prev) => ({ ...prev, referenceRange: event.target.value }))} />
               </label>
-              <label className="block text-sm font-medium">Collection time
-                <input type="datetime-local" className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm" value={labEditForm.collectionTime.slice(0, 16)} onChange={(event) => setLabEditForm((prev) => ({ ...prev, collectionTime: datetimeLocalToUtc(event.target.value) }))} />
-              </label>
+              {showsPerResultTiming(editingLab) ? (
+                <label className="block text-sm font-medium">Collection time
+                  <input type="datetime-local" className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm" value={labEditForm.collectionTime.slice(0, 16)} onChange={(event) => setLabEditForm((prev) => ({ ...prev, collectionTime: datetimeLocalToUtc(event.target.value) }))} />
+                </label>
+              ) : (
+                <p className="text-xs text-muted-foreground">Timing for historical labs is set once in the lab set header.</p>
+              )}
               <label className="block text-sm font-medium">Status
                 <select className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm" value={labEditForm.status} onChange={(event) => setLabEditForm((prev) => ({ ...prev, status: event.target.value as LabResult['status'] }))}>
                   <option value="Normal">Normal</option>
@@ -933,6 +1042,16 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-lg font-semibold mb-4">Add Manual Lab Result</h3>
+            {forceBaseline && (
+              <p className="-mt-2 mb-4 text-xs text-muted-foreground">
+                {targetBaselineSetKey === 'new'
+                  ? `Creates a new lab set (${newBaselineSetOffset.trim() || 'time required'}).`
+                  : `Adds to ${baselineSets.find((set) => set.setKey === targetBaselineSetKey)?.label ?? 'the selected'} lab set.`}
+              </p>
+            )}
+            {labSaveError && (
+              <p role="alert" className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{labSaveError}</p>
+            )}
             <div className="space-y-4">
               <div>
                 <label className="text-sm font-medium">Test Name</label>
@@ -1004,15 +1123,15 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
                   
                   const roomIdForScope = forceBaseline ? null : patient.roomId ?? null;
                   const assignmentForScope = forceBaseline ? null : assignmentId ?? null;
+                  const target = forceBaseline ? planAuthoringTarget() : null;
+                  if (forceBaseline && !target) return;
 
-                  const newLab: LabResult = {
+                  const draftLab: LabResult = {
                     id: `lab-${Date.now()}`,
                     patientId: patient.id,
                     assignmentId: assignmentForScope,
                     roomId: roomIdForScope,
                     overrideScope: forceBaseline ? 'baseline' : undefined,
-                    baselineSetId: forceBaseline ? crypto.randomUUID() : undefined,
-                    baselineRelativeOffsetHours: forceBaseline ? Number(newBaselineSetOffset) : undefined,
                     testName: manualLabForm.testName.trim(),
                     value: manualLabForm.value.trim(),
                     unit: manualLabForm.unit.trim(),
@@ -1022,6 +1141,9 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
                     resultTime: new Date().toISOString(),
                     orderedBy: patient.attendingPhysician ?? 'Manual Entry',
                   };
+                  const stamped = target ? await target.stamp([draftLab]) : [draftLab];
+                  if (!stamped) return;
+                  const [newLab] = stamped;
 
                   if (isSandbox) {
                     setLabResults((prev) => {
