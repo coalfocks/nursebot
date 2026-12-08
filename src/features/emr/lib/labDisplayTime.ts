@@ -69,8 +69,11 @@ export const formatLabColumnLabel = (time: string, labs: LabResult[], studentVie
       ?? atTime.find((lab) => lab.relativeOffsetHours !== null && lab.relativeOffsetHours !== undefined)?.relativeOffsetHours;
     return isBaseline ? formatPriorOffsetHours(authoredOffset) : formatStudentRelativeTime(time, caseClock);
   }
+  const savedBaselineOffset = atTime.find((lab) => lab.baselineRelativeOffsetHours !== null && lab.baselineRelativeOffsetHours !== undefined)?.baselineRelativeOffsetHours;
   const legacyOffset = atTime.find((lab) => lab.relativeOffsetHours !== null && lab.relativeOffsetHours !== undefined)?.relativeOffsetHours;
-  if (isBaseline && legacyOffset !== undefined) return formatPriorOffsetHours(legacyOffset);
+  // The saved lab-set offset is the source of truth; the legacy per-row offset is only a fallback.
+  const authoredOffset = savedBaselineOffset ?? legacyOffset;
+  if (isBaseline && authoredOffset !== undefined) return formatPriorOffsetHours(authoredOffset);
   if (isBaseline && !runtimeReference) return `Baseline · ${new Date(time).toLocaleString()}`;
   const relative = formatLabRelativeTime(time, runtimeReference ?? time);
   return isBaseline ? `Baseline · ${relative}` : relative;
