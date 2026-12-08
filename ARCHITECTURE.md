@@ -54,6 +54,7 @@
 ## Scope & Persistence Rules
 - Baseline (super admin) orders/labs/vitals save without assignmentId; roomId as applicable.
 - Room-config orders/labs scoped to that room.
+- Historical (baseline) lab sets: rows sharing `lab_results.baseline_set_id` form one set; legacy rows without an id are grouped by stored collection time. A set's learner-facing timing is `baseline_relative_offset_hours` (whole hours prior, 0-720), falling back to legacy per-row `relative_offset_hours`. The Labs grid shows that timing once in the set's column header (editable by super admins, e.g. "12 hours prior") and hides per-result collection/result times for baseline labs; simulation-ordered (room/assignment) labs keep per-result times. Relabelling a set only updates the offset (and assigns an id to a legacy set); values and stored timestamps are never rewritten. Logic lives in `src/features/emr/lib/labSets.ts`.
 - Student assignment orders/labs/vitals scoped to that assignmentId + roomId; do not leak to other rooms/assignments.
 - Student completion progress notes are stored in `clinical_notes` with `override_scope = 'assignment'` and the current `assignment_id`; they must not be saved as baseline/room-scoped notes.
 - Each new `student_room_assignments` row receives an immutable `scenario_baseline` JSON snapshot of its room (versioned with `scenario_baseline_version`). Assignment-scoped runtime context overlays this snapshot on the live room; legacy assignments with no snapshot safely fall back to the live room.
