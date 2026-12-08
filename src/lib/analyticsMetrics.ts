@@ -243,6 +243,9 @@ const narrativeText = (item: Narrative, growth: boolean): string | null => {
   return text;
 };
 
+/** Canonical improvements present = legacy `growth_areas` are a superseded copy and must not be appended. */
+const hasCanonicalImprovements = (debrief: Record<string, unknown>): boolean => Array.isArray(debrief.improvements) && debrief.improvements.length > 0;
+
 export const extractEvidenceBackedThemes = (rows: AnalyticsRow[], minimumLearners = 3): { strengths: AnalyticsTheme[]; growth: AnalyticsTheme[] } => {
   const supporters = new Map<AnalyticsTheme, Set<string>>();
   const collect = (target: Map<string, AnalyticsTheme>, values: unknown, growth: boolean, learnerId: string) => {
@@ -266,7 +269,7 @@ export const extractEvidenceBackedThemes = (rows: AnalyticsRow[], minimumLearner
     if (!row.studentId) return;
     const debrief = row.feedbackDebrief ?? {};
     collect(strengths, debrief.strengths, false, row.studentId);
-    collect(growth, debrief.growth_areas, true, row.studentId);
+    if (!hasCanonicalImprovements(debrief)) collect(growth, debrief.growth_areas, true, row.studentId);
     collect(growth, debrief.improvements, true, row.studentId);
   });
   return { strengths: [...strengths.values()].filter((item) => item.count >= minimumLearners).sort((a, b) => b.count - a.count || a.text.localeCompare(b.text)), growth: [...growth.values()].filter((item) => item.count >= minimumLearners).sort((a, b) => b.count - a.count || a.text.localeCompare(b.text)) };
@@ -602,7 +605,8 @@ export const savedCommentsFor = (row: AnalyticsRow): SavedComment[] => {
   };
   if (isAbsentField(debrief.strengths)) read(legacy('strengths'), 'strength', 'legacy_evaluation_feedback'); else read(debrief.strengths, 'strength');
   if (isAbsentField(debrief.improvements)) read(legacy('areas_for_improvement'), 'improvement', 'legacy_evaluation_feedback'); else read(debrief.improvements, 'improvement');
-  read(debrief.growth_areas, 'improvement');
+  // Legacy growth areas only when no canonical improvements were saved; never appended on top of them.
+  if (!hasCanonicalImprovements(debrief)) read(debrief.growth_areas, 'improvement');
   return out;
 };
 

@@ -492,3 +492,19 @@ describe('timing is unavailable, never estimated, on a pre-migration database', 
     expect(completionMinutesFor(rows[0])).toBeNull();
   });
 });
+
+describe('legacy growth areas vs canonical improvements', () => {
+  const canonical = { text: 'Reassess after the urgent order', evidence_event_ids: ['order-1'] };
+  const legacyGrowth = { title: 'Legacy growth area duplicate', evidence: [{ event_id: 'order-1' }] };
+  it('does not append legacy growth areas when canonical improvements are present', () => {
+    const row = analyticsRow({ id: 'g1', studentId: 'learner-g', feedbackDebrief: { strengths: [], improvements: [canonical], growth_areas: [legacyGrowth] } });
+    const overview = buildLearnerOverview([row]);
+    expect(overview.nextPractice.map((c) => c.text)).toEqual(['Reassess after the urgent order']);
+    expect(extractEvidenceBackedThemes([row], 1).growth.map((t) => t.text)).toEqual(['Reassess after the urgent order']);
+  });
+  it('still reads growth areas when no canonical improvements were saved', () => {
+    const row = analyticsRow({ id: 'g2', studentId: 'learner-g', feedbackDebrief: { strengths: [], growth_areas: [legacyGrowth] } });
+    expect(buildLearnerOverview([row]).nextPractice.map((c) => c.text)).toEqual(['Legacy growth area duplicate']);
+    expect(extractEvidenceBackedThemes([row], 1).growth.map((t) => t.text)).toEqual(['Legacy growth area duplicate']);
+  });
+});
