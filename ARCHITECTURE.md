@@ -23,6 +23,8 @@
   - Pending/non-STAT labs are not auto-generated.
 - New UI assignment orders capture the legacy `ordered_by` role label from the authenticated placing account only when its profile is a student/test user and it owns the assignment. Baseline/room and administrator-authored labels retain their existing behavior. Missing identity or ownership evidence remains unrecorded. This client capture is not an immutable security-grade actor audit trail: `ordered_by` is mutable text and contains no actor UUID. Durable server-owned provenance remains tracked separately; do not backfill historic authorship or relax evaluation evidence safeguards.
 - **Medications**
+  - MAR admin authoring first reads an existing manual packet at the exact patient/room/case-version scope, even when the automatic MAR schema is ready. A confirmed empty manual packet may use the automatic baseline; packet read failures are displayed and never silently replaced by another source.
+  - Existing manual entries (including fractional prior-hour timing) save through the revision-checked manual packet RPC. Admins see the full 72-hour authoring window by default; assignment snapshots remain pinned and read-only, so author edits do not rewrite existing attempts. Opening a chart never generates or saves MAR content.
   - Order picker pulls from `ordersData.ts` which now merges a CSV-driven set of ~360 meds (`generatedMedicationOrders.ts`) with the legacy 5 meds; deduped by name. Med entries carry routes, frequencies, default dose text, and renal/hepatic notes as instructions.
 - **Vitals**
   - UI: `VitalSignsComponent`.
