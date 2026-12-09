@@ -88,6 +88,11 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
   const [obsoleteKeys, setObsoleteKeys] = useState<Set<string>>(new Set());
   const [previewMessage, setPreviewMessage] = useState<string | null>(null);
   const [pendingSave, setPendingSave] = useState<PendingMarSave | null>(() => readPendingMarSave(recoveryKey));
+  // A room with saved baseline history but no manual packet yet: the admin may
+  // publish its first packet from that saved history (server-side, read-only on history).
+  const [firstPacketPublishable, setFirstPacketPublishable] = useState(false);
+  const [publishRequestId, setPublishRequestId] = useState<string | null>(null);
+  const [publishing, setPublishing] = useState(false);
   const [populateOpen, setPopulateOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [manual, setManual] = useState({ medicationName: '', orderedDose: '', administeredDose: '', unit: '', route: '', frequency: '', status: 'Not documented' as MarStatus, category: 'scheduled' as typeof categories[number], relativeOffsetHours: '0', reason: '', prnIndication: '', response: '', infusionDetails: '' });
@@ -121,6 +126,9 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
     setPreviewMessage(null);
     setPopulateOpen(false);
     setManualOpen(false);
+    setFirstPacketPublishable(false);
+    setPublishRequestId(null);
+    setPublishing(false);
   }, [assignmentId, forceBaseline, recoveryKey, scopeKey]);
 
   const load = useCallback(async () => {
@@ -133,6 +141,7 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
     const request = capture();
     setLoading(true);
     setError(null);
+    setFirstPacketPublishable(false);
     if (assignmentId) {
       const learnerState = learnerMarLoadState(effectiveCaseVersion, true);
       if (learnerState.kind === 'missing_snapshot') {
@@ -209,6 +218,8 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
       return;
     }
     setPath('automatic');
+    // Only a CONFIRMED empty author packet (manual contract ready) qualifies.
+    const firstPacketEligible = authorContext && Boolean(manualReady?.ready) && authorPacket?.status === 'empty' && !scopeAssignmentId;
     const [loadedEvents, loadedOrders, loadedRevision, baseline] = await Promise.all([
       emrApi.listMarEvents(patient.id, scopeAssignmentId ?? undefined, patient.roomId, resolvedCaseVersion, (message) => { if (isCurrent(request)) setError(message); }),
       emrApi.listOrders(patient.id, scopeAssignmentId ?? undefined, patient.roomId),
@@ -235,6 +246,7 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
     setBaselineReady(forceBaseline || !assignmentId || Boolean(baseline && baseline.caseVersion === effectiveCaseVersion));
     setSchemaReady(true);
     setDirty(Boolean(pendingSave && recovered !== loadedEvents));
+    setFirstPacketPublishable(firstPacketEligible);
     setLoading(false);
   }, [actorAvailable, actorId, assignmentId, capture, effectiveCaseVersion, forceBaseline, isCurrent, manualCaseVersion, patient.id, patient.roomId, pendingSave, profile, recoveryKey, scopeAssignmentId]);
 
@@ -360,6 +372,40 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
     window.localStorage.removeItem(recoveryKey);
   };
 
+  const confirmedPublishFailure = (message: string) =>
+    /^MANUAL_MAR_(HISTORY_REVISION_CONFLICT|HISTORY_NOT_FOUND|HISTORY_EMPTY|PACKET_ALREADY_EXISTS|ADMIN_REQUIRED|SCHOOL_SCOPE_MISMATCH|ROOM_NOT_FOUND|INVALID_REQUEST|RETRY_PAYLOAD_MISMATCH|EVENTS_ARRAY_REQUIRED|EVENT_OBJECT_REQUIRED|MEDICATION_REQUIRED|OCCURRENCE_REQUIRED|CATEGORY_INVALID|STATUS_INVALID|LEARNER_SOURCE_REJECTED|SOURCE_INVALID|ORDER_ID_NOT_ALLOWED|RELATIVE_HOURS_INVALID)/.test(message);
+
+  const canPublishFirstPacket = path === 'automatic' && firstPacketPublishable && adminContext && !assignmentId
+    && schemaReady && !loading && revision > 0 && events.length > 0;
+
+  const publishFirstPacket = async () => {
+    if (!patient.roomId || !canPublishFirstPacket || dirty || pendingSave || publishing) return;
+    const request = capture();
+    // Keep one request ID until the outcome is known so a retry can never
+    // create a second packet revision.
+    const requestId = publishRequestId ?? crypto.randomUUID();
+    setPublishRequestId(requestId);
+    setPublishing(true);
+    setSaveError(null);
+    const result = await emrApi.publishManualMarPacketFromHistory(patient.roomId, revision, manualCaseVersion, requestId);
+    if (!isCurrent(request)) return;
+    setPublishing(false);
+    if (!result.ok) {
+      if (confirmedPublishFailure(result.error)) {
+        setPublishRequestId(null);
+        setSaveError(`${result.error} No manual MAR packet was published. Reloading the saved MAR history.`);
+        void load();
+      } else {
+        setSaveError(`${result.error} Retry Publish; the same request is reused and cannot publish twice.`);
+      }
+      return;
+    }
+    setPublishRequestId(null);
+    setFirstPacketPublishable(false);
+    setPreviewMessage(`${result.reused ? 'Already published' : 'Published'} manual MAR packet revision ${result.revision} (${result.caseVersion}) from the saved MAR history. Further edits save to this packet.`);
+    void load();
+  };
+
   const addManual = () => {
     if (pendingSave) {
       setSaveError('A manual MAR save has an unknown outcome. Resume the frozen save before editing.');
@@ -476,6 +522,7 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
             <CardTitle className="flex items-center gap-2"><Pill className="h-5 w-5" /> {adminContext ? 'Medication Administration Record' : 'Medications'}</CardTitle>
             {(canEdit || (path === 'manual' && pendingSave && dirty)) && <div className="flex flex-wrap gap-2">{canEdit && <><Button variant="outline" onClick={() => setManualOpen((open) => !open)}><Edit3 className="mr-2 h-4 w-4" />Add medication/event</Button>{path === 'automatic' && <Button variant="outline" onClick={() => setPopulateOpen((open) => !open)}><History className="mr-2 h-4 w-4" />Populate MAR</Button>}</>}<Button onClick={() => void save()} disabled={!dirty}><Save className="mr-2 h-4 w-4" />{pendingSave ? 'Resume frozen save' : `Save ${path === 'manual' ? 'packet' : 'MAR history'}`}</Button></div>}
           </div>
+          {canPublishFirstPacket && <div role="region" aria-label="Publish first MAR packet" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><span>This MAR history is saved but not published. Learners, Test Rooms and the Learning Library only use a published manual MAR packet.{dirty ? ' Save MAR history first; only saved history is published.' : ''}</span><Button onClick={() => void publishFirstPacket()} disabled={dirty || Boolean(pendingSave) || publishing}>{publishing ? 'Publishing…' : publishRequestId ? 'Retry publish' : 'Publish packet from saved history'}</Button></div>}
           <p className="text-sm text-muted-foreground">{adminContext ? 'Blank means undocumented. Learner medication orders do not become Given automatically.' : 'Medication history from the authored case. Blank means undocumented.'}</p>
           {setupBlocked && adminContext && <p role="status" className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Manual MAR authoring is unavailable until its reviewed packet contract is installed. Opening this view never generates administrations or writes medical orders.</p>}
         </CardHeader>
