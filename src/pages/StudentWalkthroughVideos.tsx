@@ -5,7 +5,7 @@ import { useAuthStore } from '../stores/authStore';
 import { supabase } from '../lib/supabase';
 import type { Database } from '../lib/database.types';
 import Navbar from '../components/Navbar';
-import { displayWalkthroughTitle, visibleWalkthroughAudiences } from '../lib/walkthrough';
+import { courseVideoIds, displayWalkthroughTitle, readsVideosByCourseGrant, visibleWalkthroughAudiences } from '../lib/walkthrough';
 import { isTestUser } from '../lib/roles';
 import PracticeCaseAction from '../components/learning/PracticeCaseAction';
 import { loadPracticeEligibility, practiceAttemptPath, resolvePracticeCase, startPracticeAttempt, type PracticeEligibility, type PracticeRole } from '../lib/practiceCases';
@@ -57,11 +57,18 @@ export default function StudentWalkthroughVideos() {
     const courseResult = await supabase.from('walkthrough_courses').select('*').eq('status', 'published').in('audience', visibleAudiences).order('updated_at', { ascending: false }).limit(1).maybeSingle();
     if (courseResult.error) { setError(courseResult.error.message); setLoading(false); return; }
     if (!courseResult.data) { setCourse(null); setLoading(false); return; }
-    const [itemResult, videoResult, enrollmentResult] = await Promise.all([
+    // Standard learners: the published course grant decides which videos show
+    // (server RLS), not each video's own audience label, so the course's items
+    // are read by id. Every other role keeps the audience query unchanged.
+    const byCourseGrant = readsVideosByCourseGrant(profile.role);
+    const [itemResult, audienceVideoResult, enrollmentResult] = await Promise.all([
       supabase.from('walkthrough_course_items').select('*').eq('course_id', courseResult.data.id).eq('course_version', courseResult.data.version).order('position'),
-      supabase.from('walkthrough_videos').select('*').in('audience', visibleAudiences).eq('status', 'published'),
+      byCourseGrant ? null : supabase.from('walkthrough_videos').select('*').in('audience', visibleAudiences).eq('status', 'published'),
       supabase.from('walkthrough_enrollments').select('id').eq('user_id', user.id).eq('course_id', courseResult.data.id).eq('course_version', courseResult.data.version).maybeSingle(),
     ]);
+    const itemIds = courseVideoIds((itemResult.data ?? []) as unknown as Item[]);
+    const videoResult = audienceVideoResult
+      ?? (itemResult.error || itemIds.length === 0 ? { data: [] as Video[], error: null } : await supabase.from('walkthrough_videos').select('*').in('id', itemIds).eq('status', 'published'));
     if (itemResult.error || videoResult.error || enrollmentResult.error) { setError(itemResult.error?.message || videoResult.error?.message || enrollmentResult.error?.message || 'Learning content could not be loaded.'); setLoading(false); return; }
     const itemRows = itemResult.data ?? [];
     const videoRows = videoResult.data ?? [];

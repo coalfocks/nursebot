@@ -4,6 +4,20 @@ export function visibleWalkthroughAudiences(role: string | null | undefined): Wa
   return role === 'test_user' ? ['test_room'] : ['student', 'both'];
 }
 
+/**
+ * Standard learners read the videos of their published Learning Library course
+ * by id: the course grant (RLS "published course videos readable by students")
+ * decides, so a course item whose video audience is 'test_room' is not dropped.
+ * Draft videos and videos outside the course stay hidden (status filter + RLS).
+ */
+export function readsVideosByCourseGrant(role: string | null | undefined): boolean {
+  return role === 'student';
+}
+
+export function courseVideoIds(items: Array<{ video_id: string }>): string[] {
+  return [...new Set(items.map((item) => item.video_id))];
+}
+
 export const unsafeWalkthroughPasswordAdvice = /same\s+(?:initial|default|shared)\s+password|shared\s+password|all\s+students|password\s+for\s+all\s+students|one\s+password\s+for\s+everyone/i;
 
 export function getWalkthroughPublicationError(transcript: string): string | null {
