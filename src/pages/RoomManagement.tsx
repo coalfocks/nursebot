@@ -36,9 +36,36 @@ const lifecycleSuccess = {
 
 const lifecycleFailure: Partial<Record<string, string>> = {
   not_found: 'This room no longer exists.',
-  has_history: 'This room has linked records. Archive it to keep its history.',
+  has_history: 'This room has learner activity (assignments, attempts, or feedback). Archive it to keep that history.',
+  has_dependents: 'Other rooms, case blueprints, or shared chart records depend on this room. Archive it instead.',
   protected_practice_room: 'This room is used by a Learning Library practice launch.',
+  // Returned only by the first lifecycle migration, before 20261209160000 is applied.
   active_assignments: 'This room has an open assignment (assigned, in progress, or bedside). Complete or remove it before archiving.',
+};
+
+const pluralize = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
+// Open = anything not completed (assigned, in progress, bedside, or no status).
+const countOpenAssignments = async (roomId: number): Promise<number | null> => {
+  const { count, error } = await supabase
+    .from('student_room_assignments')
+    .select('id', { count: 'exact', head: true })
+    .eq('room_id', roomId)
+    .or('status.is.null,status.neq.completed');
+  if (error) {
+    console.error('Could not count open assignments', error);
+    return null;
+  }
+  return count ?? 0;
+};
+
+const archiveConfirmation = (roomLabel: string, openAssignments: number | null) => {
+  const openLine = openAssignments === null
+    ? 'Could not count its open assignments.'
+    : openAssignments === 0
+      ? 'It has no open assignments.'
+      : `It has ${pluralize(openAssignments, 'open assignment')} (assigned, in progress, or bedside). They will keep working and will not be closed.`;
+  return `Archive ${roomLabel}? ${openLine} The room will stop accepting new assignments and test sessions. Its chart and existing assignments will be kept.`;
 };
 
 export default function RoomManagement() {
@@ -142,17 +169,18 @@ export default function RoomManagement() {
   const handleRoomLifecycle = async (room: Room, action: RoomLifecycleAction) => {
     if (!isSuperAdmin(profile) || lifecycleInFlight.current) return;
     const roomLabel = `Room ${room.room_number}`;
-    const confirmation = {
-      delete: `Permanently delete unused ${roomLabel}? Its patient chart will be kept.`,
-      archive: `Archive ${roomLabel}? Its chart and assignments will be kept.`,
-      restore: `Restore ${roomLabel} to active lists?`,
-    };
-    if (!window.confirm(confirmation[action])) return;
 
     lifecycleInFlight.current = true;
     setIsChangingLifecycle(true);
     setLifecycleFeedback(null);
     try {
+      const confirmation = action === 'archive'
+        ? archiveConfirmation(roomLabel, await countOpenAssignments(room.id))
+        : action === 'delete'
+          ? `Permanently delete ${roomLabel}? Its room-only chart content (room notes, orders, labs, vitals, imaging, and MAR) will be deleted. The patient and the patient-level chart are kept. Rooms with learner activity can only be archived.`
+          : `Restore ${roomLabel} to active lists?`;
+      if (!window.confirm(confirmation)) return;
+
       const { data, error } = await roomLifecycleClient.rpc('manage_room_lifecycle', {
         p_room_id: room.id,
         p_action: action,

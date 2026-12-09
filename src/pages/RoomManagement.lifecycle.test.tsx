@@ -12,6 +12,8 @@ const fixture = vi.hoisted(() => ({
   },
   rpc: vi.fn(),
   writes: vi.fn(),
+  openAssignments: { count: 0 as number | null, error: null as unknown },
+  assignmentQueries: [] as unknown[][],
 }));
 
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => fixture.auth }));
@@ -32,13 +34,19 @@ vi.mock('../lib/supabase', () => {
   return {
     supabase: {
       from: (table: string) => {
+        const record = (...call: unknown[]) => {
+          if (table === 'student_room_assignments') fixture.assignmentQueries.push(call);
+          return query;
+        };
         const query = {
-          select: () => query,
-          eq: () => query,
+          select: (...args: unknown[]) => record('select', ...args),
+          eq: (...args: unknown[]) => record('eq', ...args),
           is: () => query,
           order: () => query,
-          or: () => query,
-          then: (resolve: (result: unknown) => void) => resolve({ data: table === 'rooms' ? rooms : [], error: null }),
+          or: (...args: unknown[]) => record('or', ...args),
+          then: (resolve: (result: unknown) => void) => resolve(table === 'student_room_assignments'
+            ? { data: null, count: fixture.openAssignments.count, error: fixture.openAssignments.error }
+            : { data: table === 'rooms' ? rooms : [], error: null }),
           delete: () => ({ eq: async () => { fixture.writes(table, 'delete'); return { error: null }; } }),
           update: () => ({ eq: async () => { fixture.writes(table, 'update'); return { error: null }; } }),
         };
@@ -65,6 +73,8 @@ describe('admin room removal', () => {
     fixture.auth.profile = { role: 'super_admin', school_id: null };
     fixture.rpc.mockReset();
     fixture.writes.mockReset();
+    fixture.openAssignments = { count: 0, error: null };
+    fixture.assignmentQueries = [];
     vi.stubGlobal('confirm', vi.fn(() => true));
     vi.stubGlobal('alert', vi.fn());
   });
@@ -77,6 +87,18 @@ describe('admin room removal', () => {
     expect(screen.getByRole('heading', { name: 'Room QA-HISTORY' })).toBeInTheDocument();
     expect(fixture.rpc).toHaveBeenCalledExactlyOnceWith('manage_room_lifecycle', { p_room_id: 40, p_action: 'delete' });
     expect(fixture.writes).not.toHaveBeenCalled();
+    const prompt = vi.mocked(window.confirm).mock.calls[0][0];
+    expect(prompt).toMatch(/room-only chart content/i);
+    expect(prompt).toMatch(/patient and the patient-level chart are kept/i);
+    expect(prompt).toMatch(/learner activity can only be archived/i);
+  });
+
+  it('explains when other rooms or shared chart records depend on the room', async () => {
+    fixture.rpc.mockResolvedValueOnce({ data: 'has_dependents', error: null });
+    await openRooms();
+    fireEvent.click(deleteControls()[1]);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/depend on this room\. Archive it instead/i);
+    expect(screen.getByRole('heading', { name: 'Room QA-HISTORY' })).toBeInTheDocument();
   });
 
   it('keeps a linked chart visible after a refused delete, then archives and restores it', async () => {
@@ -86,7 +108,7 @@ describe('admin room removal', () => {
       .mockResolvedValueOnce({ data: 'restored', error: null });
     await openRooms();
     fireEvent.click(deleteControls()[1]);
-    expect(await screen.findByRole('alert')).toHaveTextContent(/linked records/i);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/learner activity/i);
     expect(screen.getByText('Synthetic Patient')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Archive room QA-HISTORY' }));
     expect(await screen.findByRole('button', { name: 'Restore room QA-HISTORY' })).toBeInTheDocument();
@@ -106,14 +128,49 @@ describe('admin room removal', () => {
     expect(screen.getByRole('heading', { name: 'Room QA-PRACTICE' })).toBeInTheDocument();
   });
 
-  it('explains why a room with an open assignment cannot be archived', async () => {
-    fixture.rpc.mockResolvedValueOnce({ data: 'active_assignments', error: null });
+  it('archives a room with open assignments after showing how many are open', async () => {
+    fixture.openAssignments = { count: 3, error: null };
+    fixture.rpc.mockResolvedValueOnce({ data: 'archived', error: null });
     await openRooms();
     fireEvent.click(screen.getByRole('button', { name: 'Archive room QA-HISTORY' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(/open assignment/i);
-    expect(screen.getByRole('button', { name: 'Archive room QA-HISTORY' })).toBeInTheDocument();
-    expect(screen.queryByText('Inactive')).toBeNull();
+    expect(await screen.findByRole('button', { name: 'Restore room QA-HISTORY' })).toBeInTheDocument();
+    const prompt = vi.mocked(window.confirm).mock.calls[0][0];
+    expect(prompt).toMatch(/^Archive Room QA-HISTORY\?/);
+    expect(prompt).toContain('It has 3 open assignments (assigned, in progress, or bedside). They will keep working and will not be closed.');
+    expect(prompt).toMatch(/stop accepting new assignments and test sessions/);
+    expect(fixture.assignmentQueries).toEqual([
+      ['select', 'id', { count: 'exact', head: true }],
+      ['eq', 'room_id', 41],
+      ['or', 'status.is.null,status.neq.completed'],
+    ]);
     expect(fixture.rpc).toHaveBeenCalledExactlyOnceWith('manage_room_lifecycle', { p_room_id: 41, p_action: 'archive' });
+    expect(screen.getByText('Inactive')).toBeInTheDocument();
+    expect(fixture.writes).not.toHaveBeenCalled();
+  });
+
+  it('uses the singular for one open assignment and says when there are none', async () => {
+    fixture.openAssignments = { count: 1, error: null };
+    fixture.rpc.mockResolvedValue({ data: 'archived', error: null });
+    await openRooms();
+    fireEvent.click(screen.getByRole('button', { name: 'Archive room QA-HISTORY' }));
+    await screen.findByRole('button', { name: 'Restore room QA-HISTORY' });
+    expect(vi.mocked(window.confirm).mock.calls[0][0]).toContain('It has 1 open assignment (assigned');
+    fixture.openAssignments = { count: 0, error: null };
+    fireEvent.click(screen.getByRole('button', { name: 'Archive room QA-UNUSED' }));
+    await screen.findByRole('button', { name: 'Restore room QA-UNUSED' });
+    expect(vi.mocked(window.confirm).mock.calls[1][0]).toContain('It has no open assignments.');
+  });
+
+  it('still asks before archiving when the open-assignment count fails, and sends nothing on cancel', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    fixture.openAssignments = { count: null, error: new Error('network') };
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    await openRooms();
+    fireEvent.click(screen.getByRole('button', { name: 'Archive room QA-HISTORY' }));
+    await waitFor(() => expect(window.confirm).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(window.confirm).mock.calls[0][0]).toContain('Could not count its open assignments.');
+    expect(fixture.rpc).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Archive room QA-HISTORY' })).not.toBeDisabled();
   });
 
   it('does not send a request when the administrator cancels confirmation', async () => {
