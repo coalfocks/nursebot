@@ -1,4 +1,9 @@
--- Review candidate. Verify against the complete Supabase schema before deployment.
+-- Room lifecycle: atomic delete for unused rooms, archive/restore for rooms with history.
+-- Reviewed against the shared schema (FKs/triggers on public.rooms and
+-- public.student_room_assignments) on 2026-12-09. Local proof:
+-- supabase/tests/room-lifecycle.integration.sql with
+-- supabase/tests/fixtures/room-lifecycle-schema.sql.
+--
 -- The existing AFTER DELETE trigger used to clear the linked patient's room
 -- even when that patient had moved to a different room in the same case chain.
 create or replace function public.clear_patient_room_id()
@@ -15,7 +20,7 @@ begin
 end;
 $$;
 
-create or replace function public.manage_room_lifecycle(p_room_id integer, p_action text)
+create or replace function public.manage_room_lifecycle(p_room_id bigint, p_action text)
 returns text
 language plpgsql
 security definer
@@ -116,8 +121,8 @@ begin
 end;
 $$;
 
-revoke all on function public.manage_room_lifecycle(integer, text) from public, anon;
-grant execute on function public.manage_room_lifecycle(integer, text) to authenticated;
+revoke all on function public.manage_room_lifecycle(bigint, text) from public, anon;
+grant execute on function public.manage_room_lifecycle(bigint, text) to authenticated;
 
 create or replace function public.check_room_accepts_new_assignments()
 returns trigger
