@@ -1102,6 +1102,52 @@ export const emrApi = {
     }
   },
 
+  async updateVitalRow(
+    vitalId: string,
+    updates: Partial<Pick<VitalSigns, 'temperature' | 'bloodPressureSystolic' | 'bloodPressureDiastolic' | 'heartRate' | 'respiratoryRate' | 'oxygenSaturation' | 'pain' | 'weight' | 'height'>>,
+  ): Promise<VitalSigns | null> {
+    const payload: Record<string, number | undefined> = {
+      temperature: updates.temperature,
+      blood_pressure_systolic: updates.bloodPressureSystolic,
+      blood_pressure_diastolic: updates.bloodPressureDiastolic,
+      heart_rate: updates.heartRate,
+      respiratory_rate: updates.respiratoryRate,
+      oxygen_saturation: updates.oxygenSaturation,
+      pain: updates.pain,
+      weight: updates.weight,
+      height: updates.height,
+    };
+    Object.keys(payload).forEach((key) => payload[key] === undefined && delete payload[key]);
+    if (!Object.keys(payload).length) return null;
+    const { data, error } = await supabase
+      .from('vital_signs')
+      .update(payload)
+      .eq('id', vitalId)
+      .select('*')
+      .maybeSingle();
+    if (error || !data) {
+      console.error('Error updating vital sign', error);
+      return null;
+    }
+    return {
+      id: data.id,
+      patientId: data.patient_id ?? '',
+      assignmentId: data.assignment_id ?? undefined,
+      roomId: data.room_id ?? undefined,
+      overrideScope: deriveScope(data.override_scope, data.assignment_id, data.room_id),
+      timestamp: data.timestamp,
+      temperature: normalizeTemperatureF(data.temperature),
+      bloodPressureSystolic: data.blood_pressure_systolic ?? undefined,
+      bloodPressureDiastolic: data.blood_pressure_diastolic ?? undefined,
+      heartRate: data.heart_rate ?? undefined,
+      respiratoryRate: data.respiratory_rate ?? undefined,
+      oxygenSaturation: data.oxygen_saturation ?? undefined,
+      pain: data.pain ?? undefined,
+      weight: data.weight ?? undefined,
+      height: data.height ?? undefined,
+    };
+  },
+
   async listOrders(patientId: string, assignmentId?: string, roomId?: number | null, onError?: (message: string) => void): Promise<MedicalOrder[]> {
     const targetRooms = await getRoomLineage(roomId);
     const { data, error } = await supabase
