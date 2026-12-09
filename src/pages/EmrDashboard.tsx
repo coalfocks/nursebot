@@ -31,6 +31,7 @@ import { useRequestIdentity } from '../hooks/useRequestIdentity';
 import { datetimeLocalToUtc } from '../features/emr/lib/labDisplayTime';
 import { normalizeTemperatureC } from '../features/emr/lib/temperature';
 import { testUserAssignmentRpcArgs, type AssignmentCreateRow } from '../lib/assignmentCreation';
+import { ageFromDateOfBirth } from '../lib/patientAge';
 
 type GeneratedRpcResult = { data: unknown; error: { code?: string; message?: string } | null };
 const callGeneratedRpc = (name: string, args: Record<string, unknown>) =>
@@ -119,20 +120,7 @@ export default function EmrDashboard() {
     delivery_note?: string;
     isObgyn?: boolean;
   } | null>(null);
-  const patientAge = useMemo(() => {
-    if (!selectedPatient?.dateOfBirth) return null;
-    const dob = new Date(selectedPatient.dateOfBirth);
-    if (Number.isNaN(dob.getTime())) return null;
-    const today = new Date();
-    let age = today.getFullYear() - dob.getFullYear();
-    const hasHadBirthdayThisYear =
-      today.getMonth() > dob.getMonth() ||
-      (today.getMonth() === dob.getMonth() && today.getDate() >= dob.getDate());
-    if (!hasHadBirthdayThisYear) {
-      age -= 1;
-    }
-    return Math.max(age, 0);
-  }, [selectedPatient?.dateOfBirth]);
+  const patientAge = useMemo(() => ageFromDateOfBirth(selectedPatient?.dateOfBirth), [selectedPatient?.dateOfBirth]);
 
   const patientBMI = useMemo(() => {
     if (!selectedPatient?.weightKg || !selectedPatient?.gender) return null;
@@ -628,18 +616,21 @@ export default function EmrDashboard() {
       <PatientSidebar selectedPatient={selectedPatient} onPatientSelect={setSelectedPatient} patients={patients} />
 
       <div className="main-content relative">
-        {/* Patient Header */}
-        <div className="bg-card border-b border-border p-6">
+        {/* Patient Header (sticky inside the scrolling chart column) */}
+        <div
+          data-testid="emr-patient-header"
+          className={showAdminLayout ? 'bg-card border-b border-border p-6' : 'sticky top-0 z-20 border-b border-slate-950/40 bg-[hsl(var(--banner))] px-4 py-3 text-white shadow-md sm:px-6'}
+        >
           <div className="flex items-center justify-between">
-            <div>
-              <h1 className="text-2xl font-bold text-foreground">
+            <div className="min-w-0">
+              <h1 className={showAdminLayout ? 'text-2xl font-bold text-foreground' : 'truncate text-lg font-bold sm:text-xl'}>
                 {selectedPatient.lastName}, {selectedPatient.firstName}
               </h1>
-              <div className="flex items-center gap-4 mt-2 text-sm text-muted-foreground">
+              <div className={showAdminLayout ? 'flex items-center gap-4 mt-2 text-sm text-muted-foreground' : 'mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-sm text-slate-200'}>
                 <span>MRN: {selectedPatient.mrn}</span>
                 {educatorAccess && <span>DOB: {new Date(selectedPatient.dateOfBirth).toLocaleDateString()}</span>}
-                <span className="font-semibold text-foreground">Age: {patientAge ?? '—'}</span>
-                <span className="font-semibold text-foreground">BMI: {patientBMI ?? '—'}</span>
+                <span className={showAdminLayout ? 'font-semibold text-foreground' : 'font-semibold text-white'}>Age: {patientAge ?? '—'}</span>
+                <span className={showAdminLayout ? 'font-semibold text-foreground' : 'font-semibold text-white'}>BMI: {patientBMI ?? '—'}</span>
                 <span>{selectedPatient.gender}</span>
                 <span>Room {selectedPatient.room}</span>
               </div>
@@ -648,19 +639,19 @@ export default function EmrDashboard() {
             </div>
           </div>
 
-          <div className="flex items-center gap-4 mt-4">
+          <div className={showAdminLayout ? 'flex items-center gap-4 mt-4' : 'mt-2 flex flex-wrap items-center gap-x-4 gap-y-1'}>
             <Badge variant={selectedPatient.codeStatus === 'Full Code' ? 'default' : 'destructive'}>
               {selectedPatient.codeStatus}
             </Badge>
             <div className="text-sm">
-              <span className="text-muted-foreground">Allergies: </span>
-              <span className="font-medium">{selectedPatient.allergies.join(', ')}</span>
+              <span className={showAdminLayout ? 'text-muted-foreground' : 'text-slate-300'}>Allergies: </span>
+              <span className={showAdminLayout ? 'font-medium' : 'font-semibold text-amber-200'}>{selectedPatient.allergies.join(', ')}</span>
             </div>
           </div>
         </div>
 
         {/* Main Content Tabs */}
-        <div className="p-6">
+        <div className={showAdminLayout ? 'p-6' : 'p-3 sm:p-6'}>
           {testAssignmentPending ? (
             <div className="flex items-center justify-center p-8">
               <div className="text-center">
@@ -669,7 +660,10 @@ export default function EmrDashboard() {
             </div>
           ) : (
           <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-            <TabsList className="grid w-full grid-cols-7">
+            <TabsList
+              aria-label="Chart sections"
+              className={showAdminLayout ? 'grid w-full grid-cols-7' : 'flex h-auto w-full justify-start overflow-x-auto border border-border bg-muted md:grid md:grid-cols-7 [&>button]:shrink-0'}
+            >
               <TabsTrigger value="overview" className="flex items-center gap-2">
                 <Activity className="h-4 w-4" />
                 Overview
@@ -1753,7 +1747,7 @@ export default function EmrDashboard() {
   );
 
   const userShell = (
-    <div className="min-h-screen bg-background">
+    <div className="learner-theme min-h-screen bg-background">
       <Navbar />
       {content}
       

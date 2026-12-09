@@ -3,7 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../stores/authStore';
 import { supabase } from '../lib/supabase';
 import Navbar from '../components/Navbar';
-import { Loader2, ArrowLeft, Clock, ExternalLink, Book, CheckCircle } from 'lucide-react';
+import { Loader2, ArrowLeft, Clock, Book, CheckCircle } from 'lucide-react';
 import { ChatInterface } from '../components/ChatInterface';
 import { FeedbackSidebar } from '../components/FeedbackSidebar';
 import { ConsultantPortal } from '../components/ConsultantPortal';
@@ -12,6 +12,9 @@ import { fetchSpecialtiesForRoom } from '../lib/roomHelpers';
 import { resolveAssignmentRoom } from '../lib/assignmentBaseline';
 import { generateFeedback } from '../lib/feedbackService';
 import { isAssignmentWindowOpen } from '../lib/assignmentWindow';
+import { CasePatientBanner } from '../components/CasePatientBanner';
+import { isCompactViewport, useVisualViewportHeight } from '../hooks/useVisualViewportHeight';
+import type { Patient } from '../features/emr/lib/types';
 
 type Assignment = Database['public']['Tables']['student_room_assignments']['Row'] & {
   room: Database['public']['Tables']['rooms']['Row'] & {
@@ -28,6 +31,8 @@ export default function AssignmentView() {
   const [assignment, setAssignment] = useState<Assignment | null>(null);
   const [consultantOpen, setConsultantOpen] = useState(false);
   const [retryingFeedback, setRetryingFeedback] = useState(false);
+  const [casePatient, setCasePatient] = useState<Patient | null>(null);
+  const compactViewport = isCompactViewport(useVisualViewportHeight());
 
   useEffect(() => {
     if (!user) {
@@ -238,84 +243,60 @@ export default function AssignmentView() {
     );
   }
 
+  const caseContext = `${
+    assignment.room.specialties && assignment.room.specialties.length > 0
+      ? assignment.room.specialties.map(s => s.name).join(', ')
+      : 'General Practice'
+  } - ${assignment.room.difficulty_level || 'Standard'} difficulty`;
+  const feedbackReady = assignment.status === 'completed' && (assignment as Assignment & { feedback_status?: string | null }).feedback_status === 'completed';
+  const showSidebar = assignment.status === 'completed';
+
   return (
-    <div className="min-h-screen bg-gray-100">
-      <Navbar />
-      <div className="max-w-7xl mx-auto py-6 sm:px-6 lg:px-8">
-        <div className="px-4 sm:px-0">
-          {/* Header */}
-          <div className="mb-6">
-            <div className="flex items-center">
-              <button
-                onClick={() => navigate('/assignments')}
-                className="mr-4 p-2 text-gray-500 hover:text-gray-700"
-              >
-                <ArrowLeft className="w-5 h-5" />
-              </button>
-              <div>
-                <div className="flex items-center">
-                  <h1 className="text-2xl font-bold text-gray-900 mr-3">
-                    Room {assignment.room.room_number}
-                  </h1>
-                  {getStatusBadge(assignment.status)}
-                </div>
-                <p className="mt-1 text-sm text-gray-500">
-                  {assignment.room.specialties && assignment.room.specialties.length > 0
-                    ? assignment.room.specialties.map(s => s.name).join(', ')
-                    : 'General Practice'} - {assignment.room.difficulty_level || 'Standard'} difficulty
-                </p>
-              </div>
+    <div className="learner-theme app-viewport-shell flex flex-col overflow-hidden">
+      {/* Short visible viewport (keyboard open / landscape phone): drop the app nav
+          so the transcript keeps room; the banner back button still exits. */}
+      <div className={compactViewport ? 'hidden' : 'shrink-0'}>
+        <Navbar />
+      </div>
+      <CasePatientBanner
+        roomNumber={assignment.room.room_number}
+        statusBadge={getStatusBadge(assignment.status)}
+        caseContext={caseContext}
+        patient={casePatient}
+        compact={compactViewport}
+        onBack={() => navigate('/assignments')}
+      />
+      <main
+        data-testid="case-workspace"
+        className={`mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col gap-3 sm:px-6 sm:py-4 lg:px-8 ${showSidebar ? 'lg:grid lg:grid-cols-3 lg:grid-rows-[minmax(0,1fr)] lg:gap-6' : ''}`}
+      >
+        <div className="flex min-h-0 flex-1 flex-col gap-3 lg:col-span-2">
+          {feedbackReady && (
+            <div className="mx-2 mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-sky-300 bg-sky-50 p-3 sm:mx-0 sm:mt-0">
+              <p className="text-sm text-sky-950">Your formative feedback is ready.</p>
+              <button type="button" onClick={() => navigate(`/assignment/${assignment.id}/feedback`)} className="rounded-md bg-sky-800 px-3 py-2 text-sm font-medium text-white hover:bg-sky-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-800 focus-visible:ring-offset-2">Review your feedback</button>
             </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="lg:col-span-2 space-y-4">
-              <div className="bg-white shadow rounded-lg p-6">
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-lg font-semibold text-gray-900">Nurse Chat</h2>
-                  <button
-                    type="button"
-                    onClick={() => navigate(`/emr?assignmentId=${assignment.id}&roomId=${assignment.room.id}`)}
-                    className="inline-flex items-center text-sm text-blue-600 hover:text-blue-800"
-                    title="Open EMR"
-                  >
-                    <ExternalLink className="h-4 w-4 mr-1" />
-                    Open EMR
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConsultantOpen(true)}
-                    className="inline-flex items-center text-sm text-blue-600 hover:text-blue-800"
-                    title="Open Consultant Portal"
-                  >
-                    <Book className="h-4 w-4 mr-1" />
-                    Consultant Portal
-                  </button>
-                </div>
-                {assignment.status === 'completed' && (assignment as any).feedback_status === 'completed' && (
-                  <div className="mb-4 flex items-center justify-between rounded-md border border-blue-200 bg-blue-50 p-3">
-                    <p className="text-sm text-blue-900">Your formative feedback is ready.</p>
-                    <button type="button" onClick={() => navigate(`/assignment/${assignment.id}/feedback`)} className="rounded-md bg-blue-700 px-3 py-2 text-sm font-medium text-white hover:bg-blue-800">Review your feedback</button>
-                  </div>
-                )}
-                <ChatInterface
-                  assignmentId={assignment.id}
-                  roomNumber={assignment.room.room_number}
-                  roomId={assignment.room.id}
-                  scenarioBaseline={assignment.scenario_baseline}
-                  assignmentStatus={assignment.status}
-                />
-              </div>
-            </div>
-
-            <div className="space-y-4">
-              {/* Show feedback sidebar when completed */}
-              <FeedbackSidebar assignment={assignment} onRetryFeedback={retryFeedback} retryingFeedback={retryingFeedback} />
-              
-            </div>
+          )}
+          <div className="min-h-0 flex-1">
+            <ChatInterface
+              assignmentId={assignment.id}
+              roomNumber={assignment.room.room_number}
+              roomId={assignment.room.id}
+              scenarioBaseline={assignment.scenario_baseline}
+              assignmentStatus={assignment.status}
+              onOpenConsult={() => setConsultantOpen(true)}
+              onPatientLoaded={setCasePatient}
+            />
           </div>
         </div>
-      </div>
+
+        {showSidebar && (
+          <aside aria-label="Case feedback" className="max-h-[40%] shrink-0 space-y-4 overflow-y-auto px-2 pb-2 sm:px-0 lg:max-h-none lg:min-h-0">
+            {/* Show feedback sidebar when completed */}
+            <FeedbackSidebar assignment={assignment} onRetryFeedback={retryFeedback} retryingFeedback={retryingFeedback} />
+          </aside>
+        )}
+      </main>
       {assignment && <ConsultantPortal assignmentId={assignment.id} open={consultantOpen} onClose={() => setConsultantOpen(false)} />}
     </div>
   );
