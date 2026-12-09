@@ -1373,7 +1373,7 @@ export const emrApi = {
     roomId: number,
     expectedHistoryRevision: number,
     caseVersion: string,
-    requestId = crypto.randomUUID(),
+    requestId: string = crypto.randomUUID(),
   ): Promise<{ ok: true; revision: number; caseVersion: string; reused: boolean } | { ok: false; error: string }> {
     const { data, error } = await manualMarRpc().rpc('publish_manual_mar_packet_from_history', {
       p_request_id: requestId,
