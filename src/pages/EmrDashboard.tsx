@@ -31,6 +31,7 @@ import { useRequestIdentity } from '../hooks/useRequestIdentity';
 import { datetimeLocalToUtc } from '../features/emr/lib/labDisplayTime';
 import { normalizeTemperatureC } from '../features/emr/lib/temperature';
 import { testUserAssignmentRpcArgs, type AssignmentCreateRow } from '../lib/assignmentCreation';
+import { ageFromDateOfBirth } from '../lib/patientAge';
 
 type GeneratedRpcResult = { data: unknown; error: { code?: string; message?: string } | null };
 const callGeneratedRpc = (name: string, args: Record<string, unknown>) =>
@@ -119,20 +120,7 @@ export default function EmrDashboard() {
     delivery_note?: string;
     isObgyn?: boolean;
   } | null>(null);
-  const patientAge = useMemo(() => {
-    if (!selectedPatient?.dateOfBirth) return null;
-    const dob = new Date(selectedPatient.dateOfBirth);
-    if (Number.isNaN(dob.getTime())) return null;
-    const today = new Date();
-    let age = today.getFullYear() - dob.getFullYear();
-    const hasHadBirthdayThisYear =
-      today.getMonth() > dob.getMonth() ||
-      (today.getMonth() === dob.getMonth() && today.getDate() >= dob.getDate());
-    if (!hasHadBirthdayThisYear) {
-      age -= 1;
-    }
-    return Math.max(age, 0);
-  }, [selectedPatient?.dateOfBirth]);
+  const patientAge = useMemo(() => ageFromDateOfBirth(selectedPatient?.dateOfBirth), [selectedPatient?.dateOfBirth]);
 
   const patientBMI = useMemo(() => {
     if (!selectedPatient?.weightKg || !selectedPatient?.gender) return null;
