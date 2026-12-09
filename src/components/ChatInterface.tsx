@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { Send, Loader2, User2, Wand2, ExternalLink, Stethoscope, ChevronDown, ChevronUp, Lightbulb } from 'lucide-react';
+import { Send, Loader2, User2, ChevronDown, ChevronUp, Lightbulb } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { findPersistedNurseReply, runRecoverableNurseTurn } from '../lib/nurseTurnRecovery';
 import { useNurseTurnScope } from '../hooks/useNurseTurnScope';
@@ -8,7 +8,9 @@ import { useNavigate } from 'react-router-dom';
 import { savedCompletedAtFrom } from '../lib/completionTimestamp';
 import { generateInitialPrompt } from '../lib/openai';
 import { emrApi } from '../features/emr/lib/api';
-import type { ImagingStudy, LabResult, MedicalOrder, VitalSigns } from '../features/emr/lib/types';
+import type { ImagingStudy, LabResult, MedicalOrder, Patient, VitalSigns } from '../features/emr/lib/types';
+import { CaseActionBar } from './CaseActionBar';
+import { isNearBottom, prefersReducedMotion, scrollTranscriptToBottom } from './chatLayout';
 import {
   getCompletionHintLabel,
   parseCompletionHints,
@@ -148,9 +150,13 @@ interface ChatInterfaceProps {
   roomId?: number;
   scenarioBaseline?: unknown;
   assignmentStatus?: string;
+  /** Opens the consultant portal; rendered in the grouped case action bar. */
+  onOpenConsult?: () => void;
+  /** Receives the EMR patient this component already loads, for the case banner. */
+  onPatientLoaded?: (patient: Patient | null) => void;
 }
 
-export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseline, assignmentStatus }: ChatInterfaceProps) {
+export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseline, assignmentStatus, onOpenConsult, onPatientLoaded }: ChatInterfaceProps) {
   const navigate = useNavigate();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
@@ -202,6 +208,10 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
   const [vitals, setVitals] = useState<VitalSigns[]>([]);
   const [imagingStudies, setImagingStudies] = useState<ImagingStudy[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const transcriptRef = useRef<HTMLDivElement>(null);
+  const wasNearBottomRef = useRef(true);
+  const onPatientLoadedRef = useRef(onPatientLoaded);
+  onPatientLoadedRef.current = onPatientLoaded;
   const initializingRef = useRef(false);
   const initializedRef = useRef(false);
   const subscriptionRef = useRef<{ unsubscribe: () => void } | null>(null);
@@ -219,8 +229,10 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
     assignmentTimeline,
   );
 
+  // Scroll only the transcript region. scrollIntoView also scrolled the page
+  // (and the composer) out of view on mobile.
   const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    scrollTranscriptToBottom(transcriptRef.current, prefersReducedMotion() ? 'auto' : 'smooth');
   };
 
   const queueMessageForDisplay = useCallback(
@@ -364,6 +376,18 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
     scrollToBottom();
   }, [timelineEntries.length]);
 
+  // When the transcript shrinks (on-screen keyboard, banner wrap, rotation),
+  // keep the latest message in view if the learner was already at the bottom.
+  useEffect(() => {
+    const container = transcriptRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => {
+      if (wasNearBottomRef.current) scrollTranscriptToBottom(container, 'auto');
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
+
   useEffect(() => {
     if (isAssistantTyping) {
       scrollToBottom();
@@ -389,6 +413,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
 
     if (!roomId) {
       setPatientLink(null);
+      onPatientLoadedRef.current?.(null);
       return;
     }
 
@@ -426,6 +451,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
       const patient = await emrApi.getPatientByRoomId(roomId);
       if (!isActive) return;
       setPatientLink(patient ? { patientId: patient.id, roomId } : null);
+      onPatientLoadedRef.current?.(patient ?? null);
       setIsLoadingPatient(false);
       if (patient) {
         const { data: transcript, error: transcriptError } = await supabase
@@ -916,101 +942,94 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
     void submitPatientQuestion(bedsideInput.trim());
   };
 
+  const emrStatusLabel = roomId
+    ? patientLink
+      ? 'EMR linked'
+      : isLoadingPatient
+        ? 'Loading EMR...'
+        : 'No EMR patient yet'
+    : null;
+  const composerDisabled = isLoading || isCompleting || status === 'completed';
+
   return (
-    <div className="flex flex-col h-[calc(100vh-16rem)] bg-white shadow rounded-lg">
-      <div className="p-4 bg-blue-600 text-white rounded-t-lg flex justify-between items-center">
-        <div className="flex items-center gap-3">
-          <h2 className="text-lg font-semibold">Room {roomNumber} - Patient Assessment</h2>
-          {roomId && (
-            <span className="px-2 py-1 rounded bg-white/15 text-xs">
-              {patientLink ? 'EMR linked' : isLoadingPatient ? 'Loading EMR...' : 'No EMR patient yet'}
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => {
-              setShowBedsideHint(true);
-              void handleBedsideContinue();
-            }}
-            className="flex items-center px-3 py-1 bg-white/10 hover:bg-white/20 rounded text-sm font-medium transition-colors disabled:opacity-50"
-            title={bedsideHint ? 'View bedside hint' : 'Go to bedside'}
-          >
-            <Stethoscope className="w-4 h-4 mr-1" />
-            Go to Bedside
-          </button>
-          <button
-            onClick={handleGoToEmr}
-            disabled={isLoadingPatient || (!patientLink && !roomId)}
-            className="flex items-center px-3 py-1 bg-white/10 hover:bg-white/20 rounded text-sm font-medium transition-colors disabled:opacity-50"
-            title={patientLink ? 'Open EMR for this room' : 'Open EMR to review patients'}
-          >
-            {isLoadingPatient ? (
-              <Loader2 className="w-4 h-4 mr-1 animate-spin" />
-            ) : (
-              <ExternalLink className="w-4 h-4 mr-1" />
-            )}
-            Open EMR
-          </button>
-          <button
-            onClick={() => {
-              setExpandedCompletionHints({});
-              setShowCompletionConfirm(true);
-            }}
-            disabled={isCompleting || status === 'completed'}
-            className="flex items-center px-3 py-1 bg-green-500 hover:bg-green-600 rounded text-sm font-medium transition-colors disabled:opacity-50"
-            title="Complete assignment"
-          >
-            {isCompleting ? (
-              <Loader2 className="w-4 h-4 mr-1 animate-spin" />
-            ) : (
-              <Wand2 className="w-4 h-4 mr-1" />
-            )}
-            Complete
-          </button>
-        </div>
+    <section
+      aria-label={`Room ${roomNumber} patient assessment`}
+      data-testid="case-chat"
+      className="flex h-full min-h-0 flex-col overflow-hidden rounded-none border-[hsl(var(--border))] bg-[hsl(var(--card))] sm:rounded-lg sm:border sm:shadow-sm"
+    >
+      <div className="shrink-0 border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-2 py-2 sm:px-4">
+        <h2 className="sr-only">Room {roomNumber} - Patient Assessment</h2>
+        <CaseActionBar
+          onBedside={() => {
+            setShowBedsideHint(true);
+            void handleBedsideContinue();
+          }}
+          onConsult={onOpenConsult}
+          onOpenEmr={handleGoToEmr}
+          onComplete={() => {
+            setExpandedCompletionHints({});
+            setShowCompletionConfirm(true);
+          }}
+          bedsideTitle={bedsideHint ? 'View bedside hint' : 'Go to bedside'}
+          emrTitle={patientLink ? 'Open EMR for this room' : 'Open EMR to review patients'}
+          emrDisabled={isLoadingPatient || (!patientLink && !roomId)}
+          emrLoading={isLoadingPatient}
+          completeDisabled={isCompleting || status === 'completed'}
+          isCompleting={isCompleting}
+          emrStatusLabel={emrStatusLabel}
+        />
       </div>
 
-      <div className="flex-1 overflow-y-auto bg-slate-50/70 px-5 py-6">
+      <div
+        ref={transcriptRef}
+        data-testid="chat-transcript"
+        role="log"
+        onScroll={(event) => {
+          wasNearBottomRef.current = isNearBottom(event.currentTarget);
+        }}
+        aria-label="Nurse conversation"
+        tabIndex={0}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[hsl(var(--background))] px-3 py-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[hsl(var(--ring))] sm:px-5 sm:py-5"
+      >
         <div className="mx-auto max-w-4xl">
           {timelineEntries.filter(e => e.kind === 'message').length === 0 && !isLoading && (
-            <div className="rounded-2xl border border-dashed border-slate-300 bg-white/80 px-4 py-8 text-center text-sm text-slate-500">
+            <div className="rounded-xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
               Chat messages will appear here.
             </div>
           )}
 
-          <div className="relative space-y-4">
+          <div className="relative space-y-3">
             {timelineEntries.filter(entry => entry.kind === 'message').map((entry) => (
-              <div key={entry.id} className="relative">
+              <div key={entry.id} className={`relative flex ${entry.kind === 'message' && entry.message.role === 'student' ? 'justify-end' : 'justify-start'}`}>
                 {entry.kind === 'message' && (
                   <div
-                    className={`rounded-2xl border px-4 py-3 shadow-sm ${
+                    className={`w-full max-w-[44rem] rounded-xl border px-3.5 py-2.5 shadow-xs sm:w-[88%] ${
                       entry.message.role === 'student'
-                        ? 'border-blue-200 bg-blue-50 text-slate-900'
-                        : 'border-slate-200 bg-white text-slate-900'
+                        ? 'border-sky-300 bg-sky-50 text-slate-900'
+                        : 'border-[hsl(var(--border))] bg-[hsl(var(--card))] text-slate-900'
                     }`}
                   >
-                    <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.18em] text-slate-500">
-                      <User2 className="h-3.5 w-3.5" />
+                    <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-600">
+                      <User2 aria-hidden="true" className="h-3.5 w-3.5" />
                       <span>{entry.message.role === 'student' ? 'You' : 'Nurse'}</span>
-                      <span className="normal-case tracking-normal text-slate-400">
+                      <span className="font-medium normal-case tracking-normal text-slate-600">
                         {getTimelineTimestampLabel(entry.timestamp)}
                       </span>
                     </div>
-                    <p className="mt-2 whitespace-pre-wrap text-sm leading-6">{entry.message.content}</p>
+                    <p className="mt-1.5 whitespace-pre-wrap text-sm leading-6">{entry.message.content}</p>
                   </div>
                 )}
               </div>
             ))}
 
             {isLoading && (
-              <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-500 shadow-sm">
+              <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3 text-sm text-slate-600 shadow-xs">
                 Loading...
               </div>
             )}
 
             {isAssistantTyping && !isLoading && (
-              <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-500 shadow-sm">
+              <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3 text-sm text-slate-600 shadow-xs">
                 Nurse is typing...
               </div>
             )}
@@ -1019,27 +1038,39 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
         </div>
       </div>
 
-      {nurseReplyError && nurseReplyError.assignmentId === assignmentId && <div role="alert" className="border-t bg-red-50 px-4 py-3 text-sm text-red-800">
+      {nurseReplyError && nurseReplyError.assignmentId === assignmentId && <div role="alert" className="shrink-0 border-t border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
         <p>{nurseReplyError.message}</p>
         {retryNurseTurn && retryNurseTurn.assignmentId === assignmentId && retryNurseTurn.saved && <button type="button" disabled={isLoading || isCompleting || status === 'completed'} onClick={() => { void submitNurseTurn(retryNurseTurn.message, true, retryNurseTurn.studentMessageId); }} className="mt-2 font-semibold underline disabled:opacity-50">Retry nurse reply</button>}
       </div>}
-      <form onSubmit={handleSubmit} className="p-4 border-t">
-        <div className="flex space-x-2">
+      <form
+        onSubmit={handleSubmit}
+        data-testid="chat-composer"
+        className="pb-safe shrink-0 border-t border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 pt-2 sm:px-4 sm:pt-3"
+      >
+        <div className="mx-auto flex max-w-4xl gap-2">
+          <label htmlFor="nurse-chat-input" className="sr-only">Message the nurse</label>
           <input
+            id="nurse-chat-input"
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onFocus={() => {
+              // Keep the newest message in view when the keyboard opens.
+              window.setTimeout(scrollToBottom, 250);
+            }}
             placeholder="Type your message..."
-            className="flex-1 p-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-            disabled={isLoading || isCompleting || status === 'completed'}
+            autoComplete="off"
+            enterKeyHint="send"
+            className="min-h-[2.75rem] min-w-0 flex-1 rounded-lg border border-[hsl(var(--input))] bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))] disabled:bg-slate-100 sm:text-sm"
+            disabled={composerDisabled}
           />
           <button
             type="submit"
             aria-label="Send nurse message"
-            disabled={isLoading || isCompleting || status === 'completed'}
-            className="p-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50"
+            disabled={composerDisabled}
+            className="inline-flex min-h-[2.75rem] min-w-[2.75rem] items-center justify-center rounded-lg bg-[hsl(var(--primary))] p-2 text-white hover:bg-[hsl(196_72%_22%)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:ring-offset-2 disabled:opacity-50"
           >
-            <Send className="w-5 h-5" />
+            <Send aria-hidden="true" className="h-5 w-5" />
           </button>
         </div>
       </form>
@@ -1256,6 +1287,6 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
           </div>
         </div>
       )}
-    </div>
+    </section>
   );
 }

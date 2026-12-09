@@ -136,3 +136,75 @@
   color: #dc2626;
   font-weight: 700;
 }
+
+/* Learner case workspace + learner EMR: muted slate surfaces instead of
+ * bright white, scoped so admin/educator screens keep the default tokens.
+ * Pairs used for text were checked for WCAG AA (>= 4.5:1). */
+.learner-theme {
+  --background: 214 22% 90%;
+  --foreground: 220 32% 13%;
+  --card: 210 24% 97%;
+  --card-foreground: 220 32% 13%;
+  --popover: 210 24% 97%;
+  --popover-foreground: 220 32% 13%;
+  --primary: 196 72% 27%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 213 22% 87%;
+  --secondary-foreground: 220 32% 13%;
+  --muted: 213 22% 87%;
+  --muted-foreground: 216 19% 32%;
+  --accent: 200 28% 89%;
+  --accent-foreground: 220 32% 13%;
+  --border: 214 17% 78%;
+  --input: 214 17% 72%;
+  --ring: 196 80% 30%;
+  --sidebar: 214 22% 86%;
+  --sidebar-border: 214 17% 76%;
+  --banner: 215 30% 19%;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+}
+
+/* Full-height shell that follows the visual viewport (on-screen keyboard)
+ * where supported; 100dvh / 100vh fallbacks otherwise. */
+.app-viewport-shell {
+  height: 100vh;
+  height: 100dvh;
+  height: var(--app-vvh, 100dvh);
+}
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.learner-theme .medical-grid {
+  height: calc(100vh - 4rem);
+  height: calc(100dvh - 4rem);
+  max-height: none;
+}
+
+.learner-theme .main-content {
+  max-height: none;
+}
+
+@media (max-width: 767px) {
+  .learner-theme .medical-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .learner-theme .patient-sidebar {
+    max-height: 9.5rem;
+    border-right: 0;
+    border-bottom: 1px solid hsl(var(--sidebar-border));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .learner-theme *,
+  .learner-theme *::before,
+  .learner-theme *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
