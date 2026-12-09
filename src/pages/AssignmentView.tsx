@@ -13,7 +13,7 @@ import { resolveAssignmentRoom } from '../lib/assignmentBaseline';
 import { generateFeedback } from '../lib/feedbackService';
 import { isAssignmentWindowOpen } from '../lib/assignmentWindow';
 import { CasePatientBanner } from '../components/CasePatientBanner';
-import { useVisualViewportHeight } from '../hooks/useVisualViewportHeight';
+import { isCompactViewport, useVisualViewportHeight } from '../hooks/useVisualViewportHeight';
 import type { Patient } from '../features/emr/lib/types';
 
 type Assignment = Database['public']['Tables']['student_room_assignments']['Row'] & {
@@ -32,7 +32,7 @@ export default function AssignmentView() {
   const [consultantOpen, setConsultantOpen] = useState(false);
   const [retryingFeedback, setRetryingFeedback] = useState(false);
   const [casePatient, setCasePatient] = useState<Patient | null>(null);
-  useVisualViewportHeight();
+  const compactViewport = isCompactViewport(useVisualViewportHeight());
 
   useEffect(() => {
     if (!user) {
@@ -248,12 +248,14 @@ export default function AssignmentView() {
       ? assignment.room.specialties.map(s => s.name).join(', ')
       : 'General Practice'
   } - ${assignment.room.difficulty_level || 'Standard'} difficulty`;
-  const feedbackReady = assignment.status === 'completed' && (assignment as any).feedback_status === 'completed';
+  const feedbackReady = assignment.status === 'completed' && (assignment as Assignment & { feedback_status?: string | null }).feedback_status === 'completed';
   const showSidebar = assignment.status === 'completed';
 
   return (
     <div className="learner-theme app-viewport-shell flex flex-col overflow-hidden">
-      <div className="shrink-0">
+      {/* Short visible viewport (keyboard open / landscape phone): drop the app nav
+          so the transcript keeps room; the banner back button still exits. */}
+      <div className={compactViewport ? 'hidden' : 'shrink-0'}>
         <Navbar />
       </div>
       <CasePatientBanner
@@ -261,6 +263,7 @@ export default function AssignmentView() {
         statusBadge={getStatusBadge(assignment.status)}
         caseContext={caseContext}
         patient={casePatient}
+        compact={compactViewport}
         onBack={() => navigate('/assignments')}
       />
       <main
