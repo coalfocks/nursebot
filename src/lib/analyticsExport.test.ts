@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_ANALYTICS_SCOPE, describeAnalyticsScope, filterAnalyticsRows, formatScopeDescription } from './analyticsScope';
 import { buildAnalyticsWorkbook } from './analyticsExport';
 import { analyticsFixture } from '../test/analyticsFixture';
 
@@ -55,7 +56,8 @@ describe('analytics Excel export timing', () => {
     expect(one).toBeTruthy();
     const text = JSON.stringify(one!.data);
     expect(text).toContain('based on one evaluation');
-    expect(text).toContain('https://example.test/assignment/synthetic-attempt-0/feedback');
+    expect(text).toContain('https://example.test/admin/assignments?attempt=synthetic-attempt-0&panel=feedback');
+    expect(text).not.toContain('/assignment/');
     expect(buildAnalyticsWorkbook([analyticsFixture(0), analyticsFixture(1)], 'https://example.test', 's').some((x) => x.sheet === 'Learner overview')).toBe(false);
   });
 });
@@ -71,5 +73,25 @@ describe('analytics Excel export start fields', () => {
     expect(start).not.toBe(page);
     expect(data[1][start].value).toBe(analyticsFixture(0).caseStartedAt);
     expect(data[1][page].value).toBe(analyticsFixture(0).scoringStartAt);
+  });
+});
+
+describe('workbook scope matches the selected filters', () => {
+  it('contains exactly the filtered attempts, states the scope, and links each attempt to admin review', () => {
+    const rows = [0, 1, 2, 3, 4].map((i) => analyticsFixture(i));
+    const scope = { ...DEFAULT_ANALYTICS_SCOPE, caseId: '2' };
+    const filtered = filterAnalyticsRows(rows, scope);
+    const description = formatScopeDescription(describeAnalyticsScope(scope, { schoolName: 'Synthetic Training School', caseLabel: '305', learnerName: null }));
+    const workbook = buildAnalyticsWorkbook(filtered, 'https://example.test', description);
+    const cells = (name: string) => workbook.find((x) => x.sheet === name)!.data as Array<Array<{ value: unknown }>>;
+    const attempts = cells('Learner attempts');
+    expect(attempts.slice(1).map((row) => row[0].value)).toEqual(['synthetic-attempt-1', 'synthetic-attempt-3']);
+    const cases = cells('Case performance');
+    expect(cases.slice(1).map((row) => row[1].value)).toEqual(['305']);
+    const definitions = cells('Definitions');
+    expect(definitions.find((row) => row[0].value === 'Scope')![1].value).toBe(description);
+    expect(description).toContain('Case: Room 305');
+    const links = attempts.slice(1).map((row) => String(row[row.length - 1].value));
+    expect(links).toEqual(['https://example.test/admin/assignments?attempt=synthetic-attempt-1&panel=evidence', 'https://example.test/admin/assignments?attempt=synthetic-attempt-3&panel=evidence']);
   });
 });

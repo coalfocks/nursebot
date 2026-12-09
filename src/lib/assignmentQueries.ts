@@ -50,3 +50,28 @@ export function buildAssignmentListQuery(
 
   return query;
 }
+
+type AssignmentByIdClient = {
+  from: (table: string) => {
+    select: (columns: string) => {
+      eq: (column: string, value: string) => {
+        eq: (column: string, value: string) => unknown;
+        maybeSingle: () => PromiseLike<{ data: unknown; error: unknown }>;
+      };
+    };
+  };
+};
+
+/**
+ * Read ONE attempt for the admin review deep link (Analytics evidence links), with the same columns as the list and
+ * the same school scope. Row-level security still decides access; this never widens it.
+ */
+export function buildAssignmentByIdQuery(
+  client: AssignmentByIdClient,
+  assignmentId: string,
+  scopedSchoolId: string | null,
+): PromiseLike<{ data: unknown; error: unknown }> {
+  const byId = client.from('student_room_assignments').select(ASSIGNMENT_LIST_SELECT).eq('id', assignmentId);
+  const scoped = (scopedSchoolId ? byId.eq('school_id', scopedSchoolId) : byId) as { maybeSingle: () => PromiseLike<{ data: unknown; error: unknown }> };
+  return scoped.maybeSingle();
+}

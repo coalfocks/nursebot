@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import type { ReactNode } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { analyticsFixture } from '../test/analyticsFixture';
 
 const PROD_ERROR = { code: '42703', details: null, hint: null, message: 'column student_room_assignments.case_started_at does not exist' };
@@ -10,12 +11,12 @@ const mocks = vi.hoisted(() => ({
   selects: [] as string[],
   mode: 'premigration' as 'premigration' | 'other-error',
   rows: [] as Array<Record<string, unknown>>,
-  auth: { user: { id: 'synthetic-admin' }, profile: { role: 'school_admin', school_id: 'synthetic-school' }, activeSchoolId: null },
+  auth: { user: { id: 'synthetic-admin' }, profile: { role: 'school_admin', school_id: 'synthetic-school' }, activeSchoolId: null, setActiveSchoolId: vi.fn() },
 }));
 vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => <span>Synthetic Training School</span> }));
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => mocks.auth }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
+vi.mock('react-router-dom', async (importOriginal) => ({ ...(await importOriginal<typeof import('react-router-dom')>()), useNavigate: () => mocks.navigate }));
 vi.mock('../lib/analyticsExport', () => ({ downloadAnalyticsWorkbook: vi.fn() }));
 vi.mock('../lib/supabase', () => ({ supabase: { from: () => {
   let select = '';
@@ -40,7 +41,7 @@ const rawRow = (index: number) => {
 beforeEach(() => { mocks.selects = []; mocks.mode = 'premigration'; mocks.rows = [0, 1, 2].map(rawRow); });
 
 it('pre-migration database: retries without case_started_at, renders the other analytics, and marks timing unavailable with a reason', async () => {
-  render(<AdminAnalytics />);
+  render(<MemoryRouter initialEntries={['/admin/analytics']}><AdminAnalytics /></MemoryRouter>);
   await screen.findByRole('heading', { name: 'Domain performance and subscores' });
   expect(mocks.selects).toHaveLength(2);
   expect(mocks.selects[0]).toContain('case_started_at');
@@ -55,7 +56,7 @@ it('pre-migration database: retries without case_started_at, renders the other a
 
 it('any other load failure still fails the load and shows the real error message', async () => {
   mocks.mode = 'other-error';
-  render(<AdminAnalytics />);
+  render(<MemoryRouter initialEntries={['/admin/analytics']}><AdminAnalytics /></MemoryRouter>);
   expect(await screen.findByText('Analytics could not be loaded: permission denied for table student_room_assignments [42501].')).toBeInTheDocument();
   expect(mocks.selects).toHaveLength(1);
 });

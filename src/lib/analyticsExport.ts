@@ -1,4 +1,5 @@
 import type { SheetData } from 'write-excel-file/browser';
+import { buildAttemptReviewPath } from './analyticsScope';
 import { buildLearnerOverview, CASE_TIMING_EXCLUSION_LABELS, caseTimingFor, completionMinutesFor, computeDashboardMetrics, safetyFlagFor, SUBSCORE_DEFINITIONS, type AnalyticsRow, type CaseTimingExclusion, type SavedComment } from './analyticsMetrics';
 
 const timingStatus = (row: AnalyticsRow): string => {
@@ -6,6 +7,9 @@ const timingStatus = (row: AnalyticsRow): string => {
   if (!timing) return 'Not completed';
   return 'minutes' in timing ? 'Valid' : CASE_TIMING_EXCLUSION_LABELS[timing.excluded];
 };
+
+/** Workbook links open the authorized admin review for the exact attempt (same as the dashboard), not the learner route. */
+const attemptReviewUrl = (origin: string, id: string, panel: 'evidence' | 'feedback') => `${origin}${buildAttemptReviewPath(id, panel)}`;
 
 type ExportSheet = { sheet: string; data: SheetData };
 const table = (headers: string[], rows: unknown[][]): SheetData => [
@@ -18,12 +22,12 @@ const learnerOverviewSheet = (rows: AnalyticsRow[], origin: string): ExportSheet
   const learners = new Set(rows.map((row) => row.studentId).filter(Boolean));
   if (learners.size !== 1) return [];
   const overview = buildLearnerOverview(rows);
-  const link = (id: string, suffix = '') => `${origin}/assignment/${encodeURIComponent(id)}${suffix}`;
-  const comment = (section: string) => (c: SavedComment) => [section, c.text, c.caseLabel, c.at, c.evidenceIds.join(', '), c.componentKeys.join(', ') || 'Evaluation feedback', link(c.assignmentId), link(c.assignmentId, '/feedback')];
+  const link = (id: string, panel: 'evidence' | 'feedback' = 'evidence') => attemptReviewUrl(origin, id, panel);
+  const comment = (section: string) => (c: SavedComment) => [section, c.text, c.caseLabel, c.at, c.evidenceIds.join(', '), c.componentKeys.join(', ') || 'Evaluation feedback', link(c.assignmentId), link(c.assignmentId, 'feedback')];
   return [{ sheet: 'Learner overview', data: table(['Section', 'Text', 'Case', 'Date', 'Evidence IDs', 'Component tag', 'Case link', 'Evaluation link'], [
     ['Summary', `${overview.evaluatedCases} evaluated case(s)${overview.basedOnOneEvaluation ? ' (based on one evaluation)' : ''}; ${overview.firstDate ?? '—'} to ${overview.lastDate ?? '—'}`, '', '', '', '', '', ''],
     ...overview.strengths.map(comment('Supported strength')), ...overview.nextPractice.map(comment('Next practice goal')), ...overview.unsupported.map(comment('Other evaluation feedback (no linked evidence)')),
-    ...overview.components.flatMap((component) => component.entries.map((e) => ['Component explanation: ' + component.label, e.explanation ?? 'No saved explanation', e.caseLabel, '', e.evidenceIds.join(', '), component.key, link(e.assignmentId), link(e.assignmentId, '/feedback')])),
+    ...overview.components.flatMap((component) => component.entries.map((e) => ['Component explanation: ' + component.label, e.explanation ?? 'No saved explanation', e.caseLabel, '', e.evidenceIds.join(', '), component.key, link(e.assignmentId), link(e.assignmentId, 'feedback')])),
   ]) }];
 };
 
@@ -36,7 +40,7 @@ export function buildAnalyticsWorkbook(rows: AnalyticsRow[], origin: string, sco
     { sheet: 'Learner attempts', data: table(['Assignment ID', 'Learner', 'School', 'Case ID', 'Case', 'Status', 'Feedback', 'Communication (0-5)', 'Clinical Reasoning (0-5)', ...SUBSCORE_DEFINITIONS.map((item) => `${item.label} (${item.min} to ${item.max})`), 'Start (first case open)', 'First nurse page (scoring boundary)', 'Completed at', 'Elapsed minutes (Complete − Case Start)', 'Timing status', 'Safety flag', 'Safety rationale', 'Assignment evidence link'], uniqueRows.map((row) => [
       row.id, row.studentName, row.schoolName, row.roomId, row.roomNumber, row.status, row.feedbackStatus, row.communicationScore, row.mdmScore,
       ...SUBSCORE_DEFINITIONS.map((item) => { const value = (item.domain === 'Communication' ? row.communicationBreakdown : row.mdmBreakdown)?.[item.key]; return value && typeof value === 'object' ? (value as Record<string, unknown>).score : value; }),
-      row.caseStartedAt, row.scoringStartAt, row.completedAt, completionMinutesFor(row), timingStatus(row), safetyFlagFor(row)?.level, safetyFlagFor(row)?.rationale, `${origin}/assignment/${encodeURIComponent(row.id)}`,
+      row.caseStartedAt, row.scoringStartAt, row.completedAt, completionMinutesFor(row), timingStatus(row), safetyFlagFor(row)?.level, safetyFlagFor(row)?.rationale, attemptReviewUrl(origin, row.id, 'evidence'),
     ])) },
     { sheet: 'Timing summary', data: table(['Item', 'Value'], [
       ['Average minutes (Complete − Start, pauses included)', metrics.caseTiming.averageMinutes], ['Median minutes', metrics.caseTiming.medianMinutes],

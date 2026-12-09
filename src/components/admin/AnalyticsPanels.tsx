@@ -42,7 +42,7 @@ export function CaseTiming({ metrics }: Props) {
 
 export function SafetyReview({ rows, onOpen }: { rows: AnalyticsRow[]; onOpen: (id: string) => void }) {
   const flags = rows.filter((row) => row.status === 'completed' && safetyFlagFor(row)).sort((a, b) => Number(safetyFlagFor(b)?.level === 'critical') - Number(safetyFlagFor(a)?.level === 'critical') || a.studentName.localeCompare(b.studentName));
-  return <section className="rounded-2xl border border-amber-300 bg-white p-5 shadow-sm">
+  return <section id="analytics-safety-review" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-amber-300 bg-white p-5 shadow-sm">
     <h2 className="font-semibold text-slate-900">Safety flags for faculty review</h2>
     <p className="mt-1 text-xs text-slate-600">{flags.length} flagged {flags.length === 1 ? 'attempt' : 'attempts'} in this scope. Explicit saved safety flags from simulated cases; critical flags appear first.</p>
     {flags.length ? <div className="mt-4"><PagedRows rows={flags} label="safety flags">{(page) => <ul className="space-y-3">{page.map((row) => { const flag = safetyFlagFor(row)!; return <li key={row.id} className="rounded-lg border border-amber-200 bg-amber-50 p-3"><div className="flex flex-wrap items-start justify-between gap-2"><h3 className="text-sm font-semibold">{row.studentName} · Room {row.roomNumber}<span className="ml-2 rounded bg-white px-2 py-1 text-xs uppercase">{flag.level}</span></h3><button onClick={() => onOpen(row.id)} className="inline-flex items-center gap-1 text-sm text-blue-700 hover:underline">Review attempt <ExternalLink className="h-3 w-3" /></button></div><p className="mt-2 whitespace-pre-wrap text-sm">{flag.rationale}</p>{flag.action && <p className="mt-1 text-xs text-slate-600">Recorded action: {flag.action}</p>}</li>; })}</ul>}</PagedRows></div> : <p className="mt-4 text-sm text-slate-600">No recorded concern or critical safety flags in this scope.</p>}
@@ -77,16 +77,18 @@ export function RubricComponentThemes({ themes, scope, minimumLearners, onOpen }
 
 const dateLabel = (value: string | null) => value ? value.slice(0, 10) : '—';
 
-function CommentList({ comments, onOpen, empty }: { comments: SavedComment[]; onOpen: (id: string) => void; empty: string }) {
+type OpenAttempt = (assignmentId: string, panel?: 'feedback' | 'evidence') => void;
+
+function CommentList({ comments, onOpen, empty }: { comments: SavedComment[]; onOpen: OpenAttempt; empty: string }) {
   if (!comments.length) return <p className="mt-1 text-xs text-slate-500">{empty}</p>;
   return <ul className="mt-1 space-y-2">{comments.map((comment, index) => <li key={`${comment.assignmentId}-${comment.kind}-${index}`} className="text-sm text-slate-800">
     <span>{comment.text}</span>
     <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">{comment.componentKeys.length ? comment.componentKeys.join(', ') : comment.source === 'legacy_evaluation_feedback' ? 'Saved evaluation feedback (legacy)' : 'Evaluation feedback'}</span>
-    <span className="block text-xs text-slate-500">Room {comment.caseLabel} · {dateLabel(comment.at)} · {comment.evidenceIds.length ? `evidence: ${comment.evidenceIds.join(', ')}` : 'no linked evidence'} · <button type="button" onClick={() => onOpen(comment.assignmentId)} className="text-blue-700 hover:underline">Open case</button> · <button type="button" onClick={() => onOpen(`${comment.assignmentId}/feedback`)} className="text-blue-700 hover:underline">Open evaluation</button></span>
+    <span className="block text-xs text-slate-500">Room {comment.caseLabel} · {dateLabel(comment.at)} · {comment.evidenceIds.length ? `evidence: ${comment.evidenceIds.join(', ')}` : 'no linked evidence'} · <button type="button" onClick={() => onOpen(comment.assignmentId, 'evidence')} className="text-blue-700 hover:underline">Open case</button> · <button type="button" onClick={() => onOpen(comment.assignmentId, 'feedback')} className="text-blue-700 hover:underline">Open evaluation</button></span>
   </li>)}</ul>;
 }
 
-export function LearnerSummary({ overview, learnerName, onOpen }: { overview: LearnerOverview; learnerName: string; onOpen: (path: string) => void }) {
+export function LearnerSummary({ overview, learnerName, onOpen }: { overview: LearnerOverview; learnerName: string; onOpen: OpenAttempt }) {
   if (overview.evaluatedCases === 0) return <p className="text-sm text-slate-600">{learnerName} has no evaluated cases in this scope, so there is nothing to summarize yet.</p>;
   return <div className="space-y-4">
     <p className="text-sm text-slate-700"><strong>{learnerName}</strong> · {overview.evaluatedCases} evaluated case{overview.evaluatedCases === 1 ? '' : 's'} · {overview.firstDate === overview.lastDate ? dateLabel(overview.firstDate) : `${dateLabel(overview.firstDate)} to ${dateLabel(overview.lastDate)}`}{overview.basedOnOneEvaluation && <span className="ml-2 rounded bg-amber-50 px-2 py-0.5 text-xs text-amber-900">Based on one evaluation</span>}</p>
@@ -96,7 +98,7 @@ export function LearnerSummary({ overview, learnerName, onOpen }: { overview: Le
     {overview.unsupported.length > 0 && <div><h3 className="text-sm font-semibold text-slate-900">Saved evaluation feedback (no linked event IDs)</h3><CommentList comments={overview.unsupported} onOpen={onOpen} empty="" /></div>}
     <details className="rounded-lg border border-slate-200 p-3"><summary className="cursor-pointer text-sm font-medium text-slate-800">Component explanations by case</summary>
       <div className="mt-3 space-y-3">{overview.components.map((component) => <div key={component.key}><h4 className="text-sm font-medium">{component.label} <span className="text-xs text-slate-500">{component.domain} · {component.min} to {component.max}</span></h4>
-        {component.entries.length ? <ul className="mt-1 space-y-1">{component.entries.map((entry) => <li key={entry.assignmentId} className="text-xs text-slate-700">Room {entry.caseLabel} · score {entry.score}: {entry.explanation ?? 'No saved explanation for this component.'} <button type="button" onClick={() => onOpen(entry.assignmentId)} className="text-blue-700 hover:underline">Open case</button> · <button type="button" onClick={() => onOpen(`${entry.assignmentId}/feedback`)} className="text-blue-700 hover:underline">Open evaluation</button></li>)}</ul> : <p className="text-xs text-slate-500">No structured score for this component.</p>}
+        {component.entries.length ? <ul className="mt-1 space-y-1">{component.entries.map((entry) => <li key={entry.assignmentId} className="text-xs text-slate-700">Room {entry.caseLabel} · score {entry.score}: {entry.explanation ?? 'No saved explanation for this component.'} <button type="button" onClick={() => onOpen(entry.assignmentId, 'evidence')} className="text-blue-700 hover:underline">Open case</button> · <button type="button" onClick={() => onOpen(entry.assignmentId, 'feedback')} className="text-blue-700 hover:underline">Open evaluation</button></li>)}</ul> : <p className="text-xs text-slate-500">No structured score for this component.</p>}
         {component.taggedComments.length > 0 && <p className="mt-1 text-xs text-slate-500">{component.taggedComments.length} saved comment{component.taggedComments.length === 1 ? '' : 's'} tagged to this component (listed above).</p>}
       </div>)}</div>
     </details>

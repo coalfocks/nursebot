@@ -48,9 +48,9 @@ it('renders the learner summary with the one-evaluation label, source links, and
  expect(screen.getByText('Focused escalation to the senior clinician')).toBeInTheDocument();
  expect(screen.getAllByText('Evaluation feedback').length).toBeGreaterThan(0);
  fireEvent.click(screen.getAllByText('Open evaluation')[0]);
- expect(onOpen).toHaveBeenCalledWith('synthetic-attempt-0/feedback');
+ expect(onOpen).toHaveBeenCalledWith('synthetic-attempt-0', 'feedback');
  fireEvent.click(screen.getAllByText('Open case')[0]);
- expect(onOpen).toHaveBeenCalledWith('synthetic-attempt-0');
+ expect(onOpen).toHaveBeenCalledWith('synthetic-attempt-0', 'evidence');
 });
 it('shows an honest empty state for recurring themes when no behavior keys exist', () => {
  render(<RecurringBehaviorThemesPanel themes={extractRecurringBehaviorThemes([analyticsFixture(0), analyticsFixture(1), analyticsFixture(2)], 3)} />);
