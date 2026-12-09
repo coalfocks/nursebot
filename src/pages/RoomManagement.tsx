@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useAuthStore } from '../stores/authStore';
 import { supabase } from '../lib/supabase';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Loader2, Edit, ChevronDown, ChevronUp, Trash2, AlertTriangle } from 'lucide-react';
+import { Plus, Loader2, Edit, ChevronDown, ChevronUp, Trash2, Archive, RotateCcw, AlertTriangle } from 'lucide-react';
 import AdminLayout from '../components/admin/AdminLayout';
 import RoomEditor from '../components/RoomEditor';
 import type { Database } from '../lib/database.types';
@@ -18,6 +18,56 @@ type Room = Database['public']['Tables']['rooms']['Row'] & {
   specialties?: Database['public']['Tables']['specialties']['Row'][];
 };
 
+type RoomLifecycleAction = 'delete' | 'archive' | 'restore';
+
+// The generated Supabase types do not yet include this migration's RPC.
+const roomLifecycleClient = supabase as unknown as {
+  rpc(
+    name: 'manage_room_lifecycle',
+    args: { p_room_id: number; p_action: RoomLifecycleAction },
+  ): PromiseLike<{ data: string | null; error: unknown }>;
+};
+
+const lifecycleSuccess = {
+  delete: 'deleted',
+  archive: 'archived',
+  restore: 'restored',
+} as const;
+
+const lifecycleFailure: Partial<Record<string, string>> = {
+  not_found: 'This room no longer exists.',
+  has_history: 'This room has learner activity (assignments, attempts, or feedback). Archive it to keep that history.',
+  has_dependents: 'Other rooms, case blueprints, or shared chart records depend on this room. Archive it instead.',
+  protected_practice_room: 'This room is used by a Learning Library practice launch.',
+  // Returned only by the first lifecycle migration, before 20261209160000 is applied.
+  active_assignments: 'This room has an open assignment (assigned, in progress, or bedside). Complete or remove it before archiving.',
+};
+
+const pluralize = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
+// Open = anything not completed (assigned, in progress, bedside, or no status).
+const countOpenAssignments = async (roomId: number): Promise<number | null> => {
+  const { count, error } = await supabase
+    .from('student_room_assignments')
+    .select('id', { count: 'exact', head: true })
+    .eq('room_id', roomId)
+    .or('status.is.null,status.neq.completed');
+  if (error) {
+    console.error('Could not count open assignments', error);
+    return null;
+  }
+  return count ?? 0;
+};
+
+const archiveConfirmation = (roomLabel: string, openAssignments: number | null) => {
+  const openLine = openAssignments === null
+    ? 'Could not count its open assignments.'
+    : openAssignments === 0
+      ? 'It has no open assignments.'
+      : `It has ${pluralize(openAssignments, 'open assignment')} (assigned, in progress, or bedside). They will keep working and will not be closed.`;
+  return `Archive ${roomLabel}? ${openLine} The room will stop accepting new assignments and test sessions. Its chart and existing assignments will be kept.`;
+};
+
 export default function RoomManagement() {
   const { user, profile, activeSchoolId } = useAuthStore();
   const navigate = useNavigate();
@@ -31,6 +81,9 @@ export default function RoomManagement() {
   const [patientOptions, setPatientOptions] = useState<Database['public']['Tables']['patients']['Row'][]>([]);
   const [selectedProgram, setSelectedProgram] = useState<LearnerProgram>('medical');
   const fetchRequestId = useRef(0);
+  const lifecycleInFlight = useRef(false);
+  const [isChangingLifecycle, setIsChangingLifecycle] = useState(false);
+  const [lifecycleFeedback, setLifecycleFeedback] = useState<{ isError: boolean; message: string } | null>(null);
   const hasAdmin = hasAdminAccess(profile);
   const scopedSchoolId = isSuperAdmin(profile) ? activeSchoolId : profile?.school_id ?? null;
 
@@ -113,23 +166,44 @@ export default function RoomManagement() {
     setRooms((current) => current.map((item) => item.id === selectedRoom.id ? { ...item, ...patch } : item));
   };
 
-  const handleDeleteRoom = async (room: Room) => {
-    if (!isSuperAdmin(profile)) return;
-    if (!window.confirm(`Delete room ${room.room_number}? This will remove assignments and unlink any patient.`)) return;
+  const handleRoomLifecycle = async (room: Room, action: RoomLifecycleAction) => {
+    if (!isSuperAdmin(profile) || lifecycleInFlight.current) return;
+    const roomLabel = `Room ${room.room_number}`;
+
+    lifecycleInFlight.current = true;
+    setIsChangingLifecycle(true);
+    setLifecycleFeedback(null);
     try {
-      const { error: assignmentError } = await supabase
-        .from('student_room_assignments')
-        .delete()
-        .eq('room_id', room.id);
-      if (assignmentError) throw assignmentError;
-      await supabase.from('patients').update({ room_id: null }).eq('room_id', room.id);
-      await supabase.from('rooms').update({ patient_id: null }).eq('id', room.id);
-      const { error } = await supabase.from('rooms').delete().eq('id', room.id);
+      const confirmation = action === 'archive'
+        ? archiveConfirmation(roomLabel, await countOpenAssignments(room.id))
+        : action === 'delete'
+          ? `Permanently delete ${roomLabel}? Its room-only chart content (room notes, orders, labs, vitals, imaging, and MAR) will be deleted. The patient and the patient-level chart are kept. Rooms with learner activity can only be archived.`
+          : `Restore ${roomLabel} to active lists?`;
+      if (!window.confirm(confirmation)) return;
+
+      const { data, error } = await roomLifecycleClient.rpc('manage_room_lifecycle', {
+        p_room_id: room.id,
+        p_action: action,
+      });
       if (error) throw error;
-      await fetchRooms();
-    } catch (err) {
-      console.error('Failed to delete room', err);
-      alert('Failed to delete room.');
+
+      const expected = lifecycleSuccess[action];
+      if (data === 'not_found') setRooms((current) => current.filter((item) => item.id !== room.id));
+      if (data !== expected) {
+        setLifecycleFeedback({ isError: true, message: lifecycleFailure[data ?? ''] ?? `Could not ${action} ${roomLabel}.` });
+        return;
+      }
+
+      setRooms((current) => action === 'delete'
+        ? current.filter((item) => item.id !== room.id)
+        : current.map((item) => item.id === room.id ? { ...item, is_active: action === 'restore' } : item));
+      setLifecycleFeedback({ isError: false, message: `${roomLabel} was ${expected}.` });
+    } catch (error) {
+      console.error('Room lifecycle action failed', error);
+      setLifecycleFeedback({ isError: true, message: `Could not ${action} ${roomLabel}.` });
+    } finally {
+      lifecycleInFlight.current = false;
+      setIsChangingLifecycle(false);
     }
   };
 
@@ -292,6 +366,15 @@ export default function RoomManagement() {
           </div>
         </div>
 
+        {lifecycleFeedback && (
+          <p
+            role={lifecycleFeedback.isError ? 'alert' : 'status'}
+            className={`mt-4 rounded-md px-4 py-2 text-sm ${lifecycleFeedback.isError ? 'bg-red-50 text-red-800' : 'bg-green-50 text-green-800'}`}
+          >
+            {lifecycleFeedback.message}
+          </p>
+        )}
+
         <div className="mt-8 flex flex-col">
           <div className="mb-4 grid gap-3 md:grid-cols-2" role="tablist" aria-label="Room programs">
             {(['medical', 'nursing'] as const).map((program) => {
@@ -359,7 +442,7 @@ export default function RoomManagement() {
                           {room.difficulty_level}
                         </span>
                       )}
-                      {!room.is_active && (
+                      {room.is_active === false && (
                         <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">
                           Inactive
                         </span>
@@ -381,13 +464,28 @@ export default function RoomManagement() {
                                 <Edit className="h-5 w-5" />
                               </button>
                               {isSuperAdmin(profile) && (
-                                <button
-                                  onClick={() => void handleDeleteRoom(room)}
-                                  className="text-red-600 hover:text-red-800"
-                                  title="Delete room"
-                                >
-                                  <Trash2 className="h-5 w-5" />
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleRoomLifecycle(room, room.is_active === false ? 'restore' : 'archive')}
+                                    className="text-gray-600 hover:text-gray-900 disabled:opacity-50"
+                                    title={room.is_active === false ? 'Restore room' : 'Archive room'}
+                                    aria-label={`${room.is_active === false ? 'Restore' : 'Archive'} room ${room.room_number}`}
+                                    disabled={isChangingLifecycle}
+                                  >
+                                    {room.is_active === false ? <RotateCcw className="h-5 w-5" /> : <Archive className="h-5 w-5" />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleRoomLifecycle(room, 'delete')}
+                                    className="text-red-600 hover:text-red-800 disabled:opacity-50"
+                                    title="Delete room"
+                                    aria-label={`Delete room ${room.room_number}`}
+                                    disabled={isChangingLifecycle}
+                                  >
+                                    <Trash2 className="h-5 w-5" />
+                                  </button>
+                                </>
                               )}
                             </div>
                           </div>
