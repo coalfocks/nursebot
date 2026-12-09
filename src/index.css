@@ -183,8 +183,10 @@
   max-height: none;
 }
 
-.learner-theme .main-content {
+.learner-theme .main-content,
+.learner-theme .patient-sidebar {
   max-height: none;
+  min-height: 0;
 }
 
 @media (max-width: 767px) {
