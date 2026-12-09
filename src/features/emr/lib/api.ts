@@ -18,6 +18,7 @@ import type {
 } from './types';
 
 import { resolveOverrideScope, scopeMatchesContext, type RoomLineage } from './scope';
+import { normalizeTemperatureF } from './temperature';
 import { mapManualMarPacket, type ManualMarPacket, type ManualMarPacketResult, type ManualMarReadiness } from './manualMar';
 import { readAssignmentChainPriorStageContextForAssignment, type AssignmentChainRpcClient } from '../../../../supabase/functions/_shared/assignment-chain';
 type ClinicalNoteRow = Database['public']['Tables']['clinical_notes']['Row'];
@@ -982,7 +983,7 @@ export const emrApi = {
           roomId: row.room_id ?? undefined,
           overrideScope: scope,
           timestamp: row.timestamp,
-          temperature: row.temperature ?? undefined,
+          temperature: normalizeTemperatureF(row.temperature),
           bloodPressureSystolic: row.blood_pressure_systolic ?? undefined,
           bloodPressureDiastolic: row.blood_pressure_diastolic ?? undefined,
           heartRate: row.heart_rate ?? undefined,

@@ -29,6 +29,7 @@ import { supabase } from '../lib/supabase';
 import { fetchSpecialtiesForRoom, hasObgynSpecialty } from '../lib/roomHelpers';
 import { useRequestIdentity } from '../hooks/useRequestIdentity';
 import { datetimeLocalToUtc } from '../features/emr/lib/labDisplayTime';
+import { normalizeTemperatureC } from '../features/emr/lib/temperature';
 import { testUserAssignmentRpcArgs, type AssignmentCreateRow } from '../lib/assignmentCreation';
 
 type GeneratedRpcResult = { data: unknown; error: { code?: string; message?: string } | null };
@@ -749,7 +750,7 @@ export default function EmrDashboard() {
                       <div className="flex justify-between">
                         <span className="text-sm text-muted-foreground">Temperature</span>
                         <span className="text-sm font-medium">
-                          {overviewVitals?.temperature ? `${((overviewVitals.temperature - 32) * 5 / 9).toFixed(1)}°C` : '—'}
+                          {overviewVitals?.temperature ? `${normalizeTemperatureC(overviewVitals.temperature)}°C` : '—'}
                         </span>
                       </div>
                       <div className="flex justify-between">
@@ -1447,7 +1448,7 @@ export default function EmrDashboard() {
                   type="number"
                   step="0.1"
                   className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm"
-                  value={vitalsForm.temperature !== undefined ? Number(((Number(vitalsForm.temperature) - 32) * 5 / 9).toFixed(1)) : ''}
+                  value={vitalsForm.temperature !== undefined ? normalizeTemperatureC(Number(vitalsForm.temperature)) : ''}
                   onChange={(e) => {
                     // Convert Celsius input to Fahrenheit for storage
                     const celsius = e.target.value ? Number(e.target.value) : undefined;
