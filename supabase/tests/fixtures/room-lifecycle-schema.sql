@@ -1,12 +1,27 @@
--- Minimal disposable fixture for 20261208223000_manage_room_lifecycle.sql.
+-- Minimal disposable fixture for 20261208223000_manage_room_lifecycle.sql and
+-- 20261209160000_room_lifecycle_learner_history_rules.sql.
 -- This is deliberately not a production schema or a replay of the historical
 -- migration chain. It mirrors the shapes the migration depends on, as read
 -- (read-only) from the shared project on 2026-12-09:
---   * FK delete actions into public.rooms: CASCADE (learner_action_events,
---     mar_history_revisions as a representative MAR table), NO ACTION
---     (student_room_assignments, clinical_notes), SET NULL (patients.room_id,
---     rooms.continues_from, case_blueprints.continues_from_room_id),
+--   * FK delete actions into public.rooms, all 21 as on the shared project:
+--     CASCADE (learner_action_events, manual_mar_packets,
+--     mar_authored_case_versions, mar_administration_events,
+--     mar_history_revisions, mar_save_operations; the four
+--     mar_assignment_* / manual_mar_assignment_snapshots tables are omitted
+--     because their assignment_id is NOT NULL and the rule is identical),
+--     NO ACTION (student_room_assignments, clinical_notes, lab_results,
+--     medical_orders, vital_signs), SET NULL (patients.room_id,
+--     rooms.continues_from, case_blueprints.continues_from_room_id,
+--     consultant_requests.room_id, imaging_studies.room_id),
 --     RESTRICT (walkthrough_sandbox_launches).
+--   * chart tables' override_scope ('baseline' | 'room' | 'assignment') with
+--     the same scope checks, the FKs between authored tables
+--     (lab_results.source_order_id, mar_administration_events.order_id,
+--     consultant_requests.consult_order_id, mar_authored_case_versions
+--     .source_packet_id RESTRICT, imaging_study_versions and
+--     manual_mar_packet_audit CASCADE), and patient_id CASCADE from chart rows.
+--   * the student RLS policies on rooms/student_room_assignments that keep an
+--     archived room readable to its assigned learner.
 --   * rooms.id bigint, student_room_assignments.room_id integer,
 --     rooms.is_active nullable default true.
 --   * the existing rooms triggers and the pre-migration clear_patient_room_id()
@@ -70,9 +85,113 @@ create table public.walkthrough_sandbox_launches (
 
 create table public.clinical_notes (
   id uuid primary key default gen_random_uuid(),
-  patient_id uuid references public.patients(id),
-  room_id bigint references public.rooms(id),
-  assignment_id uuid
+  patient_id uuid references public.patients(id) on delete cascade,
+  room_id integer references public.rooms(id),
+  assignment_id uuid,
+  override_scope text not null default 'baseline'
+    check (override_scope in ('baseline', 'room', 'assignment')),
+  check (override_scope <> 'assignment' or assignment_id is not null),
+  check (override_scope <> 'room' or room_id is not null)
+);
+
+create table public.medical_orders (
+  id uuid primary key default gen_random_uuid(),
+  patient_id uuid references public.patients(id) on delete cascade,
+  room_id integer references public.rooms(id),
+  assignment_id uuid references public.student_room_assignments(id) on delete set null,
+  override_scope text not null default 'baseline'
+    check (override_scope in ('baseline', 'room', 'assignment')),
+  check (override_scope <> 'assignment' or assignment_id is not null),
+  check (override_scope <> 'room' or room_id is not null)
+);
+
+create table public.lab_results (
+  id uuid primary key default gen_random_uuid(),
+  patient_id uuid references public.patients(id) on delete cascade,
+  room_id integer references public.rooms(id),
+  assignment_id uuid references public.student_room_assignments(id) on delete set null,
+  source_order_id uuid references public.medical_orders(id) on delete set null,
+  override_scope text not null default 'baseline'
+    check (override_scope in ('baseline', 'room', 'assignment')),
+  check (override_scope <> 'assignment' or assignment_id is not null),
+  check (override_scope <> 'room' or room_id is not null)
+);
+
+create table public.vital_signs (
+  id uuid primary key default gen_random_uuid(),
+  patient_id uuid references public.patients(id) on delete cascade,
+  room_id integer references public.rooms(id),
+  assignment_id uuid,
+  override_scope text not null default 'baseline'
+    check (override_scope in ('baseline', 'room', 'assignment')),
+  check (override_scope <> 'assignment' or assignment_id is not null),
+  check (override_scope <> 'room' or room_id is not null)
+);
+
+create table public.imaging_studies (
+  id uuid primary key default gen_random_uuid(),
+  patient_id uuid references public.patients(id) on delete cascade,
+  room_id integer references public.rooms(id) on delete set null,
+  assignment_id uuid references public.student_room_assignments(id) on delete set null,
+  override_scope text not null default 'baseline'
+    check (override_scope in ('baseline', 'room', 'assignment')),
+  check (override_scope <> 'assignment' or assignment_id is not null),
+  check (override_scope <> 'room' or room_id is not null)
+);
+
+create table public.imaging_study_versions (
+  id uuid primary key default gen_random_uuid(),
+  study_id uuid not null references public.imaging_studies(id) on delete cascade
+);
+
+create table public.consultant_requests (
+  id uuid primary key default gen_random_uuid(),
+  assignment_id uuid not null references public.student_room_assignments(id) on delete cascade,
+  patient_id uuid references public.patients(id) on delete set null,
+  room_id bigint references public.rooms(id) on delete set null,
+  consult_order_id uuid references public.medical_orders(id) on delete set null
+);
+
+create table public.manual_mar_packets (
+  id uuid primary key default gen_random_uuid(),
+  patient_id uuid not null references public.patients(id) on delete cascade,
+  room_id integer not null references public.rooms(id) on delete cascade,
+  case_version text not null,
+  unique (patient_id, room_id, case_version)
+);
+
+-- No FK to rooms on the shared project; owned by its packet.
+create table public.manual_mar_packet_audit (
+  id uuid primary key default gen_random_uuid(),
+  packet_id uuid not null references public.manual_mar_packets(id) on delete cascade,
+  patient_id uuid not null,
+  room_id integer not null
+);
+
+create table public.mar_authored_case_versions (
+  room_id integer not null references public.rooms(id) on delete cascade,
+  patient_id uuid not null references public.patients(id) on delete cascade,
+  case_version text not null,
+  source_packet_id uuid references public.manual_mar_packets(id) on delete restrict,
+  primary key (room_id, case_version)
+);
+
+create table public.mar_administration_events (
+  id uuid primary key default gen_random_uuid(),
+  patient_id uuid not null references public.patients(id) on delete cascade,
+  room_id integer references public.rooms(id) on delete cascade,
+  assignment_id uuid references public.student_room_assignments(id) on delete cascade,
+  order_id uuid references public.medical_orders(id) on delete set null,
+  source text not null default 'authored_scenario'
+    check (source in ('authored_scenario', 'simulation', 'learner')),
+  check (room_id is not null)
+);
+
+create table public.mar_save_operations (
+  request_id uuid primary key default gen_random_uuid(),
+  patient_id uuid not null references public.patients(id) on delete cascade,
+  room_id integer not null references public.rooms(id) on delete cascade,
+  assignment_id uuid references public.student_room_assignments(id) on delete cascade
 );
 
 create table public.case_blueprints (
@@ -82,12 +201,15 @@ create table public.case_blueprints (
 
 create table public.learner_action_events (
   id uuid primary key default gen_random_uuid(),
+  assignment_id uuid not null references public.student_room_assignments(id) on delete cascade,
   room_id bigint references public.rooms(id) on delete cascade
 );
 
 create table public.mar_history_revisions (
-  id uuid primary key default gen_random_uuid(),
-  room_id bigint not null references public.rooms(id) on delete cascade
+  scope_key text primary key,
+  patient_id uuid not null references public.patients(id) on delete cascade,
+  room_id integer not null references public.rooms(id) on delete cascade,
+  assignment_id uuid references public.student_room_assignments(id) on delete cascade
 );
 
 -- Existing functions/triggers (pre-migration bodies).
@@ -162,6 +284,27 @@ create trigger assignments_program_consistency
   before insert or update of room_id, student_id, learner_program on public.student_room_assignments
   for each row execute function public.enforce_program_track_consistency();
 
--- Table privileges so the test can act as `authenticated` (RLS is out of scope here).
+-- Table privileges so the test can act as `authenticated`.
 grant usage on schema public to anon, authenticated;
 grant select, insert, update, delete on all tables in schema public to authenticated;
+
+-- Learner/admin RLS on rooms and assignments (student policies copied from the
+-- shared project; admin policies simplified to the role check).
+alter table public.rooms enable row level security;
+alter table public.student_room_assignments enable row level security;
+create policy "Admins manage rooms" on public.rooms for all to authenticated
+  using (exists (select 1 from public.profiles p where p.id = auth.uid() and p.role in ('school_admin', 'super_admin')));
+create policy "Students view assigned rooms" on public.rooms for select to authenticated
+  using (exists (
+    select 1 from public.student_room_assignments assignment
+    join public.profiles learner on learner.id = assignment.student_id
+    where assignment.room_id = rooms.id
+      and assignment.student_id = (select auth.uid())
+      and assignment.learner_program = rooms.learner_program
+      and learner.learner_program = rooms.learner_program));
+create policy "Admins manage assignments" on public.student_room_assignments for all to authenticated
+  using (exists (select 1 from public.profiles p where p.id = auth.uid() and p.role in ('school_admin', 'super_admin')));
+create policy "Students view own assignments" on public.student_room_assignments for select to authenticated
+  using (student_id = auth.uid());
+create policy "Students update own assignments" on public.student_room_assignments for update to authenticated
+  using (student_id = auth.uid());
