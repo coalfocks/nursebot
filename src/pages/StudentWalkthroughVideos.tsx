@@ -7,8 +7,8 @@ import type { Database } from '../lib/database.types';
 import Navbar from '../components/Navbar';
 import { courseVideoIds, displayWalkthroughTitle, readsVideosByCourseGrant, visibleWalkthroughAudiences } from '../lib/walkthrough';
 import { isTestUser } from '../lib/roles';
-import PracticeCaseAction from '../components/learning/PracticeCaseAction';
-import { loadPracticeEligibility, practiceAttemptPath, resolvePracticeCase, startPracticeAttempt, type PracticeEligibility, type PracticeRole } from '../lib/practiceCases';
+import LibraryPracticeCard from '../components/learning/LibraryPracticeCard';
+import { loadPracticeCard, practiceAttemptPath, startPracticeAttempt, type PracticeCard, type PracticeRole } from '../lib/practiceCases';
 
 type Video = Database['public']['Tables']['walkthrough_videos']['Row'];
 type Course = Database['public']['Tables']['walkthrough_courses']['Row'];
@@ -29,21 +29,18 @@ export default function StudentWalkthroughVideos() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [sandboxRoomId, setSandboxRoomId] = useState<number | null>(null);
-  const [launchingSandbox, setLaunchingSandbox] = useState(false);
-  const [sandboxMessage, setSandboxMessage] = useState('');
   const navigate = useNavigate();
   const practiceRole: PracticeRole | null = profile?.role === 'test_user' || profile?.role === 'student' ? profile.role : null;
-  const [practice, setPractice] = useState<PracticeEligibility | null>(null);
+  const [practice, setPractice] = useState<PracticeCard | null>(null);
   const [practiceLoadError, setPracticeLoadError] = useState('');
 
   const loadPractice = async () => {
     if (!user || !practiceRole) return;
     setPracticeLoadError('');
-    try { setPractice(await loadPracticeEligibility(supabase, practiceRole, user.id)); }
+    try { setPractice(await loadPracticeCard(supabase, practiceRole, user.id)); }
     catch (practiceError) {
       console.error('Practice case availability failed', practiceError);
-      setPracticeLoadError('Practice cases could not be checked.');
+      setPracticeLoadError('The practice case could not be checked.');
     }
   };
 
@@ -77,20 +74,19 @@ export default function StudentWalkthroughVideos() {
       const progressResult = await supabase.from('walkthrough_progress').select('*').eq('enrollment_id', enrollmentResult.data.id);
       if (progressResult.error) setError(progressResult.error.message); else setProgress(progressResult.data ?? []);
     } else setProgress([]);
-    const launch = await (supabase as any).from('walkthrough_sandbox_launches').select('room_id, enabled').eq('slug', 'practice-room-00').eq('enabled', true).maybeSingle();
-    setSandboxRoomId(launch.data?.room_id ?? null);
     setLoading(false);
   };
 
   useEffect(() => { void load(); }, [user?.id, profile?.role]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void loadPractice(); }, [user?.id, practiceRole]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const startPractice = (videoId: string, roomId: number, assignmentId: string) => {
+  const startPractice = (roomId: number, assignmentId: string) => {
     if (!user || !practiceRole) return Promise.reject(new Error('Not signed in.'));
-    return startPracticeAttempt(supabase, { role: practiceRole, userId: user.id, schoolId: profile?.school_id ?? null, learnerProgram: (profile as { learner_program?: string | null } | null)?.learner_program ?? null, roomId, videoId, assignmentId });
+    return startPracticeAttempt(supabase, { role: practiceRole, userId: user.id, schoolId: profile?.school_id ?? null, roomId, assignmentId });
   };
-  // Test users open /assignment/:id exactly as before; standard learners open the owned /practice/:id route.
-  const practiceActionFor = (entry: Video) => practiceRole ? <PracticeCaseAction videoTitle={displayWalkthroughTitle(entry.title)} state={practice ? resolvePracticeCase(entry.id, practice) : null} onStart={(roomId, assignmentId) => startPractice(entry.id, roomId, assignmentId)} onOpen={(id) => navigate(practiceAttemptPath(practiceRole, id))} onFailure={() => void loadPractice()} /> : null;
+  // ONE shared practice card for the library (not per video). Test users open
+  // /assignment/:id exactly as before; standard learners open the owned /practice/:id route.
+  const practiceCard = practiceRole ? <LibraryPracticeCard card={practice} loadError={practiceLoadError} onRetryLoad={() => void loadPractice()} onStart={startPractice} onOpen={(id) => navigate(practiceAttemptPath(practiceRole, id))} onFailure={() => void loadPractice()} /> : null;
 
   const orderedVideos = useMemo(() => items.map((item) => videos.find((video) => video.id === item.video_id && video.version === item.video_version)).filter(Boolean) as Video[], [items, videos]);
   const requiredItems = useMemo(() => items.filter((item) => item.required), [items]);
@@ -140,42 +136,11 @@ export default function StudentWalkthroughVideos() {
     setMediaError('Playback failed for this published video. Retry the page; if it persists, the media asset must be repaired before completion can be recorded.');
   };
 
-  const launchRoom00 = async () => {
-    if (!user || !profile?.school_id || !sandboxRoomId || launchingSandbox) return;
-    setLaunchingSandbox(true); setSandboxMessage('');
-    try {
-      const existing = await supabase.from('student_room_assignments').select('id').eq('student_id', user.id).eq('room_id', sandboxRoomId).eq('is_sandbox', true).maybeSingle();
-      if (existing.error) throw existing.error;
-      if (existing.data?.id) { window.location.assign(`/assignment/${existing.data.id}`); return; }
-      const { data, error: insertError } = await (supabase as any).from('student_room_assignments').insert({
-        student_id: user.id,
-        assigned_by: user.id,
-        room_id: sandboxRoomId,
-        school_id: profile.school_id,
-        learner_program: profile.learner_program ?? 'medical',
-        status: 'assigned',
-        is_sandbox: true,
-      }).select('id').single();
-      if (insertError || !data) throw insertError ?? new Error('Room 00 launch did not return an assignment.');
-      window.location.assign(`/assignment/${data.id}`);
-    } catch (launchError) {
-      console.error('Room 00 launch failed', launchError);
-      setSandboxMessage('Practice Room 00 is not available for this learner yet.');
-    } finally { setLaunchingSandbox(false); }
-  };
-
-  const room00Launcher = !isTestUser(profile) ? <section className="rounded-lg border border-indigo-200 bg-indigo-50 p-5" aria-labelledby="room00-heading">
-    <h2 id="room00-heading" className="font-semibold text-indigo-950">Test Room — Practice Room 00</h2>
-    <p className="mt-1 text-sm text-indigo-900">A fictional sandbox for reviewing the chart, conversations, orders, notes, completion, and formative feedback. It is isolated from graded assignments and official analytics.</p>
-    <button type="button" onClick={() => void launchRoom00()} disabled={!sandboxRoomId || launchingSandbox} className="mt-4 rounded-md bg-indigo-700 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">{launchingSandbox ? 'Opening…' : sandboxRoomId ? 'Open Practice Room 00' : 'Room 00 is being prepared'}</button>
-    {sandboxMessage && <p className="mt-2 text-sm text-red-700" role="alert">{sandboxMessage}</p>}
-  </section> : null;
-
   if (loading) return <><Navbar /><div className="flex min-h-[70vh] items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-blue-600" /></div></>;
   if (error) return <><Navbar /><main className="mx-auto max-w-2xl p-6"><div className="rounded-lg border border-red-200 bg-red-50 p-5"><h1 className="font-semibold text-red-900">Learning Library could not load</h1><p className="mt-2 text-sm text-red-800">{error}</p><button type="button" onClick={() => void load()} className="mt-4 inline-flex items-center rounded-md bg-red-700 px-3 py-2 text-sm font-medium text-white"><RefreshCw className="mr-2 h-4 w-4" />Retry</button></div></main></>;
-  if (!course || orderedVideos.length === 0) return <><Navbar /><main className="mx-auto max-w-3xl space-y-6 p-6"><div className="rounded-lg border border-dashed bg-white p-10 text-center"><Film className="mx-auto h-10 w-10 text-blue-600" /><h1 className="mt-4 text-xl font-semibold">Learning Library</h1><p className="mt-2 text-sm text-slate-600">No learning course is published for this role yet. Your assigned cases remain available.</p><Link to="/dashboard" className="mt-5 inline-block text-sm font-semibold text-blue-700 underline">Continue to dashboard</Link></div>{room00Launcher}</main></>;
+  if (!course || orderedVideos.length === 0) return <><Navbar /><main className="mx-auto max-w-3xl space-y-6 p-6"><div className="rounded-lg border border-dashed bg-white p-10 text-center"><Film className="mx-auto h-10 w-10 text-blue-600" /><h1 className="mt-4 text-xl font-semibold">Learning Library</h1><p className="mt-2 text-sm text-slate-600">No learning course is published for this role yet. Your assigned cases remain available.</p><Link to="/dashboard" className="mt-5 inline-block text-sm font-semibold text-blue-700 underline">Continue to dashboard</Link></div>{practiceCard}</main></>;
   const currentItem = items.find((item) => item.video_id === video?.id && item.video_version === video?.version);
   const isRequired = Boolean(currentItem?.required);
   const progressTotal = requiredItems.length;
-  return <><Navbar /><main className="min-h-[calc(100vh-4rem)] bg-slate-50 p-4 sm:p-6"><div className="mx-auto max-w-6xl space-y-6"><div className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-sm font-semibold uppercase tracking-wide text-blue-700">{isTestUser(profile) ? 'Test Room Library' : 'Student Learning Library'}</p><h1 className="mt-1 text-2xl font-bold text-slate-900">{course.title}</h1><p className="mt-1 text-sm text-slate-600">{course.description || 'Complete the required videos before opening assigned cases.'}</p></div><div className="text-sm font-medium text-slate-700">{completedCount} of {progressTotal} required complete</div></div><div className="h-2 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${progressTotal ? (completedCount / progressTotal) * 100 : 0}%` }} /></div>{courseComplete && <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900"><CheckCircle2 className="mr-2 inline h-5 w-5" />Required learning is complete. Assigned cases are unlocked. You can return here anytime for review.<Link to="/dashboard" className="ml-2 font-semibold underline">Open dashboard</Link></div>}{!courseComplete && course.is_mandatory === false && <div className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">This is an optional preview. It does not lock assigned cases.</div>}<div className="grid gap-6 lg:grid-cols-[260px_1fr]"><ol className="space-y-2" aria-label="Course videos">{orderedVideos.map((entry, index) => { const entryItem = items.find((item) => item.video_id === entry.id && item.video_version === entry.version); return <li key={`${entry.id}-${entry.version}`}><button type="button" onClick={() => setCurrent(index)} className={`flex w-full items-center gap-3 rounded-lg border p-3 text-left text-sm ${current === index ? 'border-blue-400 bg-blue-50 text-blue-900' : 'border-slate-200 bg-white text-slate-700'}`}><span className="flex h-7 w-7 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold">{completed(entry) ? <CheckCircle2 className="h-4 w-4 text-emerald-600" /> : index > current && entryItem?.required ? <Lock className="h-4 w-4 text-slate-400" /> : index + 1}</span><span className="flex-1">{displayWalkthroughTitle(entry.title)}</span>{entryItem?.required ? <span className="text-[11px] font-semibold uppercase text-slate-500">Required</span> : <span className="text-[11px] font-semibold uppercase text-blue-600">Optional</span>}</button>{practiceRole && <div className="mt-1 pl-10" data-testid={`practice-${entry.id}`}>{practiceLoadError ? <p role="alert" className="text-xs text-red-700">{practiceLoadError} <button type="button" onClick={() => void loadPractice()} className="font-semibold underline">Retry</button></p> : practiceActionFor(entry)}</div>}</li>; })}</ol><section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Video {current + 1} of {orderedVideos.length}{isRequired ? ' • Required' : ' • Optional example'}</p><h2 className="mt-1 text-xl font-semibold text-slate-900">{displayWalkthroughTitle(video.title)}</h2><p className="mt-2 text-sm text-slate-600">{video.learning_objective || video.description || 'Review this workflow before beginning a case.'}</p></div><Film className="h-8 w-8 text-blue-600" aria-hidden="true" /></div>{url ? <video className="mt-5 w-full rounded-lg bg-black" controls playsInline src={url} aria-label={displayWalkthroughTitle(video.title)} onCanPlay={() => setPlaybackReady(true)} onError={handleVideoError}>{captionUrl && <track kind="captions" src={captionUrl} />}</video> : <div className="mt-5 rounded-lg bg-slate-100 p-10 text-center text-sm text-slate-600">{mediaError || 'Video playback is loading…'}</div>}{mediaError && url && <p role="alert" className="mt-3 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800">{mediaError}</p>}<div className="mt-5 rounded-lg border border-slate-200 bg-slate-50 p-4"><h3 className="font-medium text-slate-900">Transcript / captions</h3><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">{video.transcript || 'Transcript not available for this video.'}</p></div><p className="mt-4 text-xs text-slate-500">Completion is enabled only after successful playback or when a transcript is available for review.</p><div className="mt-5 flex flex-wrap justify-between gap-3"><button type="button" disabled={current === 0} onClick={() => setCurrent((value) => value - 1)} className="inline-flex items-center rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-40"><ChevronLeft className="mr-1 h-4 w-4" />Previous</button><button type="button" disabled={saving || completed(video) || (!playbackReady && !video.transcript.trim())} onClick={() => void acknowledge()} className="inline-flex items-center rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">{saving ? 'Saving…' : completed(video) ? 'Completed' : (!playbackReady && !video.transcript.trim()) ? 'Playback unavailable' : 'I understand — mark complete'}<CheckCircle2 className="ml-2 h-4 w-4" /></button><button type="button" disabled={current >= orderedVideos.length - 1} onClick={() => setCurrent((value) => value + 1)} className="inline-flex items-center rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-40">Next<ChevronRight className="ml-1 h-4 w-4" /></button></div></section></div>{room00Launcher}</div></main></>;
+  return <><Navbar /><main className="min-h-[calc(100vh-4rem)] bg-slate-50 p-4 sm:p-6"><div className="mx-auto max-w-6xl space-y-6"><div className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-sm font-semibold uppercase tracking-wide text-blue-700">{isTestUser(profile) ? 'Test Room Library' : 'Student Learning Library'}</p><h1 className="mt-1 text-2xl font-bold text-slate-900">{course.title}</h1><p className="mt-1 text-sm text-slate-600">{course.description || 'Complete the required videos before opening assigned cases.'}</p></div><div className="text-sm font-medium text-slate-700">{completedCount} of {progressTotal} required complete</div></div><div className="h-2 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${progressTotal ? (completedCount / progressTotal) * 100 : 0}%` }} /></div>{courseComplete && <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900"><CheckCircle2 className="mr-2 inline h-5 w-5" />Required learning is complete. Assigned cases are unlocked. You can return here anytime for review.<Link to="/dashboard" className="ml-2 font-semibold underline">Open dashboard</Link></div>}{!courseComplete && course.is_mandatory === false && <div className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">This is an optional preview. It does not lock assigned cases.</div>}{practiceCard}<div className="grid gap-6 lg:grid-cols-[260px_1fr]"><ol className="space-y-2" aria-label="Course videos">{orderedVideos.map((entry, index) => { const entryItem = items.find((item) => item.video_id === entry.id && item.video_version === entry.version); return <li key={`${entry.id}-${entry.version}`}><button type="button" onClick={() => setCurrent(index)} className={`flex w-full items-center gap-3 rounded-lg border p-3 text-left text-sm ${current === index ? 'border-blue-400 bg-blue-50 text-blue-900' : 'border-slate-200 bg-white text-slate-700'}`}><span className="flex h-7 w-7 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold">{completed(entry) ? <CheckCircle2 className="h-4 w-4 text-emerald-600" /> : index > current && entryItem?.required ? <Lock className="h-4 w-4 text-slate-400" /> : index + 1}</span><span className="flex-1">{displayWalkthroughTitle(entry.title)}</span>{entryItem?.required ? <span className="text-[11px] font-semibold uppercase text-slate-500">Required</span> : <span className="text-[11px] font-semibold uppercase text-blue-600">Optional</span>}</button></li>; })}</ol><section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Video {current + 1} of {orderedVideos.length}{isRequired ? ' • Required' : ' • Optional example'}</p><h2 className="mt-1 text-xl font-semibold text-slate-900">{displayWalkthroughTitle(video.title)}</h2><p className="mt-2 text-sm text-slate-600">{video.learning_objective || video.description || 'Review this workflow before beginning a case.'}</p></div><Film className="h-8 w-8 text-blue-600" aria-hidden="true" /></div>{url ? <video className="mt-5 w-full rounded-lg bg-black" controls playsInline src={url} aria-label={displayWalkthroughTitle(video.title)} onCanPlay={() => setPlaybackReady(true)} onError={handleVideoError}>{captionUrl && <track kind="captions" src={captionUrl} />}</video> : <div className="mt-5 rounded-lg bg-slate-100 p-10 text-center text-sm text-slate-600">{mediaError || 'Video playback is loading…'}</div>}{mediaError && url && <p role="alert" className="mt-3 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800">{mediaError}</p>}<div className="mt-5 rounded-lg border border-slate-200 bg-slate-50 p-4"><h3 className="font-medium text-slate-900">Transcript / captions</h3><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">{video.transcript || 'Transcript not available for this video.'}</p></div><p className="mt-4 text-xs text-slate-500">Completion is enabled only after successful playback or when a transcript is available for review.</p><div className="mt-5 flex flex-wrap justify-between gap-3"><button type="button" disabled={current === 0} onClick={() => setCurrent((value) => value - 1)} className="inline-flex items-center rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-40"><ChevronLeft className="mr-1 h-4 w-4" />Previous</button><button type="button" disabled={saving || completed(video) || (!playbackReady && !video.transcript.trim())} onClick={() => void acknowledge()} className="inline-flex items-center rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">{saving ? 'Saving…' : completed(video) ? 'Completed' : (!playbackReady && !video.transcript.trim()) ? 'Playback unavailable' : 'I understand — mark complete'}<CheckCircle2 className="ml-2 h-4 w-4" /></button><button type="button" disabled={current >= orderedVideos.length - 1} onClick={() => setCurrent((value) => value + 1)} className="inline-flex items-center rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-40">Next<ChevronRight className="ml-1 h-4 w-4" /></button></div></section></div></div></main></>;
 }
