@@ -64,6 +64,7 @@ export default function AssignmentManager() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [students, setStudents] = useState<Profile[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
+  const assignableRooms = rooms.filter((room) => room.is_active !== false);
   const [specialties, setSpecialties] = useState<Specialty[]>([]);
   const [schools, setSchools] = useState<School[]>([]);
   const [filters, setFilters] = useState({
@@ -437,7 +438,7 @@ export default function AssignmentManager() {
     }
 
     // Validate that all selected rooms have orders configured
-    const selectedRoomsData = rooms.filter(r => selectedRooms.includes(r.id.toString()));
+    const selectedRoomsData = assignableRooms.filter(r => selectedRooms.includes(r.id.toString()));
     if (selectedRoomsData.length !== selectedRooms.length) {
       fail('ROOM_NOT_FOUND', 'One or more selected rooms is no longer available. Refresh and try again.');
       return;
@@ -1356,7 +1357,7 @@ export default function AssignmentManager() {
                       <div>
                         <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Available Rooms</p>
                         <div className="mt-2 max-h-56 overflow-y-auto border border-gray-200 rounded-md">
-                          {rooms.map(room => {
+                          {assignableRooms.map(room => {
                             const roomId = room.id.toString();
                             const hasOrdersConfig = validateRoomOrdersConfig(room);
                             const isSelected = selectedRooms.includes(roomId);

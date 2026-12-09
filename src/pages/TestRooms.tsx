@@ -75,7 +75,7 @@ export default function TestRooms() {
 
         // Fetch specialties for each room
         const roomsWithSpecialties = await Promise.all(
-          (data ?? []).map(async (room) => ({
+          (data ?? []).filter((room) => room.is_active !== false).map(async (room) => ({
             ...room,
             specialties: await fetchSpecialtiesForRoom(room),
           }))
