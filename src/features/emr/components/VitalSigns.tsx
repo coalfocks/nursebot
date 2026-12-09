@@ -15,7 +15,6 @@ import {
   Bar,
 } from 'recharts';
 import { Activity, Heart, Thermometer, Gauge, Droplets, Zap, Sparkles } from 'lucide-react';
-import { mockVitals } from '../lib/mockData';
 import { generateVitalSigns } from '../lib/aiLabGenerator';
 import { emrApi } from '../lib/api';
 import type { Patient, VitalSigns } from '../lib/types';
@@ -40,7 +39,8 @@ interface VitalSignsProps {
 }
 
 export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) {
-  const [vitals, setVitals] = useState<VitalSigns[]>(mockVitals);
+  const [vitals, setVitals] = useState<VitalSigns[]>([]);
+  const [isLoadingVitals, setIsLoadingVitals] = useState(true);
   const [isGenerating, setIsGenerating] = useState(false);
   const [editingVital, setEditingVital] = useState<VitalSigns | null>(null);
   const [editValues, setEditValues] = useState<VitalEditValues>({});
@@ -81,10 +81,12 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
   useEffect(() => {
     const request = requestIdentity.capture();
     setVitals([]);
+    setIsLoadingVitals(true);
     void (async () => {
       const data = await emrApi.listVitals(patient.id, assignmentId, patient.roomId ?? null);
       if (!requestIdentity.isCurrent(request)) return;
       setVitals(data);
+      setIsLoadingVitals(false);
     })();
   }, [patient.id, patient.roomId, assignmentId, requestIdentity]);
 
@@ -320,7 +322,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-2xl font-bold">Vital Signs</h2>
-          <p className="text-muted-foreground">{latestVitals ? 'Latest vitals' : 'No data'}</p>
+          <p className="text-muted-foreground">{isLoadingVitals ? 'Loading…' : latestVitals ? 'Latest vitals' : 'No data'}</p>
         </div>
         {isAdmin && (
           <Button onClick={handleGenerateVitals} disabled={isGenerating} className="flex items-center gap-2">

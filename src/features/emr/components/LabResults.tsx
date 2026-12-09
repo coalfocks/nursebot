@@ -37,6 +37,7 @@ type LabTrendPoint = {
 
 export function LabResults({ patient, assignmentId, refreshToken, isSandbox, sandboxLabs, onSandboxLabsChange, studentView = false }: LabResultsProps) {
   const [labResults, setLabResults] = useState<LabResult[]>(sandboxLabs ?? []);
+  const [isLoadingLabs, setIsLoadingLabs] = useState(!isSandbox);
   const [isGenerating, setIsGenerating] = useState(false);
   const [labSaveError, setLabSaveError] = useState<string | null>(null);
   const { profile } = useAuthStore();
@@ -92,12 +93,15 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
     setLabResults([]);
     if (isSandbox) {
       if (isCurrent(request)) setLabResults(sandboxLabs ?? []);
+      setIsLoadingLabs(false);
       return;
     }
+    setIsLoadingLabs(true);
     void (async () => {
       const data = await emrApi.listLabResults(patient.id, assignmentId, patient.roomId ?? null);
       if (!isCurrent(request)) return;
       setLabResults(data);
+      setIsLoadingLabs(false);
     })();
   }, [patient.id, patient.roomId, assignmentId, refreshToken, isSandbox, sandboxLabs, capture, isCurrent]);
 
@@ -624,7 +628,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
             <div>
               <h2 className="text-2xl font-bold">Laboratory Results</h2>
               <p className="text-muted-foreground">
-                {abnormalLabs.length} Abnormal • {labResults.length} Total
+                {isLoadingLabs ? 'Loading…' : `${abnormalLabs.length} Abnormal • ${labResults.length} Total`}
               </p>
             </div>
             <Button
@@ -700,7 +704,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
           <div>
             <h2 className="text-2xl font-bold">Laboratory Results</h2>
             <p className="text-muted-foreground">
-              {abnormalLabs.length} Abnormal • {labResults.length} Total
+              {isLoadingLabs ? 'Loading…' : `${abnormalLabs.length} Abnormal • ${labResults.length} Total`}
             </p>
           </div>
         </div>
@@ -752,7 +756,9 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
               </CardTitle>
             </CardHeader>
             <CardContent>
-              {labResults.length === 0 ? (
+              {isLoadingLabs ? (
+                <p className="text-sm text-muted-foreground">Loading labs…</p>
+              ) : labResults.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No labs yet. Order labs from the Orders tab.</p>
               ) : (
                 <div className="rounded-md border overflow-x-auto">

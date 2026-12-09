@@ -24,6 +24,7 @@ interface ClinicalNotesProps {
 
 export function ClinicalNotes({ patient, assignmentId, forceBaseline, isObgynRoom = false }: ClinicalNotesProps) {
   const [notes, setNotes] = useState<ClinicalNote[]>([]);
+  const [isLoadingNotes, setIsLoadingNotes] = useState(true);
   const { profile } = useAuthStore();
   const canEdit = isSuperAdmin(profile);
   const canWriteNotes = isSuperAdmin(profile);
@@ -48,6 +49,7 @@ export function ClinicalNotes({ patient, assignmentId, forceBaseline, isObgynRoo
   useEffect(() => {
     const request = requestIdentity.capture();
     setNotes([]);
+    setIsLoadingNotes(true);
     setEditingNoteId(null);
     void (async () => {
       const data = forceBaseline
@@ -55,6 +57,7 @@ export function ClinicalNotes({ patient, assignmentId, forceBaseline, isObgynRoo
         : await emrApi.listClinicalNotes(patient.id, assignmentId, patient.roomId ?? null);
       if (!requestIdentity.isCurrent(request)) return;
       setNotes(data);
+      setIsLoadingNotes(false);
     })();
   }, [patient.id, patient.roomId, assignmentId, forceBaseline, requestIdentity]);
 
@@ -354,17 +357,23 @@ export function ClinicalNotes({ patient, assignmentId, forceBaseline, isObgynRoo
 
       <Tabs defaultValue="all" className="w-full">
         <TabsList>
-          <TabsTrigger value="all">All Notes ({visibleNotes.length})</TabsTrigger>
-          <TabsTrigger value="H&P">H&P ({notesByType['H&P']?.length || 0})</TabsTrigger>
-          <TabsTrigger value="Progress">Progress ({notesByType['Progress']?.length || 0})</TabsTrigger>
-          <TabsTrigger value="Nurse">Nurse ({notesByType['Nurse']?.length || 0})</TabsTrigger>
-          <TabsTrigger value="Consult">Consult ({notesByType['Consult']?.length || 0})</TabsTrigger>
-          <TabsTrigger value="Discharge">Discharge ({notesByType['Discharge']?.length || 0})</TabsTrigger>
+          <TabsTrigger value="all">All Notes ({isLoadingNotes ? '…' : visibleNotes.length})</TabsTrigger>
+          <TabsTrigger value="H&P">H&P ({isLoadingNotes ? '…' : notesByType['H&P']?.length || 0})</TabsTrigger>
+          <TabsTrigger value="Progress">Progress ({isLoadingNotes ? '…' : notesByType['Progress']?.length || 0})</TabsTrigger>
+          <TabsTrigger value="Nurse">Nurse ({isLoadingNotes ? '…' : notesByType['Nurse']?.length || 0})</TabsTrigger>
+          <TabsTrigger value="Consult">Consult ({isLoadingNotes ? '…' : notesByType['Consult']?.length || 0})</TabsTrigger>
+          <TabsTrigger value="Discharge">Discharge ({isLoadingNotes ? '…' : notesByType['Discharge']?.length || 0})</TabsTrigger>
         </TabsList>
 
         <TabsContent value="all" className="mt-6">
           <div className="space-y-4">
-            {visibleNotes.map(renderNoteCard)}
+            {isLoadingNotes ? (
+              <p className="text-sm text-muted-foreground">Loading notes…</p>
+            ) : visibleNotes.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No notes yet.</p>
+            ) : (
+              visibleNotes.map(renderNoteCard)
+            )}
           </div>
         </TabsContent>
 

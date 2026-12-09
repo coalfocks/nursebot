@@ -37,4 +37,15 @@ describe('lab display time', () => {
   it('does not turn a legacy baseline timestamp into a huge elapsed-hour claim', () => {
     expect(formatLabColumnLabel('2000-01-01T00:00:00.000Z', [lab('2000-01-01T00:00:00.000Z', 'baseline')], true, '2026-11-03T12:00:00.000Z')).toBe('Time unavailable');
   });
+  it('shows the saved baseline offset in the admin header instead of the legacy stored date', () => {
+    const baseline = '2000-01-01T00:00:00.000Z';
+    const labs = [lab(baseline, 'baseline', 12)];
+    expect(formatLabColumnLabel(baseline, labs)).toBe('12 hours prior');
+    expect(formatLabColumnLabel(baseline, labs)).not.toContain('Baseline ·');
+  });
+  it('prefers the saved baseline offset over a legacy offset for the same set', () => {
+    const baseline = '2000-01-01T00:00:00.000Z';
+    const labs = [{ ...lab(baseline, 'baseline', 12), relativeOffsetHours: 36 }];
+    expect(formatLabColumnLabel(baseline, labs)).toBe('12 hours prior');
+  });
 });
