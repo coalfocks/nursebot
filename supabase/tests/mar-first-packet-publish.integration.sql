@@ -6,7 +6,16 @@ do $$ begin
   if not has_function_privilege('authenticated', 'public.publish_manual_mar_packet_from_history(uuid,integer,integer,text)', 'EXECUTE') then raise exception 'authenticated lacks execute'; end if;
   if has_function_privilege('anon', 'public.publish_manual_mar_packet_from_history(uuid,integer,integer,text)', 'EXECUTE') then raise exception 'anon can execute'; end if;
 end $$;
-select 'grants (authenticated only): ok';
+-- The function is SECURITY DEFINER: its search_path must be pinned empty (every reference is schema-qualified).
+do $$
+declare cfg text[]; defn boolean;
+begin
+  select p.proconfig, p.prosecdef into cfg, defn from pg_proc p
+   where p.oid = 'public.publish_manual_mar_packet_from_history(uuid,integer,integer,text)'::regprocedure;
+  if not defn then raise exception 'function is not SECURITY DEFINER'; end if;
+  if cfg is null or not (cfg @> array['search_path=""']) then raise exception 'search_path is not pinned to empty: %', cfg; end if;
+end $$;
+select 'grants (authenticated only) and pinned empty search_path: ok';
 
 -- 2. Refusals write nothing: unauthenticated, student, test_user, other-school admin,
 --    invalid/stale history revision, missing history, order-linked (invalid) history.

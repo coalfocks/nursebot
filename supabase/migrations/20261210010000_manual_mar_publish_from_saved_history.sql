@@ -46,7 +46,7 @@ create or replace function public.publish_manual_mar_packet_from_history(
 ) returns jsonb
 language plpgsql
 security definer
-set search_path = public
+set search_path = ''
 as $$
 declare
   actor uuid := auth.uid();
