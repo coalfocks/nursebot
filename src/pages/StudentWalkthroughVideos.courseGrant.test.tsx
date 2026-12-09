@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
-import { PRACTICE_CASE_ROOMS_BY_VIDEO } from '../lib/practiceCases';
 import { SEVEN_VIDEO_IDS } from '../test/practiceCaseFixtures';
 
 // Blocker (A) on PR #77: the Learning Library must list a standard learner's
@@ -122,12 +121,13 @@ function Landing({ kind }: { kind: string }) {
 type Rpc = (name: string, args: unknown) => { data: unknown; error: { message: string } | null };
 function studentRpc(): Rpc {
   return (name, args) => {
-    if (name === 'list_learning_library_practice') return { data: SEVEN_VIDEO_IDS.map((videoId) => ({ videoId, roomId: PRACTICE_CASE_ROOMS_BY_VIDEO[videoId], openAttemptId: null, completedAttempts: 0 })), error: null };
-    if (name === 'start_learning_library_practice') return { data: { assignmentId: (args as { p_attempt_id: string }).p_attempt_id, created: true }, error: null };
+    if (name === 'get_learning_library_practice_card') return { data: { role: 'student', available: true, roomId: 9101, roomNumber: '101', openAttemptId: null, completedAttempts: 0, earlierAttempts: [] }, error: null };
+    if (name === 'start_learning_library_practice_card') return { data: { assignmentId: (args as { p_attempt_id: string }).p_attempt_id, created: true }, error: null };
     return { data: null, error: { message: `unexpected rpc ${name}` } };
   };
 }
 const testRoomRpc: Rpc = (name, args) => {
+  if (name === 'get_learning_library_practice_card') return { data: { role: 'test_user', available: false }, error: null };
   if (name === 'get_mar_eligible_case_version') return { data: { caseVersion: 'room-mar-v1' }, error: null };
   if (name === 'get_manual_mar_readiness') return { data: { ready: true, available: true }, error: null };
   if (name === 'create_test_user_assignment_with_manual_snapshot') return { data: { assignmentId: (args as { p_assignment_id: string }).p_assignment_id }, error: null };
@@ -178,18 +178,24 @@ describe('Learning Library: standard learners follow the published course grant'
     expect(signed).toContain(`walkthrough_videos:${row.video_path}`);
     expect(signed).toContain(`walkthrough_videos:${row.captions_path}`);
     expect(screen.queryByText(/not ready for playback/)).toBeNull();
+    // No practice action inside the video list or the player.
+    expect(within(courseList()).queryByRole('button', { name: /practice/i })).toBeNull();
   });
 
-  it.each(SEVEN_VIDEO_IDS.map((id, i) => [i + 1, id]))('video %i: "Practice this case" launches /practice/<id> through the server RPC', async (_n, id) => {
+  it('one shared card (not per video) starts Room 101 practice through the server RPC and opens /practice/<id>', async () => {
     const { rpcLog, log } = setup('student');
-    const button = await waitFor(() => within(screen.getByTestId(`practice-${id}`)).getByRole('button', { name: /Practice this case/ }));
-    fireEvent.click(button);
+    await waitFor(() => expect(listedTitles()).toHaveLength(7));
+    const cards = await waitFor(() => { const found = screen.getAllByTestId('library-practice-card'); return found; });
+    expect(cards).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /Start practice|Resume practice/ })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /Practice this case/ })).toBeNull();
+    fireEvent.click(within(cards[0]).getByRole('button', { name: 'Start practice' }));
     await waitFor(() => expect(screen.getByTestId('landed')).toHaveTextContent(/^practice:/));
-    const start = rpcLog.filter((call) => call.name === 'start_learning_library_practice');
+    const start = rpcLog.filter((call) => call.name === 'start_learning_library_practice_card');
     expect(start).toHaveLength(1);
-    expect((start[0].args as { p_video_id: string }).p_video_id).toBe(id);
     expect(screen.getByTestId('landed')).toHaveTextContent(`practice:${(start[0].args as { p_attempt_id: string }).p_attempt_id}`);
-    expect(log.some((e) => e.table === 'student_room_assignments')).toBe(false);
+    expect(rpcLog.some((call) => call.name === 'start_learning_library_practice' || call.name === 'list_learning_library_practice')).toBe(false);
+    expect(log.some((e) => e.table === 'student_room_assignments' || e.table === 'walkthrough_sandbox_launches')).toBe(false);
   });
 
   it('before the migrations are applied (no course-grant RLS) the course stays empty, exactly as today', async () => {
