@@ -129,9 +129,16 @@ as $$
     and btrim(room.room_number) <> '00'
     and room.id <> 113
     and room.is_active is not false
-    -- same school scope and program as every other learner path
+    -- same program; school scope as the Test Room sandbox RLS
+    -- (can_create_test_room_sandbox_assignment): own school, shared to every
+    -- school ('{}'), or explicitly listed. NOT mar_effective_school_allowed,
+    -- which also treats available_school_ids IS NULL as shared (Room 00 is null).
     and room.learner_program = learner.learner_program
-    and public.mar_effective_school_allowed(room.school_id, room.available_school_ids, learner.school_id)
+    and (
+      room.school_id = learner.school_id
+      or room.available_school_ids = '{}'
+      or (room.available_school_ids is not null and learner.school_id = any(room.available_school_ids))
+    )
     -- a published manual MAR packet exists for the room's patient
     and room.patient_id is not null
     and exists (
