@@ -38,7 +38,7 @@ const lifecycleFailure: Partial<Record<string, string>> = {
   not_found: 'This room no longer exists.',
   has_history: 'This room has linked records. Archive it to keep its history.',
   protected_practice_room: 'This room is used by a Learning Library practice launch.',
-  active_assignments: 'This room has an active assignment. Finish or cancel the assignment before archiving.',
+  active_assignments: 'This room has an open assignment (assigned, in progress, or bedside). Complete or remove it before archiving.',
 };
 
 export default function RoomManagement() {

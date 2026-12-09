@@ -106,6 +106,16 @@ describe('admin room removal', () => {
     expect(screen.getByRole('heading', { name: 'Room QA-PRACTICE' })).toBeInTheDocument();
   });
 
+  it('explains why a room with an open assignment cannot be archived', async () => {
+    fixture.rpc.mockResolvedValueOnce({ data: 'active_assignments', error: null });
+    await openRooms();
+    fireEvent.click(screen.getByRole('button', { name: 'Archive room QA-HISTORY' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/open assignment/i);
+    expect(screen.getByRole('button', { name: 'Archive room QA-HISTORY' })).toBeInTheDocument();
+    expect(screen.queryByText('Inactive')).toBeNull();
+    expect(fixture.rpc).toHaveBeenCalledExactlyOnceWith('manage_room_lifecycle', { p_room_id: 41, p_action: 'archive' });
+  });
+
   it('does not send a request when the administrator cancels confirmation', async () => {
     vi.mocked(window.confirm).mockReturnValueOnce(false);
     await openRooms();
