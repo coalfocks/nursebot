@@ -14,9 +14,22 @@ export type CasePatientBannerProps = {
   compact?: boolean;
 };
 
-function Fact({ label, children, emphasis = false }: { label: string; children: ReactNode; emphasis?: boolean }) {
+function Fact({
+  label,
+  children,
+  emphasis = false,
+  hideWhenCompact = false,
+  compact = false,
+}: {
+  label: string;
+  children: ReactNode;
+  emphasis?: boolean;
+  /** Dropped from the one-line compact banner. Safety facts (allergies) never set this. */
+  hideWhenCompact?: boolean;
+  compact?: boolean;
+}) {
   return (
-    <div className="flex min-w-0 items-baseline gap-1">
+    <div className={`${hideWhenCompact && compact ? 'hidden' : 'flex'} min-w-0 items-baseline gap-1`}>
       <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-300">{label}</dt>
       <dd className={`truncate text-sm ${emphasis ? 'font-semibold text-amber-200' : 'text-white'}`}>{children}</dd>
     </div>
@@ -55,16 +68,33 @@ export function CasePatientBanner({ roomNumber, statusBadge, caseContext, patien
             {patient && <span className="text-sm font-medium text-slate-200">Room {roomNumber}</span>}
             {statusBadge}
           </div>
-          <dl className={`${compact ? 'hidden' : 'mt-1 flex'} flex-wrap items-center gap-x-4 gap-y-0.5`}>
-            {ageSex && <Fact label="Age/Sex">{ageSex}</Fact>}
-            {patient?.mrn && <Fact label="MRN">{patient.mrn}</Fact>}
-            {patient?.codeStatus && <Fact label="Code" emphasis={patient.codeStatus !== 'Full Code'}>{patient.codeStatus}</Fact>}
+          {/* Compact (keyboard open) trims routine facts but always keeps allergies visible. */}
+          <dl className={`${compact ? 'mt-0' : 'mt-1'} flex flex-wrap items-center gap-x-4 gap-y-0.5`}>
+            {ageSex && (
+              <Fact label="Age/Sex" hideWhenCompact compact={compact}>
+                {ageSex}
+              </Fact>
+            )}
+            {patient?.mrn && (
+              <Fact label="MRN" hideWhenCompact compact={compact}>
+                {patient.mrn}
+              </Fact>
+            )}
+            {patient?.codeStatus && (
+              <Fact label="Code" emphasis={patient.codeStatus !== 'Full Code'} hideWhenCompact compact={compact}>
+                {patient.codeStatus}
+              </Fact>
+            )}
             {patient && (
               <Fact label="Allergies" emphasis={allergies.length > 0}>
                 {allergies.length > 0 ? allergies.join(', ') : '—'}
               </Fact>
             )}
-            {typeof patient?.weightKg === 'number' && <Fact label="Wt">{patient.weightKg} kg</Fact>}
+            {typeof patient?.weightKg === 'number' && (
+              <Fact label="Wt" hideWhenCompact compact={compact}>
+                {patient.weightKg} kg
+              </Fact>
+            )}
           </dl>
           {caseContext && !compact && <p className="mt-0.5 hidden truncate text-xs text-slate-300 sm:block">{caseContext}</p>}
         </div>

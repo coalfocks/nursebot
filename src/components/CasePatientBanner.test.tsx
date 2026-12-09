@@ -41,12 +41,33 @@ describe('CasePatientBanner', () => {
     expect(screen.queryByText('Wt')).toBeNull();
   });
 
-  it('collapses facts in compact mode and keeps the back action', () => {
+  it('trims routine facts in compact mode, keeps the back action, and never hides allergies', () => {
     const onBack = vi.fn();
     render(<CasePatientBanner roomNumber="412" patient={patient} compact onBack={onBack} />);
-    expect(screen.getByText('SIM-1').closest('dl')?.className).toContain('hidden');
+    // routine facts are dropped from the one-line banner
+    for (const text of ['SIM-1', 'DNR', '72 kg']) {
+      expect(screen.getByText(text).parentElement?.className).toContain('hidden');
+    }
+    // allergy label and value stay visible (not hidden by the list or the item)
+    const allergyValue = screen.getByText('Penicillin');
+    expect(allergyValue.parentElement?.className).not.toContain('hidden');
+    expect(allergyValue.closest('dl')?.className).not.toContain('hidden');
+    expect(screen.getByText('Allergies').parentElement?.className).not.toContain('hidden');
     fireEvent.click(screen.getByRole('button', { name: 'Back to assignments' }));
     expect(onBack).toHaveBeenCalled();
+  });
+
+  it('keeps the allergy row visible in compact mode even when none are recorded', () => {
+    render(<CasePatientBanner roomNumber="412" patient={{ ...patient, allergies: [] }} compact onBack={vi.fn()} />);
+    expect(screen.getByText('Allergies').parentElement?.className).not.toContain('hidden');
+    expect(screen.getByText('—')).toBeInTheDocument();
+  });
+
+  it('shows every fact when not compact', () => {
+    render(<CasePatientBanner roomNumber="412" patient={patient} onBack={vi.fn()} />);
+    for (const text of ['SIM-1', 'DNR', '72 kg', 'Penicillin']) {
+      expect(screen.getByText(text).parentElement?.className).not.toContain('hidden');
+    }
   });
 
   it('computes age from date of birth', () => {
