@@ -96,7 +96,9 @@ describe('Learning Library practice-case action (mocked RPC/RLS)', () => {
     const mock = setup('student');
     await waitFor(() => expect(screen.getAllByText(PRACTICE_UNAVAILABLE_MESSAGE)).toHaveLength(7));
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(mock.log.some((entry) => ['rooms', 'walkthrough_sandbox_launches'].includes(entry.table))).toBe(false);
+    // Only the pre-existing Room 00 launcher reads walkthrough_sandbox_launches; practice reads no tables.
+    expect(mock.log.some((entry) => ['rooms', 'student_room_assignments'].includes(entry.table))).toBe(false);
+    for (const entry of mock.log.filter((e) => e.table === 'walkthrough_sandbox_launches')) expect(entry.calls).toContainEqual(['eq', ['slug', 'practice-room-00']]);
   });
 
   it('Standard learner: server lists nothing eligible -> all seven unavailable', async () => {

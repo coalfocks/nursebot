@@ -15,7 +15,7 @@ function renderAt(path: string) {
 }
 
 describe('PracticeAttemptRoute (/practice/:assignmentId)', () => {
-  beforeEach(() => state.rpc.mockReset());
+  beforeEach(() => { state.rpc.mockReset(); });
 
   it('opens the learner\'s own practice attempt without the onboarding gate', async () => {
     state.rpc.mockResolvedValue({ data: true, error: null });
