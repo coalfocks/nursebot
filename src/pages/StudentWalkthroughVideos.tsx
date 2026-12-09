@@ -80,7 +80,7 @@ export default function StudentWalkthroughVideos() {
 
   const startPractice = (roomId: number, assignmentId: string) => {
     if (!user || !practiceRole) return Promise.reject(new Error('Not signed in.'));
-    return startPracticeAttempt(supabase, { role: practiceRole, userId: user.id, schoolId: profile?.school_id ?? null, learnerProgram: profile?.learner_program ?? null, roomId, assignmentId });
+    return startPracticeAttempt(supabase, { role: practiceRole, userId: user.id, schoolId: profile?.school_id ?? null, learnerProgram: (profile as { learner_program?: string | null } | null)?.learner_program ?? null, roomId, assignmentId });
   };
   const practiceActionFor = (entry: Video) => practiceRole ? <PracticeCaseAction videoTitle={displayWalkthroughTitle(entry.title)} state={practice ? resolvePracticeCase(entry.id, practice) : null} onStart={startPractice} onOpen={(id) => navigate(`/assignment/${id}`)} onFailure={() => void loadPractice()} /> : null;
 
