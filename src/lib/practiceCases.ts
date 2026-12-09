@@ -41,11 +41,24 @@ export type PracticeAttempt = {
 
 export type PracticeRoom = { id: number; room_number: string | null; is_active: boolean | null };
 
+export type ServerPracticeOption = {
+  videoId: string;
+  roomId: number;
+  openAttemptId: string | null;
+  completedAttempts: number;
+};
+
 export type PracticeEligibility = {
   /** Rooms this learner may start a sandbox attempt in, keyed by room id. */
   eligibleRooms: Map<number, PracticeRoom>;
   /** This learner's own sandbox attempts in mapped rooms, newest first. */
   attempts: PracticeAttempt[];
+  /**
+   * Standard learners only: the server's answer (list_learning_library_practice),
+   * keyed by video id. When present it is authoritative; the client mapping is
+   * not consulted. Absent for test users (Test Room path unchanged).
+   */
+  serverOptions?: Map<string, ServerPracticeOption>;
 };
 
 export type PracticeCaseState =
@@ -58,6 +71,12 @@ export const isCompletedAttempt = (attempt: Pick<PracticeAttempt, 'status' | 'co
 
 /** Pure: decide what the action next to one video should do. */
 export function resolvePracticeCase(videoId: string, eligibility: PracticeEligibility): PracticeCaseState {
+  if (eligibility.serverOptions) {
+    const option = eligibility.serverOptions.get(videoId);
+    if (!option || option.roomId === ROOM_00_ID) return { kind: 'unavailable' };
+    if (option.openAttemptId) return { kind: 'resume', roomId: option.roomId, attemptId: option.openAttemptId };
+    return { kind: 'start', roomId: option.roomId, completedAttempts: option.completedAttempts };
+  }
   const roomId = PRACTICE_CASE_ROOMS_BY_VIDEO[videoId];
   if (roomId === undefined) return { kind: 'unavailable' };
   const room = eligibility.eligibleRooms.get(roomId);
@@ -77,13 +96,39 @@ const mappedRoomIds = () => [...new Set(Object.values(PRACTICE_CASE_ROOMS_BY_VID
 
 const ATTEMPT_COLUMNS = 'id, room_id, status, completed_at, created_at';
 
+const isMissingFunction = (error: { message?: string; code?: string } | null) =>
+  Boolean(error && (error.code === 'PGRST202' || error.code === '42883' || /could not find the function|does not exist/i.test(error.message ?? '')));
+
+/** Defensive parse of list_learning_library_practice(); drops malformed and Room 00 entries. */
+export function parseServerOptions(data: unknown): Map<string, ServerPracticeOption> {
+  const options = new Map<string, ServerPracticeOption>();
+  if (!Array.isArray(data)) return options;
+  for (const raw of data) {
+    if (!raw || typeof raw !== 'object') continue;
+    const entry = raw as Record<string, unknown>;
+    const videoId = typeof entry.videoId === 'string' ? entry.videoId : '';
+    const roomId = Number(entry.roomId);
+    if (!videoId || !Number.isInteger(roomId) || roomId === ROOM_00_ID) continue;
+    options.set(videoId, {
+      videoId,
+      roomId,
+      openAttemptId: typeof entry.openAttemptId === 'string' ? entry.openAttemptId : null,
+      completedAttempts: Number(entry.completedAttempts) || 0,
+    });
+  }
+  return options;
+}
+
+/** Where an attempt opens: test users keep /assignment/:id; standard learners use the owned practice route. */
+export const practiceAttemptPath = (role: PracticeRole, assignmentId: string) =>
+  role === 'student' ? `/practice/${assignmentId}` : `/assignment/${assignmentId}`;
+
 /**
  * Loads what the learner can already reach through existing RLS. Nothing here
  * grants access: rooms the learner cannot read, or that are archived, are simply
  * not eligible.
  *  - test_user: "Test users read eligible rooms" RLS (school / shared, active).
- *  - student: only rooms enabled in walkthrough_sandbox_launches, the existing
- *    configuration that can_launch_configured_student_sandbox() honours.
+ *  - student: list_learning_library_practice() (server-side eligibility).
  */
 export async function loadPracticeEligibility(client: Client, role: PracticeRole, userId: string): Promise<PracticeEligibility> {
   const roomIds = mappedRoomIds();
@@ -97,15 +142,17 @@ export async function loadPracticeEligibility(client: Client, role: PracticeRole
       if (room.is_active !== false && !isRoom00(room)) eligibleRooms.set(room.id, room);
     }
   } else {
-    const launches: QueryResult<Array<{ slug: string; room_id: number | null; enabled: boolean }>> = await client
-      .from('walkthrough_sandbox_launches').select('slug, room_id, enabled').eq('enabled', true).in('room_id', roomIds);
-    if (launches.error) throw new Error(launches.error.message || 'Practice configuration could not be loaded.');
-    for (const launch of launches.data ?? []) {
-      if (launch.room_id == null || launch.slug === ROOM_00_LAUNCH_SLUG || launch.room_id === ROOM_00_ID) continue;
-      // Students cannot read unassigned rooms; archive state is enforced
-      // server-side by check_room_accepts_new_assignments on insert.
-      eligibleRooms.set(launch.room_id, { id: launch.room_id, room_number: null, is_active: true });
+    // Standard learner: the server decides (approved room, audience, school,
+    // program, active room, published MAR packet, no open formal case in the
+    // room) and returns the learner's own open/completed practice attempts.
+    const listed: QueryResult<unknown> = await client.rpc('list_learning_library_practice', {});
+    if (listed.error) {
+      // Until the migration is applied the function does not exist: show the
+      // "not configured" message rather than an error.
+      if (isMissingFunction(listed.error)) return { eligibleRooms, attempts: [], serverOptions: new Map() };
+      throw new Error(listed.error.message || 'Practice cases could not be loaded.');
     }
+    return { eligibleRooms, attempts: [], serverOptions: parseServerOptions(listed.data) };
   }
 
   const attempts: QueryResult<PracticeAttempt[]> = await client
@@ -125,6 +172,8 @@ type StartContext = {
   schoolId: string | null;
   learnerProgram: string | null;
   roomId: number;
+  /** Learning Library video the action belongs to (standard learners: the server maps it to a room). */
+  videoId?: string;
   /** Reused on retry so a lost response replays instead of duplicating. */
   assignmentId: string;
   now?: () => Date;
@@ -136,8 +185,8 @@ type StartContext = {
  *  - test_user: get_mar_eligible_case_version -> get_manual_mar_readiness ->
  *    create_test_user_assignment_with_manual_snapshot (same as Test Rooms), which
  *    writes the row and its immutable manual MAR snapshot server-side.
- *  - student: the existing configured-sandbox insert (same as the Room 00
- *    launcher); RLS can_launch_configured_student_sandbox() decides.
+ *  - student: start_learning_library_practice(video, id), the server function
+ *    added in 20261209200000 (create-or-resume, snapshot pinned atomically).
  */
 export async function startPracticeAttempt(client: Client, ctx: StartContext): Promise<string> {
   if (!ctx.schoolId) throw new PracticeCaseError('Your account is not linked to a school yet.');
@@ -160,16 +209,18 @@ export async function startPracticeAttempt(client: Client, ctx: StartContext): P
     return ctx.assignmentId;
   }
 
-  const inserted: QueryResult<{ id: string }> = await client.from('student_room_assignments').insert({
-    id: ctx.assignmentId,
-    student_id: ctx.userId,
-    assigned_by: ctx.userId,
-    room_id: ctx.roomId,
-    school_id: ctx.schoolId,
-    learner_program: ctx.learnerProgram ?? 'medical',
-    status: 'assigned',
-    is_sandbox: true,
-  }).select('id').single();
-  if (inserted.error || !inserted.data?.id) throw new PracticeCaseError('The practice case could not be started.');
-  return inserted.data.id;
+  // Standard learner: one server call creates the sandbox assignment, its
+  // manual MAR snapshot and the practice marker in the same transaction (or
+  // resumes the newest unfinished attempt). Nothing is inserted client-side.
+  if (!ctx.videoId) throw new PracticeCaseError('This practice case is not available.');
+  const started: QueryResult<{ assignmentId?: unknown }> = await client.rpc('start_learning_library_practice', {
+    p_video_id: ctx.videoId,
+    p_attempt_id: ctx.assignmentId,
+  });
+  const startedId = typeof started.data?.assignmentId === 'string' ? started.data.assignmentId : '';
+  if (started.error || !startedId) {
+    if (/PRACTICE_NOT_AVAILABLE/.test(started.error?.message ?? '')) throw new PracticeCaseError('This practice case is not available right now.');
+    throw new PracticeCaseError('The practice case could not be started.');
+  }
+  return startedId;
 }

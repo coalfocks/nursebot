@@ -1,7 +1,8 @@
 -- Rollback for 20261209_enable_learning_library_practice_rooms.sql. Idempotent.
 -- Disables (does not delete) the approvals, so the audit columns survive.
--- Existing practice attempts are kept (learner history) and stay resumable only
--- through /assignment/:id; the Learning Library shows "not configured" again.
+-- Existing practice attempts are kept (learner history) and their owners can
+-- still open them via /practice/:id; no NEW attempt can start, and the Learning
+-- Library shows "No practice case is configured for this video yet" again.
 update public.learning_library_practice_rooms
    set enabled = false, updated_at = now()
  where video_id in (

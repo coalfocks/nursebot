@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  PRACTICE_CASE_ROOMS_BY_VIDEO, ROOM_00_ID, loadPracticeEligibility, resolvePracticeCase, startPracticeAttempt,
+  PRACTICE_CASE_ROOMS_BY_VIDEO, ROOM_00_ID, loadPracticeEligibility, parseServerOptions, practiceAttemptPath, resolvePracticeCase, startPracticeAttempt,
   type PracticeEligibility, type PracticeRoom,
 } from './practiceCases';
 import { SEVEN_VIDEO_IDS, mockClient } from '../test/practiceCaseFixtures';
@@ -67,24 +67,39 @@ describe('loadPracticeEligibility', () => {
     expect(attemptCalls).toContainEqual(['eq', ['is_sandbox', true]]);
   });
 
-  it('student: only rooms enabled in walkthrough_sandbox_launches, never the Room 00 launch', async () => {
-    const { client, log } = mockClient((table) => {
-      if (table === 'walkthrough_sandbox_launches') return { data: [
-        { slug: 'practice-room-00', room_id: 45, enabled: true },
-        { slug: 'library-205', room_id: 25, enabled: true },
-        { slug: 'room00', room_id: ROOM_00_ID, enabled: true },
-      ], error: null };
-      return { data: [], error: null };
-    });
+  it('student: asks the server (list_learning_library_practice) and reads no table directly', async () => {
+    const { client, log, rpcLog } = mockClient(() => ({ data: [], error: null }), (name) => name === 'list_learning_library_practice'
+      ? { data: [
+        { videoId: SEVEN_VIDEO_IDS[0], roomId: 43, openAttemptId: 'open-201', completedAttempts: 1 },
+        { videoId: SEVEN_VIDEO_IDS[2], roomId: 45, openAttemptId: null, completedAttempts: 2 },
+        { videoId: SEVEN_VIDEO_IDS[3], roomId: ROOM_00_ID, openAttemptId: null, completedAttempts: 0 },
+        { videoId: 42, roomId: 'x' },
+      ], error: null }
+      : { data: null, error: null });
     const result = await loadPracticeEligibility(client, 'student', 'u1');
-    expect([...result.eligibleRooms.keys()]).toEqual([25]);
-    expect(log.some((entry) => entry.table === 'rooms')).toBe(false);
+    expect(rpcLog.map((call) => call.name)).toEqual(['list_learning_library_practice']);
+    expect(log).toHaveLength(0);
+    expect(resolvePracticeCase(SEVEN_VIDEO_IDS[0], result)).toEqual({ kind: 'resume', roomId: 43, attemptId: 'open-201' });
+    expect(resolvePracticeCase(SEVEN_VIDEO_IDS[2], result)).toEqual({ kind: 'start', roomId: 45, completedAttempts: 2 });
+    expect(resolvePracticeCase(SEVEN_VIDEO_IDS[3], result).kind).toBe('unavailable'); // Room 00 dropped
+    expect(resolvePracticeCase(SEVEN_VIDEO_IDS[1], result).kind).toBe('unavailable'); // not listed
   });
 
-  it('student with no configured launch: every video is unavailable', async () => {
-    const { client } = mockClient(() => ({ data: [], error: null }));
+  it('student: server list is authoritative over the client mapping', () => {
+    const options = parseServerOptions([{ videoId: SEVEN_VIDEO_IDS[4], roomId: 999, openAttemptId: null, completedAttempts: 0 }]);
+    expect(resolvePracticeCase(SEVEN_VIDEO_IDS[4], { eligibleRooms: allRooms(), attempts: [], serverOptions: options })).toEqual({ kind: 'start', roomId: 999, completedAttempts: 0 });
+    expect(resolvePracticeCase(SEVEN_VIDEO_IDS[5], { eligibleRooms: allRooms(), attempts: [], serverOptions: options }).kind).toBe('unavailable');
+  });
+
+  it('student before the migration is applied: function missing -> every video unavailable, no error', async () => {
+    const { client } = mockClient(() => ({ data: [], error: null }), () => ({ data: null, error: { message: 'Could not find the function public.list_learning_library_practice without parameters in the schema cache', code: 'PGRST202' } as never }));
     const result = await loadPracticeEligibility(client, 'student', 'u1');
     for (const id of SEVEN_VIDEO_IDS) expect(resolvePracticeCase(id, result).kind).toBe('unavailable');
+  });
+
+  it('student: other list errors surface', async () => {
+    const { client } = mockClient(() => ({ data: [], error: null }), () => ({ data: null, error: { message: 'boom' } }));
+    await expect(loadPracticeEligibility(client, 'student', 'u1')).rejects.toThrow('boom');
   });
 
   it('surfaces load errors', async () => {
@@ -118,16 +133,30 @@ describe('startPracticeAttempt', () => {
     expect(rpcLog.map((call) => call.name)).toEqual(['get_mar_eligible_case_version']);
   });
 
-  it('student: inserts a new sandbox row through the configured-sandbox path; never updates', async () => {
-    const { client, log, rpcLog } = mockClient(() => ({ data: [{ id: 'sid' }], error: null }));
-    const id = await startPracticeAttempt(client, { role: 'student', userId: 'u2', schoolId: 's2', learnerProgram: 'medical', roomId: 25, assignmentId: 'sid', now });
+  it('student: one server call (start_learning_library_practice) with the video and stable id; no table writes', async () => {
+    const { client, log, rpcLog } = mockClient(() => ({ data: null, error: null }), () => ({ data: { assignmentId: 'sid', created: true }, error: null }));
+    const id = await startPracticeAttempt(client, { role: 'student', userId: 'u2', schoolId: 's2', learnerProgram: 'medical', roomId: 25, videoId: SEVEN_VIDEO_IDS[4], assignmentId: 'sid', now });
     expect(id).toBe('sid');
-    expect(rpcLog).toHaveLength(0);
-    const methods = log[0].calls.map(([method]) => method);
-    expect(methods).toContain('insert');
-    expect(methods).not.toContain('update');
-    expect(methods).not.toContain('upsert');
-    expect(log[0].calls.find(([method]) => method === 'insert')?.[1][0]).toMatchObject({ id: 'sid', student_id: 'u2', assigned_by: 'u2', room_id: 25, school_id: 's2', is_sandbox: true, status: 'assigned' });
+    expect(rpcLog).toEqual([{ name: 'start_learning_library_practice', args: { p_video_id: SEVEN_VIDEO_IDS[4], p_attempt_id: 'sid' } }]);
+    expect(log).toHaveLength(0);
+  });
+
+  it('student: a resumed attempt id from the server is what opens', async () => {
+    const { client } = mockClient(() => ({ data: null, error: null }), () => ({ data: { assignmentId: 'older-open', resumed: true }, error: null }));
+    await expect(startPracticeAttempt(client, { role: 'student', userId: 'u2', schoolId: 's2', learnerProgram: 'medical', roomId: 25, videoId: SEVEN_VIDEO_IDS[4], assignmentId: 'fresh' })).resolves.toBe('older-open');
+  });
+
+  it('student: refusals become a friendly message; no video means no call', async () => {
+    const refused = mockClient(() => ({ data: null, error: null }), () => ({ data: null, error: { message: 'PRACTICE_NOT_AVAILABLE' } }));
+    await expect(startPracticeAttempt(refused.client, { role: 'student', userId: 'u2', schoolId: 's2', learnerProgram: null, roomId: 25, videoId: 'v', assignmentId: 'x' })).rejects.toThrow('not available right now');
+    const noVideo = mockClient(() => ({ data: null, error: null }));
+    await expect(startPracticeAttempt(noVideo.client, { role: 'student', userId: 'u2', schoolId: 's2', learnerProgram: null, roomId: 25, assignmentId: 'x' })).rejects.toThrow('not available');
+    expect(noVideo.rpcLog).toHaveLength(0);
+  });
+
+  it('practice route: students open /practice/:id, test users keep /assignment/:id', () => {
+    expect(practiceAttemptPath('student', 'a1')).toBe('/practice/a1');
+    expect(practiceAttemptPath('test_user', 'a1')).toBe('/assignment/a1');
   });
 
   it('refuses without a school', async () => {

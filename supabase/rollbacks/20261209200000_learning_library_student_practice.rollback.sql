@@ -5,8 +5,10 @@
 -- history. Dropping the marker table only means they can no longer open via
 -- /practice/:id; they remain readable to their owner through the existing
 -- "Students view own assignments" policy and /assignment/:id (gated).
--- Run the data rollback (supabase/scripts/*learning_library_practice_rooms*.down.sql)
--- first only if you want to disable without dropping; dropping the table covers it.
+-- To only switch practice off (keeping the schema), run
+-- supabase/scripts/20261209_enable_learning_library_practice_rooms.down.sql instead.
+-- Frontend note: after this rollback the /practice/:id guard RPC is gone, so the
+-- guard falls back to /assignment/:id (the normal gated route).
 begin;
 drop function if exists public.learning_library_practice_attempt(uuid);
 drop function if exists public.start_learning_library_practice(uuid, uuid);

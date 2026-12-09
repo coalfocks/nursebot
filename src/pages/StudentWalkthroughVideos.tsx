@@ -8,7 +8,7 @@ import Navbar from '../components/Navbar';
 import { displayWalkthroughTitle, visibleWalkthroughAudiences } from '../lib/walkthrough';
 import { isTestUser } from '../lib/roles';
 import PracticeCaseAction from '../components/learning/PracticeCaseAction';
-import { loadPracticeEligibility, resolvePracticeCase, startPracticeAttempt, type PracticeEligibility, type PracticeRole } from '../lib/practiceCases';
+import { loadPracticeEligibility, practiceAttemptPath, resolvePracticeCase, startPracticeAttempt, type PracticeEligibility, type PracticeRole } from '../lib/practiceCases';
 
 type Video = Database['public']['Tables']['walkthrough_videos']['Row'];
 type Course = Database['public']['Tables']['walkthrough_courses']['Row'];
@@ -78,11 +78,12 @@ export default function StudentWalkthroughVideos() {
   useEffect(() => { void load(); }, [user?.id, profile?.role]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void loadPractice(); }, [user?.id, practiceRole]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const startPractice = (roomId: number, assignmentId: string) => {
+  const startPractice = (videoId: string, roomId: number, assignmentId: string) => {
     if (!user || !practiceRole) return Promise.reject(new Error('Not signed in.'));
-    return startPracticeAttempt(supabase, { role: practiceRole, userId: user.id, schoolId: profile?.school_id ?? null, learnerProgram: (profile as { learner_program?: string | null } | null)?.learner_program ?? null, roomId, assignmentId });
+    return startPracticeAttempt(supabase, { role: practiceRole, userId: user.id, schoolId: profile?.school_id ?? null, learnerProgram: (profile as { learner_program?: string | null } | null)?.learner_program ?? null, roomId, videoId, assignmentId });
   };
-  const practiceActionFor = (entry: Video) => practiceRole ? <PracticeCaseAction videoTitle={displayWalkthroughTitle(entry.title)} state={practice ? resolvePracticeCase(entry.id, practice) : null} onStart={startPractice} onOpen={(id) => navigate(`/assignment/${id}`)} onFailure={() => void loadPractice()} /> : null;
+  // Test users open /assignment/:id exactly as before; standard learners open the owned /practice/:id route.
+  const practiceActionFor = (entry: Video) => practiceRole ? <PracticeCaseAction videoTitle={displayWalkthroughTitle(entry.title)} state={practice ? resolvePracticeCase(entry.id, practice) : null} onStart={(roomId, assignmentId) => startPractice(entry.id, roomId, assignmentId)} onOpen={(id) => navigate(practiceAttemptPath(practiceRole, id))} onFailure={() => void loadPractice()} /> : null;
 
   const orderedVideos = useMemo(() => items.map((item) => videos.find((video) => video.id === item.video_id && video.version === item.video_version)).filter(Boolean) as Video[], [items, videos]);
   const requiredItems = useMemo(() => items.filter((item) => item.required), [items]);
