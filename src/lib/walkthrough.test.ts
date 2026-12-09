@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canAudienceAccess, displayWalkthroughTitle, getWalkthroughPublicationError, visibleWalkthroughAudiences } from './walkthrough';
+import { canAudienceAccess, courseVideoIds, displayWalkthroughTitle, getWalkthroughPublicationError, readsVideosByCourseGrant, visibleWalkthroughAudiences } from './walkthrough';
 
 describe('walkthrough audience and publication safety', () => {
   it('allows only the intended role audience', () => {
@@ -35,5 +35,12 @@ describe('walkthrough audience and publication safety', () => {
   it('blocks shared-password advice before publication', () => {
     expect(getWalkthroughPublicationError('Each student should use the same initial password.')).toContain('cannot be published');
     expect(getWalkthroughPublicationError('Use the secure individual activation link and choose a unique password.')).toBeNull();
+  });
+
+  it('reads standard learners\' videos by published-course item id; other roles keep the audience query', () => {
+    expect(readsVideosByCourseGrant('student')).toBe(true);
+    for (const role of ['test_user', 'school_admin', 'super_admin', null, undefined]) expect(readsVideosByCourseGrant(role)).toBe(false);
+    expect(courseVideoIds([{ video_id: 'a' }, { video_id: 'b' }, { video_id: 'a' }])).toEqual(['a', 'b']);
+    expect(courseVideoIds([])).toEqual([]);
   });
 });

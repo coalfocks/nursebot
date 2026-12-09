@@ -16,6 +16,7 @@ import CaseManager from './pages/CaseManager';
 import RoomManagement from './pages/RoomManagement';
 import FeedbackProcessor from './components/FeedbackProcessor';
 import AssignmentView from './pages/AssignmentView';
+import PracticeAttemptRoute from './components/learning/PracticeAttemptRoute';
 import AssignmentDebrief from './pages/AssignmentDebrief';
 import Landing from './pages/Landing';
 import AssignmentManager from './pages/AssignmentManager';
@@ -282,6 +283,11 @@ function App() {
         <Route 
           path="/assignment/:assignmentId" 
           element={user ? <StudentLearningGate><AssignmentView /></StudentLearningGate> : <Navigate to="/login" replace />}
+        />
+        {/* Learning Library practice attempts only. /assignment/:assignmentId above keeps StudentLearningGate. */}
+        <Route
+          path="/practice/:assignmentId"
+          element={user ? <PracticeAttemptRoute><AssignmentView /></PracticeAttemptRoute> : <Navigate to="/login" replace />}
         />
         <Route
           path="/learning-library"
