@@ -142,10 +142,12 @@ export async function loadPracticeCard(client: Client, role: PracticeRole, userI
   if (attempts.error) throw new Error(attempts.error.message || 'Practice attempts could not be loaded.');
   const rows = attempts.data ?? [];
   const roomNumber = text(room.room_number);
-  const open = rows.find((attempt) => !isCompletedAttempt(attempt));
-  if (open) return { state: { kind: 'resume', roomId, roomNumber, attemptId: open.id }, earlierAttempts: [] };
-  // The Test Room creation chain is not gated server-side: Start only when the
-  // server explicitly reports the gate as open.
+  // Gate-aware servers name the exact attempt start_learning_library_test_room_practice resumes.
+  const serverOpen = gate.known && 'openAttemptId' in card ? text(card.openAttemptId) : undefined;
+  const open = serverOpen ?? rows.find((attempt) => !isCompletedAttempt(attempt))?.id ?? null;
+  if (open) return { state: { kind: 'resume', roomId, roomNumber, attemptId: open }, earlierAttempts: [] };
+  // Start only when the server explicitly reports the gate as open (its start
+  // RPC re-checks the gate and refuses with PRACTICE_PLAYBACK_INCOMPLETE).
   if (!gate.known) return UNAVAILABLE_CARD;
   return { state: { kind: 'start', roomId, roomNumber, completedAttempts: rows.length }, earlierAttempts: [] };
 }

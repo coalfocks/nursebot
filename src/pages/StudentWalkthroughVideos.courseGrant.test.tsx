@@ -130,9 +130,7 @@ function studentRpc(): Rpc {
 const testRoomRpc: Rpc = (name, args) => {
   if (name === 'get_learning_library_practice_card') return { data: { role: 'test_user', available: false }, error: null };
   if (name === 'get_walkthrough_playback_progress') return { data: { covered: 0, total: 7, complete: false, videos: [] }, error: null };
-  if (name === 'get_mar_eligible_case_version') return { data: { caseVersion: 'room-mar-v1' }, error: null };
-  if (name === 'get_manual_mar_readiness') return { data: { ready: true, available: true }, error: null };
-  if (name === 'create_test_user_assignment_with_manual_snapshot') return { data: { assignmentId: (args as { p_assignment_id: string }).p_assignment_id }, error: null };
+  if (name === 'start_learning_library_test_room_practice') return { data: { assignmentId: (args as { p_attempt_id: string }).p_attempt_id, resumed: false }, error: null };
   return { data: null, error: { message: `unexpected rpc ${name}` } };
 };
 
