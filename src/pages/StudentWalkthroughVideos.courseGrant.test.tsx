@@ -121,16 +121,16 @@ function Landing({ kind }: { kind: string }) {
 type Rpc = (name: string, args: unknown) => { data: unknown; error: { message: string } | null };
 function studentRpc(): Rpc {
   return (name, args) => {
-    if (name === 'get_learning_library_practice_card') return { data: { role: 'student', available: true, roomId: 9101, roomNumber: '101', openAttemptId: null, completedAttempts: 0, earlierAttempts: [] }, error: null };
+    if (name === 'get_walkthrough_playback_progress') return { data: { covered: 7, total: 7, complete: true, videos: [] }, error: null };
+    if (name === 'get_learning_library_practice_card') return { data: { role: 'student', available: true, locked: false, roomId: 9101, roomNumber: '101', openAttemptId: null, completedAttempts: 0, earlierAttempts: [] }, error: null };
     if (name === 'start_learning_library_practice_card') return { data: { assignmentId: (args as { p_attempt_id: string }).p_attempt_id, created: true }, error: null };
     return { data: null, error: { message: `unexpected rpc ${name}` } };
   };
 }
 const testRoomRpc: Rpc = (name, args) => {
   if (name === 'get_learning_library_practice_card') return { data: { role: 'test_user', available: false }, error: null };
-  if (name === 'get_mar_eligible_case_version') return { data: { caseVersion: 'room-mar-v1' }, error: null };
-  if (name === 'get_manual_mar_readiness') return { data: { ready: true, available: true }, error: null };
-  if (name === 'create_test_user_assignment_with_manual_snapshot') return { data: { assignmentId: (args as { p_assignment_id: string }).p_assignment_id }, error: null };
+  if (name === 'get_walkthrough_playback_progress') return { data: { covered: 0, total: 7, complete: false, videos: [] }, error: null };
+  if (name === 'start_learning_library_test_room_practice') return { data: { assignmentId: (args as { p_attempt_id: string }).p_attempt_id, resumed: false }, error: null };
   return { data: null, error: { message: `unexpected rpc ${name}` } };
 };
 

@@ -1,5 +1,3 @@
-import { testUserAssignmentRpcArgs, type AssignmentCreateRow } from './assignmentCreation';
-
 /**
  * Learning Library practice: ONE shared practice card for the whole library
  * (beginner Room 101), not one action per video.
@@ -28,6 +26,8 @@ export type PracticeAttempt = {
 
 export type PracticeCardState =
   | { kind: 'unavailable' }
+  /** Room is eligible but the learner has not yet played every current video (server gate). */
+  | { kind: 'locked'; roomId: number; roomNumber: string | null; covered: number | null; total: number | null }
   | { kind: 'resume'; roomId: number; roomNumber: string | null; attemptId: string }
   | { kind: 'start'; roomId: number; roomNumber: string | null; completedAttempts: number };
 
@@ -53,6 +53,18 @@ const isMissingFunction = (error: { message?: string; code?: string } | null) =>
 
 const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null);
 
+/**
+ * Playback gate (migration 20261210200000): the card RPC adds `locked` and
+ * `playback: {covered,total}`. A server without the gate omits `locked`; then
+ * Start is never offered (fails closed) but an open attempt still resumes.
+ */
+function gateOf(card: Record<string, unknown>): { locked: boolean; known: boolean; covered: number | null; total: number | null } {
+  const playback = (card.playback && typeof card.playback === 'object' ? card.playback : {}) as Record<string, unknown>;
+  const count = (value: unknown) => (Number.isInteger(value) && (value as number) >= 0 ? (value as number) : null);
+  const known = typeof card.locked === 'boolean';
+  return { locked: card.locked === true, known, covered: count(playback.covered), total: count(playback.total) };
+}
+
 function parseEarlier(value: unknown): EarlierPracticeAttempt[] {
   if (!Array.isArray(value)) return [];
   const out: EarlierPracticeAttempt[] = [];
@@ -74,11 +86,17 @@ export function parseStudentCard(data: unknown): PracticeCard {
   const earlierAttempts = parseEarlier(card.earlierAttempts);
   const roomId = Number(card.roomId);
   const roomNumber = text(card.roomNumber);
+  const gate = gateOf(card);
+  const open = text(card.openAttemptId);
+  if (gate.locked && Number.isInteger(roomId) && !isRoom00({ id: roomId, room_number: roomNumber })) {
+    if (open) return { state: { kind: 'resume', roomId, roomNumber, attemptId: open }, earlierAttempts };
+    return { state: { kind: 'locked', roomId, roomNumber, covered: gate.covered, total: gate.total }, earlierAttempts };
+  }
   if (card.available !== true || !Number.isInteger(roomId) || isRoom00({ id: roomId, room_number: roomNumber })) {
     return { state: { kind: 'unavailable' }, earlierAttempts };
   }
-  const open = text(card.openAttemptId);
   if (open) return { state: { kind: 'resume', roomId, roomNumber, attemptId: open }, earlierAttempts };
+  if (!gate.known) return { state: { kind: 'unavailable' }, earlierAttempts };
   return { state: { kind: 'start', roomId, roomNumber, completedAttempts: Number(card.completedAttempts) || 0 }, earlierAttempts };
 }
 
@@ -106,6 +124,11 @@ export async function loadPracticeCard(client: Client, role: PracticeRole, userI
 
   const card = (result.data ?? {}) as Record<string, unknown>;
   const roomId = Number(card.roomId);
+  const gate = gateOf(card);
+  // Locked (server says no open sandbox attempt in the room and coverage is incomplete).
+  if (gate.locked && Number.isInteger(roomId) && !isRoom00({ id: roomId, room_number: text(card.roomNumber) })) {
+    return { state: { kind: 'locked', roomId, roomNumber: text(card.roomNumber), covered: gate.covered, total: gate.total }, earlierAttempts: [] };
+  }
   if (card.available !== true || !Number.isInteger(roomId) || roomId === ROOM_00_ID) return UNAVAILABLE_CARD;
   const rooms: QueryResult<Array<{ id: number; room_number: string | null; is_active: boolean | null }>> = await client
     .from('rooms').select('id, room_number, is_active').eq('id', roomId);
@@ -119,12 +142,25 @@ export async function loadPracticeCard(client: Client, role: PracticeRole, userI
   if (attempts.error) throw new Error(attempts.error.message || 'Practice attempts could not be loaded.');
   const rows = attempts.data ?? [];
   const roomNumber = text(room.room_number);
-  const open = rows.find((attempt) => !isCompletedAttempt(attempt));
-  if (open) return { state: { kind: 'resume', roomId, roomNumber, attemptId: open.id }, earlierAttempts: [] };
+  // Gate-aware servers name the exact attempt start_learning_library_test_room_practice resumes.
+  const serverOpen = gate.known && 'openAttemptId' in card ? text(card.openAttemptId) : undefined;
+  const open = serverOpen ?? rows.find((attempt) => !isCompletedAttempt(attempt))?.id ?? null;
+  if (open) return { state: { kind: 'resume', roomId, roomNumber, attemptId: open }, earlierAttempts: [] };
+  // Start only when the server explicitly reports the gate as open (its start
+  // RPC re-checks the gate and refuses with PRACTICE_PLAYBACK_INCOMPLETE).
+  if (!gate.known) return UNAVAILABLE_CARD;
   return { state: { kind: 'start', roomId, roomNumber, completedAttempts: rows.length }, earlierAttempts: [] };
 }
 
 export class PracticeCaseError extends Error {}
+
+/** Shown when the server gate refuses a start (PRACTICE_PLAYBACK_INCOMPLETE). */
+export const PRACTICE_LOCKED_MESSAGE = 'Watch every Learning Library video to the end to unlock this practice case.';
+
+/** Thrown when the server refused the start because playback is incomplete; the card should re-read (Locked). */
+export class PracticeLockedError extends PracticeCaseError {
+  constructor() { super(PRACTICE_LOCKED_MESSAGE); }
+}
 
 type StartContext = {
   role: PracticeRole;
@@ -133,46 +169,38 @@ type StartContext = {
   roomId: number;
   /** Reused on retry so a lost response replays instead of duplicating. */
   assignmentId: string;
-  now?: () => Date;
+};
+
+export type PracticeStartResult = { assignmentId: string; resumed: boolean };
+
+/** Server start RPC per role. Both share one contract: (p_attempt_id) -> {assignmentId, resumed, roomId, roomNumber}. */
+export const PRACTICE_START_RPC: Record<PracticeRole, string> = {
+  student: 'start_learning_library_practice_card',
+  test_user: 'start_learning_library_test_room_practice',
 };
 
 /**
- * Starts a NEW sandbox attempt in the card room through the existing creation
- * path for the learner's role. It never updates an existing assignment row.
- *  - test_user: get_mar_eligible_case_version -> get_manual_mar_readiness ->
- *    create_test_user_assignment_with_manual_snapshot (same as Test Rooms).
- *  - student: start_learning_library_practice_card(id) (create-or-resume,
- *    snapshot pinned atomically, server picks the room).
+ * Starts (or resumes) the learner's practice attempt in the card room through
+ * ONE server call. The server decides everything atomically: replay of the
+ * same id, resume of an open attempt (never gated), the playback gate, then
+ * create with the pinned snapshot. Two tabs starting at once get the same
+ * attempt (the second receives resumed:true). The client never creates rows
+ * or calls the shared Test Room creation chain from the Library card.
  */
-export async function startPracticeAttempt(client: Client, ctx: StartContext): Promise<string> {
+export async function startPracticeAttempt(client: Client, ctx: StartContext): Promise<PracticeStartResult> {
   if (!ctx.schoolId) throw new PracticeCaseError('Your account is not linked to a school yet.');
   if (ctx.roomId === ROOM_00_ID) throw new PracticeCaseError('This practice case is not available.');
-  const now = (ctx.now ?? (() => new Date()))().toISOString();
 
-  if (ctx.role === 'test_user') {
-    const published: QueryResult<{ caseVersion?: unknown }> = await client.rpc('get_mar_eligible_case_version', { p_room_id: ctx.roomId });
-    const caseVersion = typeof published.data?.caseVersion === 'string' ? published.data.caseVersion.trim() : '';
-    if (published.error || !caseVersion) throw new PracticeCaseError('This practice case is not ready yet.');
-    const readiness: QueryResult<{ ready?: boolean; available?: boolean }> = await client.rpc('get_manual_mar_readiness', {});
-    if (readiness.error || !readiness.data?.ready || readiness.data.available === false) {
-      throw new PracticeCaseError('This practice case is not ready yet.');
-    }
-    const assignment: AssignmentCreateRow = {
-      id: ctx.assignmentId, student_id: ctx.userId, room_id: ctx.roomId, assigned_by: ctx.userId, status: 'assigned',
-      effective_date: now, window_start: now, window_end: null, school_id: ctx.schoolId, case_key_version: caseVersion,
-    };
-    const created: QueryResult<unknown> = await client.rpc('create_test_user_assignment_with_manual_snapshot', testUserAssignmentRpcArgs(assignment));
-    if (created.error) throw new PracticeCaseError('The practice case could not be started.');
-    return ctx.assignmentId;
-  }
-
-  const started: QueryResult<{ assignmentId?: unknown }> = await client.rpc('start_learning_library_practice_card', {
+  const started: QueryResult<{ assignmentId?: unknown; resumed?: unknown }> = await client.rpc(PRACTICE_START_RPC[ctx.role], {
     p_attempt_id: ctx.assignmentId,
   });
-  const startedId = typeof started.data?.assignmentId === 'string' ? started.data.assignmentId : '';
+  const startedId = typeof started.data?.assignmentId === 'string' ? started.data.assignmentId.trim() : '';
   if (started.error || !startedId) {
-    if (/PRACTICE_NOT_AVAILABLE/.test(started.error?.message ?? '')) throw new PracticeCaseError('This practice case is not available right now.');
+    const message = started.error?.message ?? '';
+    if (/PRACTICE_PLAYBACK_INCOMPLETE/.test(message)) throw new PracticeLockedError();
+    if (isMissingFunction(started.error)) throw new PracticeCaseError('This practice case is not available right now.');
+    if (/PRACTICE_NOT_AVAILABLE/.test(message)) throw new PracticeCaseError('This practice case is not available right now.');
     throw new PracticeCaseError('The practice case could not be started.');
   }
-  return startedId;
+  return { assignmentId: startedId, resumed: started.data?.resumed === true };
 }

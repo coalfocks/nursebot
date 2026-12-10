@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ROOM_00_ID, UNAVAILABLE_CARD, loadPracticeCard, parseStudentCard, practiceAttemptPath, startPracticeAttempt } from './practiceCases';
+import { PRACTICE_LOCKED_MESSAGE, PracticeLockedError, ROOM_00_ID, UNAVAILABLE_CARD, loadPracticeCard, parseStudentCard, practiceAttemptPath, startPracticeAttempt } from './practiceCases';
 import { mockClient } from '../test/practiceCaseFixtures';
 
 const ROOM = 9101;
@@ -7,7 +7,7 @@ const missing = { message: 'Could not find the function public.get_learning_libr
 
 describe('parseStudentCard', () => {
   it('start / resume / unavailable', () => {
-    expect(parseStudentCard({ available: true, roomId: ROOM, roomNumber: '101', openAttemptId: null, completedAttempts: 1 }).state)
+    expect(parseStudentCard({ available: true, locked: false, roomId: ROOM, roomNumber: '101', openAttemptId: null, completedAttempts: 1 }).state)
       .toEqual({ kind: 'start', roomId: ROOM, roomNumber: '101', completedAttempts: 1 });
     expect(parseStudentCard({ available: true, roomId: ROOM, roomNumber: '101', openAttemptId: 'open' }).state)
       .toEqual({ kind: 'resume', roomId: ROOM, roomNumber: '101', attemptId: 'open' });
@@ -28,10 +28,46 @@ describe('parseStudentCard', () => {
   });
 });
 
+describe('playback gate (locked)', () => {
+  it('student: locked with coverage; an open attempt still resumes; a pre-gate server never offers Start', () => {
+    expect(parseStudentCard({ available: false, locked: true, roomId: ROOM, roomNumber: '101', playback: { covered: 6, total: 7 } }).state)
+      .toEqual({ kind: 'locked', roomId: ROOM, roomNumber: '101', covered: 6, total: 7 });
+    expect(parseStudentCard({ available: false, locked: true, roomId: ROOM, roomNumber: '101', openAttemptId: 'open' }).state)
+      .toEqual({ kind: 'resume', roomId: ROOM, roomNumber: '101', attemptId: 'open' });
+    expect(parseStudentCard({ available: true, roomId: ROOM, roomNumber: '101', openAttemptId: null }).state.kind).toBe('unavailable');
+    expect(parseStudentCard({ available: true, roomId: ROOM, roomNumber: '101', openAttemptId: 'open' }).state.kind).toBe('resume');
+    expect(parseStudentCard({ available: false, locked: true, roomId: ROOM_00_ID, roomNumber: '00' }).state.kind).toBe('unavailable');
+  });
+
+  it('test_user: locked reads no table; a pre-gate server (no locked key) never offers Start but still resumes', async () => {
+    const locked = mockClient(() => ({ data: [], error: null }), () => ({ data: { role: 'test_user', available: false, locked: true, roomId: ROOM, roomNumber: '101', playback: { covered: 0, total: 7 } }, error: null }));
+    expect((await loadPracticeCard(locked.client, 'test_user', 't')).state).toEqual({ kind: 'locked', roomId: ROOM, roomNumber: '101', covered: 0, total: 7 });
+    expect(locked.log).toHaveLength(0);
+    const rooms = { data: [{ id: ROOM, room_number: '101', is_active: true }], error: null };
+    const preGate = mockClient((t) => t === 'rooms' ? rooms : { data: [], error: null }, () => ({ data: { role: 'test_user', available: true, roomId: ROOM }, error: null }));
+    expect((await loadPracticeCard(preGate.client, 'test_user', 't')).state.kind).toBe('unavailable');
+    const preGateOpen = mockClient((t) => t === 'rooms' ? rooms : { data: [{ id: 'open', room_id: ROOM, status: 'bedside', completed_at: null, created_at: null }], error: null }, () => ({ data: { role: 'test_user', available: true, roomId: ROOM }, error: null }));
+    expect((await loadPracticeCard(preGateOpen.client, 'test_user', 't')).state).toEqual({ kind: 'resume', roomId: ROOM, roomNumber: '101', attemptId: 'open' });
+  });
+
+  it.each(['student', 'test_user'] as const)('%s start refused by the gate (42501 PRACTICE_PLAYBACK_INCOMPLETE) becomes the locked error', async (role) => {
+    const { client } = mockClient(() => ({ data: [], error: null }), () => ({ data: null, error: { code: '42501', message: 'PRACTICE_PLAYBACK_INCOMPLETE' } }));
+    const attempt = startPracticeAttempt(client, { role, userId: 'u', schoolId: 's', roomId: ROOM, assignmentId: 'a' });
+    await expect(attempt).rejects.toBeInstanceOf(PracticeLockedError);
+    await expect(attempt).rejects.toThrow(PRACTICE_LOCKED_MESSAGE);
+  });
+
+  it('test_user: the gate-aware card names the open attempt the start RPC resumes', async () => {
+    const rooms = { data: [{ id: ROOM, room_number: '101', is_active: true }], error: null };
+    const { client } = mockClient((t) => t === 'rooms' ? rooms : { data: [], error: null }, () => ({ data: { role: 'test_user', available: true, locked: false, roomId: ROOM, roomNumber: '101', openAttemptId: 'server-open', playback: { covered: 7, total: 7 } }, error: null }));
+    expect((await loadPracticeCard(client, 'test_user', 't')).state).toEqual({ kind: 'resume', roomId: ROOM, roomNumber: '101', attemptId: 'server-open' });
+  });
+});
+
 describe('loadPracticeCard', () => {
   it('student: one server call, reads no table directly', async () => {
     const { client, log, rpcLog } = mockClient(() => ({ data: [], error: null }), (name) => name === 'get_learning_library_practice_card'
-      ? { data: { role: 'student', available: true, roomId: ROOM, roomNumber: '101', openAttemptId: null, completedAttempts: 0, earlierAttempts: [] }, error: null }
+      ? { data: { role: 'student', available: true, locked: false, roomId: ROOM, roomNumber: '101', openAttemptId: null, completedAttempts: 0, earlierAttempts: [] }, error: null }
       : { data: null, error: { message: 'unexpected' } });
     const card = await loadPracticeCard(client, 'student', 'learner-1');
     expect(card.state).toEqual({ kind: 'start', roomId: ROOM, roomNumber: '101', completedAttempts: 0 });
@@ -68,7 +104,7 @@ describe('loadPracticeCard', () => {
   });
 
   it('test_user: completed-only attempts start a new one; archived / unreadable / Room 00 are unavailable', async () => {
-    const rpc = (roomId: number) => () => ({ data: { role: 'test_user', available: true, roomId }, error: null });
+    const rpc = (roomId: number) => () => ({ data: { role: 'test_user', available: true, locked: false, roomId }, error: null });
     const done = mockClient((t) => t === 'rooms' ? { data: [{ id: ROOM, room_number: '101', is_active: true }], error: null }
       : { data: [{ id: 'a', room_id: ROOM, status: 'completed', completed_at: null, created_at: null }], error: null }, rpc(ROOM));
     expect((await loadPracticeCard(done.client, 'test_user', 't')).state).toEqual({ kind: 'start', roomId: ROOM, roomNumber: '101', completedAttempts: 1 });
@@ -83,23 +119,43 @@ describe('loadPracticeCard', () => {
 });
 
 describe('startPracticeAttempt', () => {
-  const base = { userId: 'u1', schoolId: 's1', roomId: ROOM, assignmentId: 'id-1', now: () => new Date('2026-12-09T00:00:00Z') };
+  const base = { userId: 'u1', schoolId: 's1', roomId: ROOM, assignmentId: 'id-1' };
 
-  it('test_user: reuses the Test Room MAR-snapshot RPC chain and writes no table rows directly', async () => {
-    const { client, log, rpcLog } = mockClient(() => ({ data: [], error: null }), (name) => {
-      if (name === 'get_mar_eligible_case_version') return { data: { caseVersion: 'v1' }, error: null };
-      if (name === 'get_manual_mar_readiness') return { data: { ready: true, available: true }, error: null };
-      return { data: { assignmentId: 'id-1' }, error: null };
-    });
-    await expect(startPracticeAttempt(client, { ...base, role: 'test_user' })).resolves.toBe('id-1');
-    expect(rpcLog.map((c) => c.name)).toEqual(['get_mar_eligible_case_version', 'get_manual_mar_readiness', 'create_test_user_assignment_with_manual_snapshot']);
-    expect(rpcLog[2].args).toMatchObject({ p_assignment_id: 'id-1', p_room_id: ROOM, p_case_version: 'v1' });
+  it('test_user: ONE server call (start_learning_library_test_room_practice) with only the stable id; never the Test Room create chain', async () => {
+    const { client, log, rpcLog } = mockClient(() => ({ data: [], error: null }), () => ({ data: { assignmentId: 'id-1', roomId: ROOM, roomNumber: '101', created: true, resumed: false, replayed: false }, error: null }));
+    await expect(startPracticeAttempt(client, { ...base, role: 'test_user' })).resolves.toEqual({ assignmentId: 'id-1', resumed: false });
+    expect(rpcLog).toEqual([{ name: 'start_learning_library_test_room_practice', args: { p_attempt_id: 'id-1' } }]);
+    expect(rpcLog.some((c) => c.name === 'create_test_user_assignment_with_manual_snapshot' || c.name === 'get_mar_eligible_case_version' || c.name === 'get_manual_mar_readiness')).toBe(false);
     expect(log).toHaveLength(0);
+  });
+
+  it('test_user: a concurrent second start receives the SAME attempt (resumed:true)', async () => {
+    let open: string | null = null;
+    const { client } = mockClient(() => ({ data: [], error: null }), (_name, args) => {
+      const id = (args as { p_attempt_id: string }).p_attempt_id;
+      const resumed = open !== null && open !== id;
+      open ??= id;
+      return { data: { assignmentId: open, roomId: ROOM, roomNumber: '101', created: !resumed, resumed, replayed: false }, error: null };
+    });
+    const [first, second] = await Promise.all([
+      startPracticeAttempt(client, { ...base, role: 'test_user', assignmentId: 'tab-1' }),
+      startPracticeAttempt(client, { ...base, role: 'test_user', assignmentId: 'tab-2' }),
+    ]);
+    expect(first).toEqual({ assignmentId: 'tab-1', resumed: false });
+    expect(second).toEqual({ assignmentId: 'tab-1', resumed: true });
+  });
+
+  it('test_user: start RPC missing (preview DB) or refused -> friendly error, nothing created', async () => {
+    const missingStart = mockClient(() => ({ data: [], error: null }), () => ({ data: null, error: { message: 'Could not find the function public.start_learning_library_test_room_practice in the schema cache', code: 'PGRST202' } }));
+    await expect(startPracticeAttempt(missingStart.client, { ...base, role: 'test_user' })).rejects.toThrow('not available right now');
+    const refused = mockClient(() => ({ data: [], error: null }), () => ({ data: null, error: { message: 'MAR_PACKET_NOT_PUBLISHED' } }));
+    await expect(startPracticeAttempt(refused.client, { ...base, role: 'test_user' })).rejects.toThrow('could not be started');
+    expect([...missingStart.rpcLog, ...refused.rpcLog].map((c) => c.name)).toEqual(['start_learning_library_test_room_practice', 'start_learning_library_test_room_practice']);
   });
 
   it('student: one server call (start_learning_library_practice_card) with only the stable id', async () => {
     const { client, log, rpcLog } = mockClient(() => ({ data: [], error: null }), () => ({ data: { assignmentId: 'resumed-9' }, error: null }));
-    await expect(startPracticeAttempt(client, { ...base, role: 'student' })).resolves.toBe('resumed-9');
+    await expect(startPracticeAttempt(client, { ...base, role: 'student' })).resolves.toEqual({ assignmentId: 'resumed-9', resumed: false });
     expect(rpcLog).toEqual([{ name: 'start_learning_library_practice_card', args: { p_attempt_id: 'id-1' } }]);
     expect(log).toHaveLength(0);
   });

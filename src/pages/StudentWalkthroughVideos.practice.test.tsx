@@ -20,15 +20,16 @@ const course = { id: 'c1', version: 1, title: 'Test Room Learning Library', desc
 
 type Rpc = (name: string, args: unknown) => { data: unknown; error: { message: string; code?: string } | null };
 const missingFunction: Rpc = (name) => ({ data: null, error: { message: `Could not find the function public.${name} in the schema cache`, code: 'PGRST202' } });
-const testRoomRpc = (card: Record<string, unknown> = { role: 'test_user', available: true, roomId: ROOM_101, roomNumber: '101' }): Rpc => (name, args) => {
+const fullCoverage = { covered: 7, total: 7, complete: true, videos: [] };
+const testRoomRpc = (card: Record<string, unknown> = { role: 'test_user', available: true, locked: false, roomId: ROOM_101, roomNumber: '101' }): Rpc => (name, args) => {
+  if (name === 'get_walkthrough_playback_progress') return { data: fullCoverage, error: null };
   if (name === 'get_learning_library_practice_card') return { data: card, error: null };
-  if (name === 'get_mar_eligible_case_version') return { data: { caseVersion: 'room-101-mar-v1' }, error: null };
-  if (name === 'get_manual_mar_readiness') return { data: { ready: true, available: true }, error: null };
-  if (name === 'create_test_user_assignment_with_manual_snapshot') return { data: { assignmentId: (args as { p_assignment_id: string }).p_assignment_id }, error: null };
+  if (name === 'start_learning_library_test_room_practice') return { data: { assignmentId: (args as { p_attempt_id: string }).p_attempt_id, roomId: ROOM_101, roomNumber: '101', created: true, resumed: false, replayed: false }, error: null };
   return { data: null, error: { message: `unexpected rpc ${name}` } };
 };
 const studentRpc = (card: Record<string, unknown>): Rpc => (name, args) => {
-  if (name === 'get_learning_library_practice_card') return { data: { role: 'student', earlierAttempts: [], ...card }, error: null };
+  if (name === 'get_walkthrough_playback_progress') return { data: fullCoverage, error: null };
+  if (name === 'get_learning_library_practice_card') return { data: { role: 'student', earlierAttempts: [], locked: false, ...card }, error: null };
   if (name === 'start_learning_library_practice_card') return { data: { assignmentId: (args as { p_attempt_id: string }).p_attempt_id, created: true }, error: null };
   return { data: null, error: { message: `unexpected rpc ${name}` } };
 };
@@ -128,7 +129,7 @@ describe('Learning Library: single shared practice card (mocked RPC/RLS)', () =>
 
   it('server refusal on start shows an error with retry and re-checks availability', async () => {
     const rpc: Rpc = (name) => name === 'get_learning_library_practice_card'
-      ? { data: { role: 'student', available: true, roomId: ROOM_101, roomNumber: '101' }, error: null }
+      ? { data: { role: 'student', available: true, locked: false, roomId: ROOM_101, roomNumber: '101' }, error: null }
       : { data: null, error: { message: 'PRACTICE_NOT_AVAILABLE' } };
     const mock = setup('student', rpc);
     fireEvent.click(await waitFor(() => within(card()).getByRole('button', { name: 'Start practice' })));
@@ -136,13 +137,34 @@ describe('Learning Library: single shared practice card (mocked RPC/RLS)', () =>
     expect(mock.rpcLog.filter((c) => c.name === 'get_learning_library_practice_card').length).toBeGreaterThanOrEqual(2);
   });
 
-  it('Test Room learner: the card launches the existing create_test_user_assignment_with_manual_snapshot chain into /assignment/<id>', async () => {
+  it('Test Room learner: Start calls ONLY start_learning_library_test_room_practice and opens /assignment/<id>; the Test Room create chain is never called from the card', async () => {
     const mock = setup('test_user', testRoomRpc());
     fireEvent.click(await waitFor(() => within(card()).getByRole('button', { name: 'Start practice' })));
     await waitFor(() => expect(screen.getByTestId('landed')).toHaveTextContent(/^assignment:/));
-    expect(mock.rpcLog.map((c) => c.name)).toEqual(['get_learning_library_practice_card', 'get_mar_eligible_case_version', 'get_manual_mar_readiness', 'create_test_user_assignment_with_manual_snapshot']);
-    expect((mock.rpcLog[1].args as { p_room_id: number }).p_room_id).toBe(ROOM_101);
-    expect(mock.rpcLog.some((c) => c.name.startsWith('start_learning_library'))).toBe(false);
+    const calls = mock.rpcLog.filter((c) => c.name !== 'get_walkthrough_playback_progress');
+    expect(calls.map((c) => c.name)).toEqual(['get_learning_library_practice_card', 'start_learning_library_test_room_practice']);
+    expect(Object.keys(calls[1].args as object)).toEqual(['p_attempt_id']);
+    expect(screen.getByTestId('landed')).toHaveTextContent(`assignment:${(calls[1].args as { p_attempt_id: string }).p_attempt_id}`);
+    expect(mock.rpcLog.some((c) => ['create_test_user_assignment_with_manual_snapshot', 'get_mar_eligible_case_version', 'get_manual_mar_readiness', 'start_learning_library_practice_card'].includes(c.name))).toBe(false);
+    expect(mock.log.some((e) => e.calls.some(([method]) => method === 'insert' || method === 'update' || method === 'upsert'))).toBe(false);
+  });
+
+  it('Test Room learner: a gate refusal (PRACTICE_PLAYBACK_INCOMPLETE) shows Locked and re-reads the card', async () => {
+    let locked = false;
+    const rpc: Rpc = (name, args) => {
+      if (name === 'get_learning_library_practice_card') return { data: locked ? { role: 'test_user', available: false, locked: true, roomId: ROOM_101, roomNumber: '101', openAttemptId: null, playback: { covered: 6, total: 7 } } : { role: 'test_user', available: true, locked: false, roomId: ROOM_101, roomNumber: '101', openAttemptId: null }, error: null };
+      if (name === 'get_walkthrough_playback_progress') return { data: { covered: 6, total: 7, complete: false, videos: [] }, error: null };
+      if (name === 'start_learning_library_test_room_practice') { locked = true; return { data: null, error: { code: '42501', message: 'PRACTICE_PLAYBACK_INCOMPLETE' } }; }
+      return testRoomRpc()(name, args);
+    };
+    const mock = setup('test_user', rpc);
+    fireEvent.click(await waitFor(() => within(card()).getByRole('button', { name: 'Start practice' })));
+    await waitFor(() => expect(within(card()).getByTestId('practice-locked')).toBeInTheDocument());
+    await waitFor(() => expect(within(card()).getByTestId('practice-locked-count')).toHaveTextContent('6 of 7 watched to the end'));
+    expect(within(card()).queryByRole('button', { name: /Start practice/ })).toBeNull();
+    expect(screen.queryByTestId('landed')).toBeNull();
+    expect(mock.rpcLog.filter((c) => c.name === 'get_learning_library_practice_card').length).toBeGreaterThanOrEqual(2);
+    expect(mock.rpcLog.some((c) => c.name === 'create_test_user_assignment_with_manual_snapshot')).toBe(false);
   });
 
   it('Test Room learner: an open sandbox attempt in the card room resumes via /assignment/<id>', async () => {
