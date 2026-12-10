@@ -10,6 +10,7 @@
 // taken with the first page, and a post-load check that unique ids == count. A mismatch retries once, then fails the
 // load visibly instead of computing partial totals. Rows are de-duplicated by assignment id.
 import { buildAnalyticsSelect, isMissingCaseStartColumn } from './analyticsQuery';
+import type { AnalyticsRow } from './analyticsMetrics';
 
 export type RawAnalyticsRecord = {
   id: string;
@@ -133,3 +134,27 @@ export async function fetchAnalyticsAttempts(client: AnalyticsFetchClient, optio
   }
   throw new AnalyticsIncompleteError(last?.rows.length ?? 0, last?.expected ?? null);
 }
+
+/** Specialty ids referenced by the fetched rooms (for the follow-up specialties lookup). */
+export const specialtyIdsFor = (raw: RawAnalyticsRecord[]): string[] =>
+  [...new Set(raw.flatMap((item) => [item.room?.specialty_id, ...(item.room?.specialty_ids ?? [])]).filter((id): id is string => Boolean(id)))];
+
+/** One fetched record as the dashboard/export row. Unchanged from the page's previous inline mapping. */
+export const mapAnalyticsRecord = (item: RawAnalyticsRecord, specialtyMap: Map<string, string>, caseStartAvailable: boolean): AnalyticsRow => {
+  const room = item.room;
+  const ids = [room?.specialty_id, ...(room?.specialty_ids ?? [])].filter((id): id is string => Boolean(id));
+  return {
+    id: item.id, schoolId: item.school_id, schoolName: item.school?.name ?? null, studentId: item.student_id, studentName: item.student?.full_name ?? 'Unknown learner',
+    studentRole: item.student?.role ?? null, roomId: item.room_id, roomNumber: room?.room_number ?? String(item.room_id),
+    specialty: ids.map((id: string) => specialtyMap.get(id)).filter(Boolean).join(', ') || 'Unspecified',
+    status: item.status, feedbackStatus: item.feedback_status, communicationScore: item.communication_score,
+    mdmScore: item.mdm_score,
+    overallScore: item.communication_score != null && item.mdm_score != null
+      ? Number(((item.communication_score + item.mdm_score) / 2).toFixed(2))
+      : null,
+    scoringStartAt: item.scoring_start_at, caseStartedAt: item.case_started_at ?? null, caseStartUnavailable: !caseStartAvailable, safetyResult: item.safety_result, createdAt: item.created_at, completedAt: item.completed_at, feedbackGeneratedAt: item.feedback_generated_at,
+    caseDifficulty: item.case_difficulty, communicationBreakdown: item.communication_breakdown, mdmBreakdown: item.mdm_breakdown,
+    nurseFeedback: item.nurse_feedback,
+    feedbackDebrief: item.feedback_debrief,
+  };
+};

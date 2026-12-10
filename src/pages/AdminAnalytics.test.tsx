@@ -13,7 +13,7 @@ vi.mock('../stores/authStore', () => ({ useAuthStore: () => mocks.auth }));
 vi.mock('react-router-dom', async (importOriginal) => ({ ...(await importOriginal<typeof import('react-router-dom')>()), useNavigate: () => mocks.navigate }));
 vi.mock('../lib/analyticsExport', () => ({ downloadAnalyticsWorkbook: mocks.download }));
 vi.mock('../lib/supabase', () => ({ supabase: { from: () => {
- const query = { select: () => query, order: () => query, range: () => query, eq: (...args: unknown[]) => { mocks.eq(...args); return query; }, then: (resolve: (value: unknown) => unknown) => Promise.resolve({ data: mocks.rows, error: null }).then(resolve) };
+ const query = { select: () => query, order: () => query, range: () => query, or: () => query, limit: () => query, eq: (...args: unknown[]) => { mocks.eq(...args); return query; }, then: (resolve: (value: unknown) => unknown) => Promise.resolve({ data: mocks.rows, error: null, count: mocks.rows.length }).then(resolve) };
  return query;
 } } }));
 import AdminAnalytics from './AdminAnalytics';
