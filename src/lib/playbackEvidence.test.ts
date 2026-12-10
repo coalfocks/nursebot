@@ -112,8 +112,59 @@ describe('PlaybackReporter', () => {
 describe('parsePlaybackProgress', () => {
   it('parses the contract shape defensively', () => {
     expect(parsePlaybackProgress({ covered: 6, total: 7, complete: false, videos: [{ videoId: 'a', videoVersion: 1, title: 'A', required: false, covered: false }, null] }))
-      .toEqual({ covered: 6, total: 7, complete: false, videos: [{ videoId: 'a', videoVersion: 1, title: 'A', required: false, covered: false }] });
+      .toEqual({ covered: 6, total: 7, complete: false, videos: [{ videoId: 'a', videoVersion: 1, title: 'A', required: false, covered: false, reachedEnd: null, watchedToEnd: false }] });
     expect(parsePlaybackProgress(null)).toEqual({ covered: 0, total: 0, complete: false, videos: [] });
     expect(parsePlaybackProgress({ covered: 0, total: 0, complete: true }).complete).toBe(false);
+  });
+});
+
+describe('reached-end rule (client half)', () => {
+  it('parses reachedEnd per video; a lesson counts as watched to the end only when covered and not reported short of the end', () => {
+    const progress = parsePlaybackProgress({ covered: 1, total: 3, complete: false, videos: [
+      { videoId: 'a', videoVersion: 1, covered: true, reachedEnd: true },
+      { videoId: 'b', videoVersion: 1, covered: false, reachedEnd: false },
+      { videoId: 'c', videoVersion: 1, covered: false, reachedEnd: true },
+    ] });
+    expect(progress.videos.map((v) => [v.videoId, v.reachedEnd, v.watchedToEnd])).toEqual([['a', true, true], ['b', false, false], ['c', true, false]]);
+    // Count falls back to watched-to-the-end videos when the server omits it.
+    expect(parsePlaybackProgress({ total: 2, videos: [{ videoId: 'a', covered: true, reachedEnd: true }, { videoId: 'b', covered: true, reachedEnd: false }] }).covered).toBe(1);
+  });
+
+  it('ended keeps a short final tail after a cadence flush (pause() would drop < 0.25 s)', () => {
+    const wall = { t: 0 };
+    const paused = new PlaybackSegmentTracker();
+    paused.play(0, 0); playRange(paused, 0, 10, wall); expect(paused.take()).toEqual([{ start: 0, end: 10 }]);
+    wall.t += 100; paused.stop(10.1, 1, wall.t);
+    expect(paused.take()).toEqual([]);
+
+    const ended = new PlaybackSegmentTracker(); wall.t = 0;
+    ended.play(0, 0); playRange(ended, 0, 10, wall); expect(ended.take()).toEqual([{ start: 0, end: 10 }]);
+    wall.t += 100; ended.end(10.1, 1, wall.t);
+    expect(ended.take()).toEqual([{ start: 10, end: 10.1, final: true }]);
+    ended.end(10.1, 1, wall.t + 10); // the `ended` event after `pause`: nothing open, nothing new
+    expect(ended.take()).toEqual([]);
+  });
+
+  it('ended never credits a jump into the end, and splits a long final segment into ≤30 s pieces with only the last marked final', () => {
+    const wall = { t: 0 };
+    const jump = new PlaybackSegmentTracker();
+    jump.play(0, 0); playRange(jump, 0, 2, wall);
+    jump.end(60, 1, wall.t + 250);
+    expect(jump.take()).toEqual([]);
+
+    const long = new PlaybackSegmentTracker(); wall.t = 0;
+    long.play(0, 0);
+    for (let t = 0.25; t <= 45.1 + 1e-9; t += 0.25) { wall.t += 250; long.tick(Math.round(t * 1000) / 1000, 1, wall.t); }
+    long.end(45.1, 1, wall.t + 100);
+    expect(long.take()).toEqual([{ start: 0, end: 30 }, { start: 30, end: 45.1, final: true }]);
+  });
+
+  it('the reporter keeps a short final report and continues it from acceptedEnd', async () => {
+    const send = vi.fn(async (sent: PlaybackReport) => { void sent; return ok(10.05); });
+    const reporter = new PlaybackReporter(send);
+    reporter.enqueue([{ ...report(10, 10.1), final: true }, report(20, 20.1)]);
+    expect(reporter.pending).toBe(1);
+    await reporter.flush();
+    expect(reporter.pending).toBe(1); // [10.05, 10.1] left (final)
   });
 });
