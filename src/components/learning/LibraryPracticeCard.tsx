@@ -23,7 +23,7 @@ type Props = {
   newId?: () => string;
 };
 
-export const lockedCopy = (total: number | null, includesOptional: boolean) =>
+const lockedCopy = (total: number | null, includesOptional: boolean) =>
   `Watch all ${total ?? ''}${total ? ' ' : ''}videos${includesOptional ? ', including the optional lesson,' : ''} to unlock this practice case.`;
 
 /** The single shared Learning Library practice card (not tied to any video). */

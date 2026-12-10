@@ -83,7 +83,7 @@ describe('PlaybackReporter', () => {
 
   it('retries transient failures on the next flush and continues a truncated report from acceptedEnd', async () => {
     const results: SendResult[] = [{ kind: 'retry' }, ok(4), ok(10)];
-    const send = vi.fn(async () => results.shift() ?? ok(99));
+    const send = vi.fn(async (sent: PlaybackReport) => { void sent; return results.shift() ?? ok(99); });
     const reporter = new PlaybackReporter(send);
     reporter.enqueue([report(0, 10)]);
     await reporter.flush();
@@ -100,12 +100,12 @@ describe('PlaybackReporter', () => {
     expect(interpretRecordResult(null, { message: 'PLAYBACK_DURATION_UNKNOWN' }).kind).toBe('rejected');
     expect(interpretRecordResult(null, { message: 'x', code: 'PGRST202' }).kind).toBe('missing');
     expect(interpretRecordResult(null, { message: 'network' }).kind).toBe('retry');
-    const send = vi.fn(async () => ok(10));
+    const send = vi.fn(async (sent: PlaybackReport, options: { keepalive: boolean }) => { void sent; void options; return ok(10); });
     const reporter = new PlaybackReporter(send);
     reporter.enqueue([report(0, 5), report(5, 10)]);
     await reporter.flush({ keepalive: true });
     expect(send).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls.every((call) => (call as unknown as [PlaybackReport, { keepalive: boolean }])[1].keepalive)).toBe(true);
+    expect(send.mock.calls.every((call) => call[1].keepalive)).toBe(true);
   });
 });
 
