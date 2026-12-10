@@ -29,7 +29,7 @@ const SCHOOL_A = 'a0000000-0000-4000-8000-00000000000a';
 const SUPER = '5a000000-0000-4000-8000-000000000001';
 const SCHOOL_ADMIN = '5a000000-0000-4000-8000-000000000002';
 
-const sh = (cmd, cmdArgs, opts = {}) => execFileSync(cmd, cmdArgs, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], ...opts });
+const sh = (cmd, cmdArgs, opts = {}) => execFileSync(cmd, cmdArgs, { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], ...opts });
 const docker = (...a) => sh('docker', a);
 const psql = (sql) => sh('docker', ['exec', '-i', `${NAME}-db`, 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-At', '-c', sql]).trim();
 const cleanup = () => {
