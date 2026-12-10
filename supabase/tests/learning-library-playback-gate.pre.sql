@@ -82,10 +82,11 @@ create function llpg_test.card_fn_digest() returns text language sql as $$
    and p.proname in ('get_learning_library_practice_card', 'start_learning_library_practice_card')
 $$;
 -- Simulated wall clock: age the caller's last accepted report (superuser-owned).
-create function llpg_test.backdate(sub uuid, secs numeric) returns void language sql security definer as $$
+create function llpg_test.backdate(sub uuid, secs numeric) returns void language plpgsql security definer as $$
+begin
   update public.walkthrough_playback_coverage set last_reported_at = last_reported_at - make_interval(secs => secs::double precision)
-  where user_id = sub
-$$;
+  where user_id = sub;
+end $$;
 -- Real playback of a whole 40 s video in honest chunks, as the current caller.
 create function llpg_test.watch(v uuid) returns jsonb language plpgsql as $$
 declare r jsonb; sub uuid := auth.uid();
@@ -98,6 +99,9 @@ begin
 end $$;
 grant execute on all functions in schema llpg_test to anon, authenticated;
 grant select on all tables in schema llpg_test to authenticated;
+
+-- The card suite ends with its data rollback (card disabled); re-enable Room 101 as in production.
+update public.learning_library_practice_card set enabled = true where room_id = 9101;
 
 create table llpg_test.assign_before as select * from public.student_room_assignments;
 create table llpg_test.before as select llpg_test.rows_digest() as rows_digest, llpg_test.objects_digest() as objects_digest,
