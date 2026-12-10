@@ -7,7 +7,7 @@ const missing = { message: 'Could not find the function public.get_learning_libr
 
 describe('parseStudentCard', () => {
   it('start / resume / unavailable', () => {
-    expect(parseStudentCard({ available: true, roomId: ROOM, roomNumber: '101', openAttemptId: null, completedAttempts: 1 }).state)
+    expect(parseStudentCard({ available: true, locked: false, roomId: ROOM, roomNumber: '101', openAttemptId: null, completedAttempts: 1 }).state)
       .toEqual({ kind: 'start', roomId: ROOM, roomNumber: '101', completedAttempts: 1 });
     expect(parseStudentCard({ available: true, roomId: ROOM, roomNumber: '101', openAttemptId: 'open' }).state)
       .toEqual({ kind: 'resume', roomId: ROOM, roomNumber: '101', attemptId: 'open' });
@@ -28,10 +28,38 @@ describe('parseStudentCard', () => {
   });
 });
 
+describe('playback gate (locked)', () => {
+  it('student: locked with coverage; an open attempt still resumes; a pre-gate server never offers Start', () => {
+    expect(parseStudentCard({ available: false, locked: true, roomId: ROOM, roomNumber: '101', playback: { covered: 6, total: 7 } }).state)
+      .toEqual({ kind: 'locked', roomId: ROOM, roomNumber: '101', covered: 6, total: 7 });
+    expect(parseStudentCard({ available: false, locked: true, roomId: ROOM, roomNumber: '101', openAttemptId: 'open' }).state)
+      .toEqual({ kind: 'resume', roomId: ROOM, roomNumber: '101', attemptId: 'open' });
+    expect(parseStudentCard({ available: true, roomId: ROOM, roomNumber: '101', openAttemptId: null }).state.kind).toBe('unavailable');
+    expect(parseStudentCard({ available: true, roomId: ROOM, roomNumber: '101', openAttemptId: 'open' }).state.kind).toBe('resume');
+    expect(parseStudentCard({ available: false, locked: true, roomId: ROOM_00_ID, roomNumber: '00' }).state.kind).toBe('unavailable');
+  });
+
+  it('test_user: locked reads no table; a pre-gate server (no locked key) never offers Start but still resumes', async () => {
+    const locked = mockClient(() => ({ data: [], error: null }), () => ({ data: { role: 'test_user', available: false, locked: true, roomId: ROOM, roomNumber: '101', playback: { covered: 0, total: 7 } }, error: null }));
+    expect((await loadPracticeCard(locked.client, 'test_user', 't')).state).toEqual({ kind: 'locked', roomId: ROOM, roomNumber: '101', covered: 0, total: 7 });
+    expect(locked.log).toHaveLength(0);
+    const rooms = { data: [{ id: ROOM, room_number: '101', is_active: true }], error: null };
+    const preGate = mockClient((t) => t === 'rooms' ? rooms : { data: [], error: null }, () => ({ data: { role: 'test_user', available: true, roomId: ROOM }, error: null }));
+    expect((await loadPracticeCard(preGate.client, 'test_user', 't')).state.kind).toBe('unavailable');
+    const preGateOpen = mockClient((t) => t === 'rooms' ? rooms : { data: [{ id: 'open', room_id: ROOM, status: 'bedside', completed_at: null, created_at: null }], error: null }, () => ({ data: { role: 'test_user', available: true, roomId: ROOM }, error: null }));
+    expect((await loadPracticeCard(preGateOpen.client, 'test_user', 't')).state).toEqual({ kind: 'resume', roomId: ROOM, roomNumber: '101', attemptId: 'open' });
+  });
+
+  it('student start refused by the gate becomes a friendly message', async () => {
+    const { client } = mockClient(() => ({ data: [], error: null }), () => ({ data: null, error: { message: 'PRACTICE_PLAYBACK_INCOMPLETE' } }));
+    await expect(startPracticeAttempt(client, { role: 'student', userId: 'u', schoolId: 's', roomId: ROOM, assignmentId: 'a' })).rejects.toThrow(/Watch all/);
+  });
+});
+
 describe('loadPracticeCard', () => {
   it('student: one server call, reads no table directly', async () => {
     const { client, log, rpcLog } = mockClient(() => ({ data: [], error: null }), (name) => name === 'get_learning_library_practice_card'
-      ? { data: { role: 'student', available: true, roomId: ROOM, roomNumber: '101', openAttemptId: null, completedAttempts: 0, earlierAttempts: [] }, error: null }
+      ? { data: { role: 'student', available: true, locked: false, roomId: ROOM, roomNumber: '101', openAttemptId: null, completedAttempts: 0, earlierAttempts: [] }, error: null }
       : { data: null, error: { message: 'unexpected' } });
     const card = await loadPracticeCard(client, 'student', 'learner-1');
     expect(card.state).toEqual({ kind: 'start', roomId: ROOM, roomNumber: '101', completedAttempts: 0 });
@@ -68,7 +96,7 @@ describe('loadPracticeCard', () => {
   });
 
   it('test_user: completed-only attempts start a new one; archived / unreadable / Room 00 are unavailable', async () => {
-    const rpc = (roomId: number) => () => ({ data: { role: 'test_user', available: true, roomId }, error: null });
+    const rpc = (roomId: number) => () => ({ data: { role: 'test_user', available: true, locked: false, roomId }, error: null });
     const done = mockClient((t) => t === 'rooms' ? { data: [{ id: ROOM, room_number: '101', is_active: true }], error: null }
       : { data: [{ id: 'a', room_id: ROOM, status: 'completed', completed_at: null, created_at: null }], error: null }, rpc(ROOM));
     expect((await loadPracticeCard(done.client, 'test_user', 't')).state).toEqual({ kind: 'start', roomId: ROOM, roomNumber: '101', completedAttempts: 1 });
