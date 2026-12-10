@@ -1363,6 +1363,35 @@ export const emrApi = {
     return { ok: true, revision: Number.isFinite(revision) ? revision : expectedRevision + 1 };
   },
 
+  /**
+   * Creates revision 1 of the room's manual MAR packet from the baseline MAR
+   * history already saved at `expectedHistoryRevision`, then publishes it.
+   * The server reads the saved history (never client state) and is idempotent
+   * for the same request ID and for an identical existing first packet.
+   */
+  async publishManualMarPacketFromHistory(
+    roomId: number,
+    expectedHistoryRevision: number,
+    caseVersion: string,
+    requestId: string = crypto.randomUUID(),
+  ): Promise<{ ok: true; revision: number; caseVersion: string; reused: boolean } | { ok: false; error: string }> {
+    const { data, error } = await manualMarRpc().rpc('publish_manual_mar_packet_from_history', {
+      p_request_id: requestId,
+      p_room_id: roomId,
+      p_expected_history_revision: expectedHistoryRevision,
+      p_case_version: caseVersion,
+    });
+    if (error) return { ok: false, error: error.message };
+    const value = data as { revision?: unknown; caseVersion?: unknown; reused?: unknown } | null;
+    const revision = Number(value?.revision);
+    return {
+      ok: true,
+      revision: Number.isFinite(revision) ? revision : 1,
+      caseVersion: typeof value?.caseVersion === 'string' ? value.caseVersion : caseVersion,
+      reused: value?.reused === true,
+    };
+  },
+
   async getMarHistoryRevision(patientId: string, roomId: number, assignmentId: string | null): Promise<number> {
     const { data, error } = await manualMarRpc().rpc('get_mar_history_revision', {
       p_patient_id: patientId,
