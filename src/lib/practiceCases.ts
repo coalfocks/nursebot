@@ -1,5 +1,3 @@
-import { testUserAssignmentRpcArgs, type AssignmentCreateRow } from './assignmentCreation';
-
 /**
  * Learning Library practice: ONE shared practice card for the whole library
  * (beginner Room 101), not one action per video.
@@ -154,6 +152,14 @@ export async function loadPracticeCard(client: Client, role: PracticeRole, userI
 
 export class PracticeCaseError extends Error {}
 
+/** Shown when the server gate refuses a start (PRACTICE_PLAYBACK_INCOMPLETE). */
+export const PRACTICE_LOCKED_MESSAGE = 'Watch every Learning Library video to the end to unlock this practice case.';
+
+/** Thrown when the server refused the start because playback is incomplete; the card should re-read (Locked). */
+export class PracticeLockedError extends PracticeCaseError {
+  constructor() { super(PRACTICE_LOCKED_MESSAGE); }
+}
+
 type StartContext = {
   role: PracticeRole;
   userId: string;
@@ -161,47 +167,38 @@ type StartContext = {
   roomId: number;
   /** Reused on retry so a lost response replays instead of duplicating. */
   assignmentId: string;
-  now?: () => Date;
+};
+
+export type PracticeStartResult = { assignmentId: string; resumed: boolean };
+
+/** Server start RPC per role. Both share one contract: (p_attempt_id) -> {assignmentId, resumed, roomId, roomNumber}. */
+export const PRACTICE_START_RPC: Record<PracticeRole, string> = {
+  student: 'start_learning_library_practice_card',
+  test_user: 'start_learning_library_test_room_practice',
 };
 
 /**
- * Starts a NEW sandbox attempt in the card room through the existing creation
- * path for the learner's role. It never updates an existing assignment row.
- *  - test_user: get_mar_eligible_case_version -> get_manual_mar_readiness ->
- *    create_test_user_assignment_with_manual_snapshot (same as Test Rooms).
- *  - student: start_learning_library_practice_card(id) (create-or-resume,
- *    snapshot pinned atomically, server picks the room).
+ * Starts (or resumes) the learner's practice attempt in the card room through
+ * ONE server call. The server decides everything atomically: replay of the
+ * same id, resume of an open attempt (never gated), the playback gate, then
+ * create with the pinned snapshot. Two tabs starting at once get the same
+ * attempt (the second receives resumed:true). The client never creates rows
+ * or calls the shared Test Room creation chain from the Library card.
  */
-export async function startPracticeAttempt(client: Client, ctx: StartContext): Promise<string> {
+export async function startPracticeAttempt(client: Client, ctx: StartContext): Promise<PracticeStartResult> {
   if (!ctx.schoolId) throw new PracticeCaseError('Your account is not linked to a school yet.');
   if (ctx.roomId === ROOM_00_ID) throw new PracticeCaseError('This practice case is not available.');
-  const now = (ctx.now ?? (() => new Date()))().toISOString();
 
-  if (ctx.role === 'test_user') {
-    const published: QueryResult<{ caseVersion?: unknown }> = await client.rpc('get_mar_eligible_case_version', { p_room_id: ctx.roomId });
-    const caseVersion = typeof published.data?.caseVersion === 'string' ? published.data.caseVersion.trim() : '';
-    if (published.error || !caseVersion) throw new PracticeCaseError('This practice case is not ready yet.');
-    const readiness: QueryResult<{ ready?: boolean; available?: boolean }> = await client.rpc('get_manual_mar_readiness', {});
-    if (readiness.error || !readiness.data?.ready || readiness.data.available === false) {
-      throw new PracticeCaseError('This practice case is not ready yet.');
-    }
-    const assignment: AssignmentCreateRow = {
-      id: ctx.assignmentId, student_id: ctx.userId, room_id: ctx.roomId, assigned_by: ctx.userId, status: 'assigned',
-      effective_date: now, window_start: now, window_end: null, school_id: ctx.schoolId, case_key_version: caseVersion,
-    };
-    const created: QueryResult<unknown> = await client.rpc('create_test_user_assignment_with_manual_snapshot', testUserAssignmentRpcArgs(assignment));
-    if (created.error) throw new PracticeCaseError('The practice case could not be started.');
-    return ctx.assignmentId;
-  }
-
-  const started: QueryResult<{ assignmentId?: unknown }> = await client.rpc('start_learning_library_practice_card', {
+  const started: QueryResult<{ assignmentId?: unknown; resumed?: unknown }> = await client.rpc(PRACTICE_START_RPC[ctx.role], {
     p_attempt_id: ctx.assignmentId,
   });
-  const startedId = typeof started.data?.assignmentId === 'string' ? started.data.assignmentId : '';
+  const startedId = typeof started.data?.assignmentId === 'string' ? started.data.assignmentId.trim() : '';
   if (started.error || !startedId) {
-    if (/PRACTICE_PLAYBACK_INCOMPLETE/.test(started.error?.message ?? '')) throw new PracticeCaseError('Watch all of the Learning Library videos to unlock this practice case.');
-    if (/PRACTICE_NOT_AVAILABLE/.test(started.error?.message ?? '')) throw new PracticeCaseError('This practice case is not available right now.');
+    const message = started.error?.message ?? '';
+    if (/PRACTICE_PLAYBACK_INCOMPLETE/.test(message)) throw new PracticeLockedError();
+    if (isMissingFunction(started.error)) throw new PracticeCaseError('This practice case is not available right now.');
+    if (/PRACTICE_NOT_AVAILABLE/.test(message)) throw new PracticeCaseError('This practice case is not available right now.');
     throw new PracticeCaseError('The practice case could not be started.');
   }
-  return startedId;
+  return { assignmentId: startedId, resumed: started.data?.resumed === true };
 }

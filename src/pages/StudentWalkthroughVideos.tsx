@@ -8,7 +8,7 @@ import Navbar from '../components/Navbar';
 import { courseVideoIds, displayWalkthroughTitle, readsVideosByCourseGrant, visibleWalkthroughAudiences } from '../lib/walkthrough';
 import { isTestUser } from '../lib/roles';
 import LibraryPracticeCard from '../components/learning/LibraryPracticeCard';
-import { loadPracticeCard, practiceAttemptPath, PracticeCaseError, startPracticeAttempt, type PracticeCard, type PracticeRole } from '../lib/practiceCases';
+import { loadPracticeCard, practiceAttemptPath, PracticeLockedError, startPracticeAttempt, type PracticeCard, type PracticeRole } from '../lib/practiceCases';
 import { loadPlaybackProgress, PlaybackReporter, supabasePlaybackSender, type PlaybackProgress } from '../lib/playbackEvidence';
 import { announcePracticeStarted, subscribePracticeChanges } from '../lib/practiceSync';
 import { usePlaybackEvidence } from '../components/learning/usePlaybackEvidence';
@@ -80,6 +80,8 @@ export default function StudentWalkthroughVideos() {
   // re-read the card so the server's gate can turn Locked into Start.
   const practiceRef = useRef(practice);
   practiceRef.current = practice;
+  const playbackRef = useRef(playback);
+  playbackRef.current = playback;
   const afterPlaybackFlush = useCallback(async () => {
     const next = await refreshPlayback();
     if (next?.complete && practiceRef.current?.state.kind === 'locked') void loadPractice();
@@ -141,14 +143,19 @@ export default function StudentWalkthroughVideos() {
 
   const startPractice = async (roomId: number, assignmentId: string) => {
     if (!user || !practiceRole) throw new Error('Not signed in.');
-    // Re-check first: another tab may already have started the attempt (open
-    // it instead of creating a second one) or the gate may be locked again.
-    const fresh = await loadPracticeCard(supabase, practiceRole, user.id);
-    setPractice(fresh);
-    if (fresh.state.kind === 'resume') return fresh.state.attemptId;
-    if (fresh.state.kind === 'locked') throw new PracticeCaseError('Watch all of the Learning Library videos to unlock this practice case.');
-    if (fresh.state.kind !== 'start') throw new PracticeCaseError('This practice case is not available right now.');
-    return startPracticeAttempt(supabase, { role: practiceRole, userId: user.id, schoolId: profile?.school_id ?? null, roomId, assignmentId });
+    // ONE server call per role decides replay / resume / gate / create
+    // atomically, so a stale Start in a second tab opens the same attempt
+    // (resumed:true) and a locked gate refuses without writing anything.
+    try {
+      const started = await startPracticeAttempt(supabase, { role: practiceRole, userId: user.id, schoolId: profile?.school_id ?? null, roomId, assignmentId });
+      return started.assignmentId;
+    } catch (startError) {
+      if (startError instanceof PracticeLockedError) {
+        // Show Locked right away; the card's onFailure re-reads the server card and coverage.
+        setPractice((card) => (card && card.state.kind !== 'unavailable' ? { ...card, state: { kind: 'locked', roomId, roomNumber: card.state.roomNumber, covered: playbackRef.current?.covered ?? null, total: playbackRef.current?.total ?? null } } : card));
+      }
+      throw startError;
+    }
   };
   // ONE shared practice card for the library (not per video). Test users open
   // /assignment/:id exactly as before; standard learners open the owned /practice/:id route.

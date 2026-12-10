@@ -12,7 +12,8 @@
  * migration) disables reporting for the page with one console warning.
  */
 
-export type PlaybackSegment = { start: number; end: number };
+/** `final`: the segment ends where playback reached the end of the video; kept even if very short. */
+export type PlaybackSegment = { start: number; end: number; final?: boolean };
 export type PlaybackReport = PlaybackSegment & { videoId: string; videoVersion: number };
 
 export const MAX_JUMP_SECONDS = 1.5;
@@ -20,6 +21,9 @@ export const MAX_PLAYBACK_RATE = 2;
 export const MAX_REPORT_SECONDS = 30;
 export const FLUSH_EVERY_SECONDS = 10;
 const MIN_SEGMENT_SECONDS = 0.25;
+/** A final (reached-the-end) segment only needs to be a real, positive interval. */
+const MIN_FINAL_SECONDS = 0.001;
+const longEnough = (segment: PlaybackSegment) => segment.end - segment.start >= (segment.final ? MIN_FINAL_SECONDS : MIN_SEGMENT_SECONDS);
 /** Slack for coarse timeupdate cadence when comparing media time to wall clock. */
 const WALL_SLACK_SECONDS = 0.75;
 
@@ -58,15 +62,28 @@ export class PlaybackSegmentTracker {
     this.open = null;
   }
 
-  /** Pause / ended: credit up to `t` (if it is a normal continuation) and close the segment. */
+  /** Pause: credit up to `t` (if it is a normal continuation) and close the segment. */
   stop(t: number | null, rate: number, wall: number) {
     if (this.open && t !== null) this.tick(t, rate, wall);
     this.close(false);
   }
 
-  private close(reopen: boolean) {
+  /**
+   * Ended: credit up to `t` (= currentTime at the end) and close the segment,
+   * keeping even a very short tail so the server sees playback reach the end.
+   * A jump into the end is still discarded (tick restarts the segment there).
+   */
+  end(t: number | null, rate: number, wall: number) {
+    if (this.open && t !== null) this.tick(t, rate, wall);
+    this.close(false, true);
+  }
+
+  private close(reopen: boolean, final = false) {
     const open = this.open;
-    if (open && open.last - open.start >= MIN_SEGMENT_SECONDS) this.done.push({ start: open.start, end: open.last });
+    if (open) {
+      const segment: PlaybackSegment = final ? { start: open.start, end: open.last, final } : { start: open.start, end: open.last };
+      if (longEnough(segment)) this.done.push(segment);
+    }
     this.open = reopen && open ? { start: open.last, last: open.last, lastWall: open.lastWall } : null;
   }
 
@@ -78,8 +95,10 @@ export class PlaybackSegmentTracker {
     this.close(true);
     const out: PlaybackSegment[] = [];
     for (const segment of this.done) {
-      for (let start = segment.start; segment.end - start >= MIN_SEGMENT_SECONDS; start += MAX_REPORT_SECONDS) {
-        out.push({ start: round(start), end: round(Math.min(segment.end, start + MAX_REPORT_SECONDS)) });
+      for (let start = segment.start; start < segment.end; start += MAX_REPORT_SECONDS) {
+        const end = Math.min(segment.end, start + MAX_REPORT_SECONDS);
+        const piece: PlaybackSegment = segment.final && end === segment.end ? { start: round(start), end: round(end), final: true } : { start: round(start), end: round(end) };
+        if (longEnough(piece)) out.push(piece);
       }
     }
     this.done = [];
@@ -176,7 +195,7 @@ export class PlaybackReporter {
 
   enqueue(reports: PlaybackReport[]) {
     if (this.disabled) return;
-    this.queue.push(...reports.filter((report) => report.end - report.start >= MIN_SEGMENT_SECONDS));
+    this.queue.push(...reports.filter(longEnough));
     if (this.queue.length > MAX_QUEUE) this.queue.splice(0, this.queue.length - MAX_QUEUE);
   }
 
@@ -213,7 +232,7 @@ export class PlaybackReporter {
     }
     if (result.kind === 'rejected') return;
     if (result.kind === 'retry' || (result.kind === 'ok' && !result.accepted)) { retry.push(report); return; }
-    if (result.acceptedEnd !== null && result.acceptedEnd < report.end - MIN_SEGMENT_SECONDS) {
+    if (result.acceptedEnd !== null && result.acceptedEnd < report.end - (report.final ? MIN_FINAL_SECONDS : MIN_SEGMENT_SECONDS)) {
       retry.push({ ...report, start: Math.max(report.start, result.acceptedEnd) });
     }
     this.recorded += 1;
@@ -221,7 +240,13 @@ export class PlaybackReporter {
   }
 }
 
-export type VideoPlaybackProgress = { videoId: string; videoVersion: number; title: string | null; required: boolean; covered: boolean };
+export type VideoPlaybackProgress = {
+  videoId: string; videoVersion: number; title: string | null; required: boolean; covered: boolean;
+  /** Server: playback reached the end (null = older server that does not report it). */
+  reachedEnd: boolean | null;
+  /** Counts toward the gate: covered and, when the server reports it, reached the end. */
+  watchedToEnd: boolean;
+};
 export type PlaybackProgress = { covered: number; total: number; complete: boolean; videos: VideoPlaybackProgress[] };
 
 /** Defensive parse of get_walkthrough_playback_progress(). */
@@ -232,13 +257,16 @@ export function parsePlaybackProgress(data: unknown): PlaybackProgress {
     if (!raw || typeof raw !== 'object') continue;
     const entry = raw as Record<string, unknown>;
     if (typeof entry.videoId !== 'string') continue;
+    const covered = entry.covered === true;
+    const reachedEnd = typeof entry.reachedEnd === 'boolean' ? entry.reachedEnd : null;
     videos.push({
       videoId: entry.videoId, videoVersion: Number(entry.videoVersion) || 0,
-      title: typeof entry.title === 'string' ? entry.title : null, required: entry.required !== false, covered: entry.covered === true,
+      title: typeof entry.title === 'string' ? entry.title : null, required: entry.required !== false, covered,
+      reachedEnd, watchedToEnd: covered && reachedEnd !== false,
     });
   }
   const total = Number.isInteger(row.total) ? (row.total as number) : videos.length;
-  const covered = Number.isInteger(row.covered) ? (row.covered as number) : videos.filter((video) => video.covered).length;
+  const covered = Number.isInteger(row.covered) ? (row.covered as number) : videos.filter((video) => video.watchedToEnd).length;
   return { covered, total, complete: row.complete === true && total > 0 && covered >= total, videos };
 }
 
