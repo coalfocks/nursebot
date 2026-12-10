@@ -3,14 +3,21 @@
 -- Contract: docs/learning-library-playback-gate-db.md
 --
 -- Room 101 Learning Library playback gate. A NEW practice-card attempt requires
--- server-recorded PLAYBACK coverage (>= 95 %) of EVERY current video (required
+-- server-recorded PLAYBACK coverage (>= 95 % AND playback reached the last 2 s)
+-- of EVERY current video (required
 -- and optional) of the learner's current published Library course, for both
 -- standard students and test users. Acknowledgment rows in walkthrough_progress
 -- are never read. Resuming an existing attempt is never gated.
+-- Durations: the gate fails closed while walkthrough_videos.duration_seconds is
+-- NULL. Apply supabase/scripts/20261210_set_library_video_durations.sql WITH
+-- this migration.
 -- Purely additive:
---   * new table  walkthrough_playback_coverage (RLS on, no client grants)
+--   * new tables walkthrough_playback_coverage, learning_library_test_room_attempts
+--                (RLS on, no client grants)
 --   * new funcs  record_walkthrough_playback(uuid, integer, numeric, numeric),
 --                get_walkthrough_playback_progress(),
+--                start_learning_library_test_room_practice(uuid) (test_user start/resume;
+--                creates through the UNCHANGED create_test_user_assignment_with_manual_snapshot),
 --                internal learning_library_playback_videos(uuid),
 --                internal learning_library_playback_gate(uuid)
 --   * replaced   get_learning_library_practice_card(),
@@ -32,6 +39,7 @@ create table public.walkthrough_playback_coverage (
   covered_seconds numeric not null default 0 check (covered_seconds >= 0),
   duration_seconds numeric not null check (duration_seconds > 0),
   covered_at timestamptz,
+  reached_end_at timestamptz,
   first_reported_at timestamptz not null default now(),
   last_reported_at timestamptz not null default now(),
   primary key (user_id, video_id, video_version)
@@ -98,6 +106,8 @@ revoke all on function public.learning_library_playback_gate(uuid) from public, 
 
 ---------------------------------------------------------------------------
 -- 3. record_walkthrough_playback: one played interval (seconds).
+--    Covered = merged coverage >= 95 % of duration AND some accepted report
+--    ended within the last 2 s (reached_end_at). Neither is ever unset.
 --    Anti-forgery: clamp to [0, duration]; credit <= 30 s per call and
 --    <= 2 x wall-clock seconds since the last accepted report (first report:
 --    <= 10 s); excess is truncated. Unknown duration fails closed.
@@ -122,6 +132,7 @@ declare
   cur_e numeric;
   iv record;
   total numeric := 0;
+  reached boolean;
 begin
   if actor is null then
     raise exception using errcode = '42501', message = 'PLAYBACK_AUTH_REQUIRED';
@@ -157,6 +168,7 @@ begin
     return jsonb_build_object('videoId', p_video_id, 'videoVersion', p_video_version, 'accepted', false,
       'acceptedStart', null, 'acceptedEnd', null,
       'coveredSeconds', coalesce(row_.covered_seconds, 0), 'durationSeconds', dur,
+      'reachedEnd', row_.reached_end_at is not null,
       'covered', row_.covered_at is not null);
   end if;
 
@@ -180,23 +192,27 @@ begin
   end loop;
   merged := merged || jsonb_build_array(jsonb_build_array(cur_s, cur_e));
   total := least(total + (cur_e - cur_s), dur);
+  reached := row_.reached_end_at is not null or e >= dur - 2;
 
   insert into public.walkthrough_playback_coverage as cov(
     user_id, video_id, video_version, watched_intervals, covered_seconds, duration_seconds,
-    covered_at, first_reported_at, last_reported_at)
+    covered_at, reached_end_at, first_reported_at, last_reported_at)
   values (actor, p_video_id, p_video_version, merged, total, dur,
-    case when total >= 0.95 * dur then now() end, now(), now())
+    case when total >= 0.95 * dur and reached then now() end,
+    case when reached then now() end, now(), now())
   on conflict (user_id, video_id, video_version) do update
     set watched_intervals = excluded.watched_intervals,
         covered_seconds = excluded.covered_seconds,
         duration_seconds = excluded.duration_seconds,
         covered_at = coalesce(cov.covered_at, excluded.covered_at),
+        reached_end_at = coalesce(cov.reached_end_at, excluded.reached_end_at),
         last_reported_at = excluded.last_reported_at
   returning * into row_;
 
   return jsonb_build_object('videoId', p_video_id, 'videoVersion', p_video_version, 'accepted', true,
     'acceptedStart', s, 'acceptedEnd', e,
     'coveredSeconds', row_.covered_seconds, 'durationSeconds', dur,
+    'reachedEnd', row_.reached_end_at is not null,
     'covered', row_.covered_at is not null);
 end;
 $$;
@@ -227,6 +243,7 @@ begin
            'videoId', v.video_id, 'videoVersion', v.video_version, 'title', v.title,
            'position', v.item_position, 'required', v.required,
            'covered', cov.covered_at is not null,
+           'reachedEnd', cov.reached_end_at is not null,
            'coveredSeconds', coalesce(cov.covered_seconds, 0),
            'durationSeconds', v.duration_seconds)
            order by v.item_position, v.video_id), '[]'::jsonb)
@@ -241,6 +258,64 @@ $$;
 revoke all on function public.get_walkthrough_playback_progress() from public, anon;
 grant execute on function public.get_walkthrough_playback_progress() to authenticated;
 ---------------------------------------------------------------------------
+-- 4a. Test Room Library attempts. Server-written marker (exact replay); the
+--     /practice/:id marker table is NOT used for test users.
+---------------------------------------------------------------------------
+create table public.learning_library_test_room_attempts (
+  assignment_id uuid primary key references public.student_room_assignments(id) on delete cascade,
+  test_user_id uuid not null,
+  room_id bigint not null,
+  created_at timestamptz not null default now()
+);
+comment on table public.learning_library_test_room_attempts is
+  'Marks a student_room_assignments row created by start_learning_library_test_room_practice() (Learning Library card, test_user). Server-written only; no client grants.';
+alter table public.learning_library_test_room_attempts enable row level security;
+revoke all on table public.learning_library_test_room_attempts from public, anon, authenticated;
+
+-- Card room for a test user (same rules the card's test_user branch applies).
+create or replace function public.learning_library_test_room_card_room(p_actor uuid)
+returns table (room_id bigint, room_number text)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select room.id, btrim(room.room_number)
+  from public.profiles learner
+  join public.learning_library_practice_card card on card.card_key = 'library' and card.enabled = true
+  join public.rooms room on room.id = card.room_id
+  where learner.id = p_actor and learner.role = 'test_user'
+    and btrim(room.room_number) <> '00' and room.id <> 113
+    and room.is_active is not false
+    and learner.school_id is not null
+    and (
+      room.school_id = learner.school_id
+      or room.available_school_ids = '{}'
+      or (room.available_school_ids is not null and learner.school_id = any(room.available_school_ids))
+    )
+    and room.patient_id is not null
+    and exists (select 1 from public.manual_mar_packets packet
+                where packet.room_id = room.id and packet.patient_id = room.patient_id)
+$$;
+revoke all on function public.learning_library_test_room_card_room(uuid) from public, anon, authenticated;
+
+-- Newest unfinished sandbox assignment of the test user in the room (resumable, never gated).
+create or replace function public.learning_library_test_room_open_attempt(p_actor uuid, p_room bigint)
+returns uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select a.id from public.student_room_assignments a
+  where a.student_id = p_actor and a.room_id = p_room and a.is_sandbox = true
+    and a.status is distinct from 'completed' and a.completed_at is null
+  order by a.created_at desc, a.id desc
+  limit 1
+$$;
+revoke all on function public.learning_library_test_room_open_attempt(uuid, bigint) from public, anon, authenticated;
+
+---------------------------------------------------------------------------
 -- 4. get_learning_library_practice_card(): what the caller's card shows.
 --    student   -> server eligibility + own open/completed card-room attempts,
 --                 plus own unfinished practice attempts in OTHER rooms (e.g.
@@ -248,8 +323,8 @@ grant execute on function public.get_walkthrough_playback_progress() to authenti
 --                 reachable from the Library.
 --    test_user -> the configured room only if it is enabled, active, not
 --                 Room 00, has a published packet and is inside the Test Room
---                 school scope; the client then uses the unchanged Test Room
---                 chain (RLS reads + create_test_user_assignment_with_manual_snapshot).
+--                 school scope; the client starts/resumes it through
+--                 start_learning_library_test_room_practice(uuid).
 --    others    -> {"available": false}.
 ---------------------------------------------------------------------------
 create or replace function public.get_learning_library_practice_card()
@@ -278,38 +353,24 @@ begin
   end if;
 
   if learner.role = 'test_user' then
-    select room.id, btrim(room.room_number) into target_room, target_number
-    from public.learning_library_practice_card card
-    join public.rooms room on room.id = card.room_id
-    where card.card_key = 'library' and card.enabled = true
-      and btrim(room.room_number) <> '00' and room.id <> 113
-      and room.is_active is not false
-      and learner.school_id is not null
-      and (
-        room.school_id = learner.school_id
-        or room.available_school_ids = '{}'
-        or (room.available_school_ids is not null and learner.school_id = any(room.available_school_ids))
-      )
-      and room.patient_id is not null
-      and exists (select 1 from public.manual_mar_packets packet
-                  where packet.room_id = room.id and packet.patient_id = room.patient_id);
+    select r.room_id, r.room_number into target_room, target_number
+    from public.learning_library_test_room_card_room(actor) r;
     if target_room is null then
       return jsonb_build_object('role', 'test_user', 'available', false,
         'roomId', target_room, 'roomNumber', target_number);
     end if;
     -- Playback gate (new starts only): an unfinished sandbox attempt of the
-    -- caller in the room is resumable and is never gated.
+    -- caller in the room is resumable and is never gated. Same rule as
+    -- start_learning_library_test_room_practice (learning_library_test_room_open_attempt).
     playback := public.learning_library_playback_gate(actor);
-    if not (playback->>'complete')::boolean
-       and not exists (select 1 from public.student_room_assignments a
-                       where a.student_id = actor and a.room_id = target_room and a.is_sandbox = true
-                         and a.status is distinct from 'completed' and a.completed_at is null) then
+    open_id := public.learning_library_test_room_open_attempt(actor, target_room);
+    if not (playback->>'complete')::boolean and open_id is null then
       return jsonb_build_object('role', 'test_user', 'available', false, 'locked', true,
-        'roomId', target_room, 'roomNumber', target_number,
+        'roomId', target_room, 'roomNumber', target_number, 'openAttemptId', null,
         'playback', jsonb_build_object('covered', playback->'covered', 'total', playback->'total'));
     end if;
     return jsonb_build_object('role', 'test_user', 'available', true, 'locked', false,
-      'roomId', target_room, 'roomNumber', target_number,
+      'roomId', target_room, 'roomNumber', target_number, 'openAttemptId', open_id,
       'playback', jsonb_build_object('covered', playback->'covered', 'total', playback->'total'));
   end if;
 
@@ -493,3 +554,93 @@ end;
 $$;
 revoke all on function public.start_learning_library_practice_card(uuid) from public, anon;
 grant execute on function public.start_learning_library_practice_card(uuid) to authenticated;
+
+
+---------------------------------------------------------------------------
+-- 6. start_learning_library_test_room_practice(attempt id) - test users.
+--    replay (same id, this path) -> resume (any unfinished sandbox attempt in
+--    the card room; NO gate) -> gate -> create through the UNCHANGED
+--    create_test_user_assignment_with_manual_snapshot (same snapshot
+--    semantics as Test Rooms) + marker. Per-user advisory lock first, so two
+--    tabs get exactly one attempt.
+---------------------------------------------------------------------------
+create or replace function public.start_learning_library_test_room_practice(p_attempt_id uuid)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  actor uuid := auth.uid();
+  learner_role text;
+  target_room bigint;
+  target_number text;
+  open_id uuid;
+  existing public.student_room_assignments%rowtype;
+  marker public.learning_library_test_room_attempts%rowtype;
+  case_version text;
+  created jsonb;
+begin
+  if actor is null then
+    raise exception using errcode = '42501', message = 'PRACTICE_AUTH_REQUIRED';
+  end if;
+  if p_attempt_id is null then
+    raise exception using errcode = '22023', message = 'PRACTICE_REQUEST_INVALID';
+  end if;
+  select role into learner_role from public.profiles where id = actor;
+  if learner_role is distinct from 'test_user' then
+    raise exception using errcode = '42501', message = 'PRACTICE_TEST_USER_REQUIRED';
+  end if;
+
+  -- One start per learner at a time (double clicks, two tabs).
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('llpc:' || actor::text, 0));
+
+  -- Replay of a previous (possibly lost-response) call with the same id.
+  select * into existing from public.student_room_assignments where id = p_attempt_id;
+  if found then
+    select * into marker from public.learning_library_test_room_attempts where assignment_id = p_attempt_id;
+    if not found or existing.student_id is distinct from actor or marker.test_user_id is distinct from actor then
+      raise exception using errcode = '42501', message = 'PRACTICE_ATTEMPT_MISMATCH';
+    end if;
+    return jsonb_build_object('assignmentId', existing.id, 'roomId', existing.room_id,
+      'roomNumber', (select btrim(r.room_number) from public.rooms r where r.id = existing.room_id),
+      'created', false, 'resumed', false, 'replayed', true);
+  end if;
+
+  select r.room_id, r.room_number into target_room, target_number
+  from public.learning_library_test_room_card_room(actor) r;
+  if target_room is null then
+    raise exception using errcode = '42501', message = 'PRACTICE_NOT_AVAILABLE';
+  end if;
+
+  open_id := public.learning_library_test_room_open_attempt(actor, target_room);
+  if open_id is not null then
+    return jsonb_build_object('assignmentId', open_id, 'roomId', target_room, 'roomNumber', target_number,
+      'created', false, 'resumed', true, 'replayed', false);
+  end if;
+
+  if not (public.learning_library_playback_gate(actor)->>'complete')::boolean then
+    raise exception using errcode = '42501', message = 'PRACTICE_PLAYBACK_INCOMPLETE';
+  end if;
+
+  case_version := public.get_mar_eligible_case_version(target_room::integer)->>'caseVersion';
+  if nullif(btrim(case_version), '') is null then
+    raise exception using errcode = '42501', message = 'PRACTICE_NOT_AVAILABLE';
+  end if;
+  created := public.create_test_user_assignment_with_manual_snapshot(
+    p_attempt_id, target_room::integer, case_version, now(), now(), null);
+  if created->>'assignmentId' is distinct from p_attempt_id::text or (created->>'replayed')::boolean then
+    raise exception using errcode = 'P0001', message = 'PRACTICE_SNAPSHOT_NOT_MATERIALIZED';
+  end if;
+
+  insert into public.learning_library_test_room_attempts(assignment_id, test_user_id, room_id)
+  values (p_attempt_id, actor, target_room);
+
+  return jsonb_build_object('assignmentId', p_attempt_id, 'roomId', target_room, 'roomNumber', target_number,
+    'created', true, 'resumed', false, 'replayed', false,
+    'caseVersion', created->>'caseVersion', 'packetRevision', (created->>'packetRevision')::integer);
+end;
+$$;
+revoke all on function public.start_learning_library_test_room_practice(uuid) from public, anon;
+grant execute on function public.start_learning_library_test_room_practice(uuid) to authenticated;

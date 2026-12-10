@@ -2,7 +2,9 @@
 -- Restores get_learning_library_practice_card() and
 -- start_learning_library_practice_card(uuid) exactly as in 20261209230000
 -- (bodies + grants) and drops the playback objects. Idempotent.
--- NOTE: drops walkthrough_playback_coverage (recorded playback is lost).
+-- NOTE: drops walkthrough_playback_coverage (recorded playback is lost) and
+-- learning_library_test_room_attempts (markers only; the assignments stay).
+drop function if exists public.start_learning_library_test_room_practice(uuid);
 drop function if exists public.get_walkthrough_playback_progress();
 drop function if exists public.record_walkthrough_playback(uuid, integer, numeric, numeric);
 ---------------------------------------------------------------------------
@@ -222,3 +224,6 @@ grant execute on function public.start_learning_library_practice_card(uuid) to a
 drop function if exists public.learning_library_playback_gate(uuid);
 drop function if exists public.learning_library_playback_videos(uuid);
 drop table if exists public.walkthrough_playback_coverage;
+drop function if exists public.learning_library_test_room_open_attempt(uuid, bigint);
+drop function if exists public.learning_library_test_room_card_room(uuid);
+drop table if exists public.learning_library_test_room_attempts;
