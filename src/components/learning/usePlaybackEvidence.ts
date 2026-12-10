@@ -54,8 +54,10 @@ export function usePlaybackEvidence(
     const onSeeked = guard(() => { const t = time(); if (!element.paused && t !== null) tracker.play(t, now()); });
     const onRateChange = guard(() => { if (element.playbackRate > MAX_PLAYBACK_RATE) tracker.interrupt(); });
     const onStop = guard(() => { tracker.stop(time(), element.playbackRate, now()); flush(); });
-    const onHide = guard(() => { if (document.visibilityState === 'hidden') { tracker.stop(time(), element.playbackRate, now()); flush(true); if (!element.paused) tracker.play(time() ?? 0, now()); } });
-    const onPageHide = guard(() => { tracker.stop(time(), element.playbackRate, now()); flush(true); });
+    // Keepalive flush; if the media keeps playing (background tab, bfcache) continue from here.
+    const flushNow = () => { tracker.stop(time(), element.playbackRate, now()); flush(true); const t = time(); if (!element.paused && t !== null) tracker.play(t, now()); };
+    const onHide = guard(() => { if (document.visibilityState === 'hidden') flushNow(); });
+    const onPageHide = guard(flushNow);
 
     const mediaEvents: Array<[string, () => void]> = [
       ['playing', onPlaying], ['timeupdate', onTimeUpdate], ['seeking', onSeeking], ['seeked', onSeeked],

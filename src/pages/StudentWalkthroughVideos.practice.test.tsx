@@ -20,7 +20,9 @@ const course = { id: 'c1', version: 1, title: 'Test Room Learning Library', desc
 
 type Rpc = (name: string, args: unknown) => { data: unknown; error: { message: string; code?: string } | null };
 const missingFunction: Rpc = (name) => ({ data: null, error: { message: `Could not find the function public.${name} in the schema cache`, code: 'PGRST202' } });
-const testRoomRpc = (card: Record<string, unknown> = { role: 'test_user', available: true, roomId: ROOM_101, roomNumber: '101' }): Rpc => (name, args) => {
+const fullCoverage = { covered: 7, total: 7, complete: true, videos: [] };
+const testRoomRpc = (card: Record<string, unknown> = { role: 'test_user', available: true, locked: false, roomId: ROOM_101, roomNumber: '101' }): Rpc => (name, args) => {
+  if (name === 'get_walkthrough_playback_progress') return { data: fullCoverage, error: null };
   if (name === 'get_learning_library_practice_card') return { data: card, error: null };
   if (name === 'get_mar_eligible_case_version') return { data: { caseVersion: 'room-101-mar-v1' }, error: null };
   if (name === 'get_manual_mar_readiness') return { data: { ready: true, available: true }, error: null };
@@ -28,7 +30,8 @@ const testRoomRpc = (card: Record<string, unknown> = { role: 'test_user', availa
   return { data: null, error: { message: `unexpected rpc ${name}` } };
 };
 const studentRpc = (card: Record<string, unknown>): Rpc => (name, args) => {
-  if (name === 'get_learning_library_practice_card') return { data: { role: 'student', earlierAttempts: [], ...card }, error: null };
+  if (name === 'get_walkthrough_playback_progress') return { data: fullCoverage, error: null };
+  if (name === 'get_learning_library_practice_card') return { data: { role: 'student', earlierAttempts: [], locked: false, ...card }, error: null };
   if (name === 'start_learning_library_practice_card') return { data: { assignmentId: (args as { p_attempt_id: string }).p_attempt_id, created: true }, error: null };
   return { data: null, error: { message: `unexpected rpc ${name}` } };
 };
@@ -128,7 +131,7 @@ describe('Learning Library: single shared practice card (mocked RPC/RLS)', () =>
 
   it('server refusal on start shows an error with retry and re-checks availability', async () => {
     const rpc: Rpc = (name) => name === 'get_learning_library_practice_card'
-      ? { data: { role: 'student', available: true, roomId: ROOM_101, roomNumber: '101' }, error: null }
+      ? { data: { role: 'student', available: true, locked: false, roomId: ROOM_101, roomNumber: '101' }, error: null }
       : { data: null, error: { message: 'PRACTICE_NOT_AVAILABLE' } };
     const mock = setup('student', rpc);
     fireEvent.click(await waitFor(() => within(card()).getByRole('button', { name: 'Start practice' })));
@@ -140,8 +143,10 @@ describe('Learning Library: single shared practice card (mocked RPC/RLS)', () =>
     const mock = setup('test_user', testRoomRpc());
     fireEvent.click(await waitFor(() => within(card()).getByRole('button', { name: 'Start practice' })));
     await waitFor(() => expect(screen.getByTestId('landed')).toHaveTextContent(/^assignment:/));
-    expect(mock.rpcLog.map((c) => c.name)).toEqual(['get_learning_library_practice_card', 'get_mar_eligible_case_version', 'get_manual_mar_readiness', 'create_test_user_assignment_with_manual_snapshot']);
-    expect((mock.rpcLog[1].args as { p_room_id: number }).p_room_id).toBe(ROOM_101);
+    // card load, then a fresh card re-check right before starting (no duplicate attempt across tabs), then the Test Room chain
+    const calls = mock.rpcLog.filter((c) => c.name !== 'get_walkthrough_playback_progress');
+    expect(calls.map((c) => c.name)).toEqual(['get_learning_library_practice_card', 'get_learning_library_practice_card', 'get_mar_eligible_case_version', 'get_manual_mar_readiness', 'create_test_user_assignment_with_manual_snapshot']);
+    expect((calls[2].args as { p_room_id: number }).p_room_id).toBe(ROOM_101);
     expect(mock.rpcLog.some((c) => c.name.startsWith('start_learning_library'))).toBe(false);
   });
 

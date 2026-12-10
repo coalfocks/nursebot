@@ -7,12 +7,14 @@
  */
 const CHANNEL = 'learning-library-practice';
 const STORAGE_KEY = 'learning-library-practice-started';
+/** BroadcastChannel also delivers to other channel objects in the SAME tab; ignore our own messages. */
+const TAB_ID = Math.random().toString(36).slice(2);
 
 export function announcePracticeStarted() {
   try {
     if (typeof BroadcastChannel !== 'undefined') {
       const channel = new BroadcastChannel(CHANNEL);
-      channel.postMessage('started');
+      channel.postMessage({ kind: 'started', from: TAB_ID });
       channel.close();
     }
   } catch { /* best effort */ }
@@ -25,7 +27,7 @@ export function subscribePracticeChanges(onChange: () => void): () => void {
   try {
     if (typeof BroadcastChannel !== 'undefined') {
       channel = new BroadcastChannel(CHANNEL);
-      channel.onmessage = () => onChange();
+      channel.onmessage = (event: MessageEvent) => { if ((event.data as { from?: string } | null)?.from !== TAB_ID) onChange(); };
     }
   } catch { channel = null; }
   const onStorage = (event: StorageEvent) => { if (event.key === STORAGE_KEY) onChange(); };
