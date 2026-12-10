@@ -42,7 +42,11 @@ insert into public.profiles(id, role, school_id, learner_program) values
   ('00000000-0000-0000-0000-0000000000e1', 'student',   '11111111-1111-1111-1111-111111111111', 'medical'),  -- S1 main path
   ('00000000-0000-0000-0000-0000000000e2', 'student',   '11111111-1111-1111-1111-111111111111', 'medical'),  -- S2 race
   ('00000000-0000-0000-0000-0000000000e3', 'student',   '11111111-1111-1111-1111-111111111111', 'medical'),  -- S3 ack-only
-  ('00000000-0000-0000-0000-0000000000e4', 'test_user', '11111111-1111-1111-1111-111111111111', 'medical');  -- T2
+  ('00000000-0000-0000-0000-0000000000e4', 'test_user', '11111111-1111-1111-1111-111111111111', 'medical'),  -- T2
+  ('00000000-0000-0000-0000-0000000000e5', 'student',   '11111111-1111-1111-1111-111111111111', 'medical'),  -- S5 reached-end rules
+  ('00000000-0000-0000-0000-0000000000e6', 'test_user', '11111111-1111-1111-1111-111111111111', 'medical'),  -- T3 locked start
+  ('00000000-0000-0000-0000-0000000000e7', 'test_user', '11111111-1111-1111-1111-111111111111', 'medical'),  -- T4 regular Test Room attempt
+  ('00000000-0000-0000-0000-0000000000e8', 'test_user', '11111111-1111-1111-1111-111111111111', 'medical');  -- T5 race
 -- Legacy acknowledgment "completions" (synthetic 0..duration) for S3 and T2: must NOT satisfy the gate.
 insert into public.walkthrough_progress(user_id, video_id, video_version, position_seconds, watched_intervals, completion_method, completed_at, last_activity_at)
 select u, v.video_id, 1, 40, '[{"start":0,"end":40}]', 'acknowledgment', now() - interval '30 days', now() - interval '30 days'
@@ -53,7 +57,7 @@ create function llpg_test.rows_digest() returns text language plpgsql as $$
 declare t text; acc text := ''; part text;
 begin
   for t in select c.relname from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
-             and c.relname <> 'walkthrough_playback_coverage' order by c.relname loop
+             and c.relname not in ('walkthrough_playback_coverage', 'learning_library_test_room_attempts') order by c.relname loop
     execute format('select coalesce(md5(string_agg(x::text, ''|'' order by x::text)), '''') from public.%I x', t) into part;
     acc := acc || t || ':' || part || ';';
   end loop;
@@ -64,15 +68,16 @@ create function llpg_test.objects_digest() returns text language sql as $$
     select 'fn ' || p.oid::regprocedure::text || ' ' || pg_get_functiondef(p.oid) || ' acl=' || coalesce(p.proacl::text, '')
       from pg_proc p where p.pronamespace = 'public'::regnamespace
        and p.proname not in ('get_learning_library_practice_card', 'start_learning_library_practice_card',
-         'record_walkthrough_playback', 'get_walkthrough_playback_progress', 'learning_library_playback_videos', 'learning_library_playback_gate')
+         'record_walkthrough_playback', 'get_walkthrough_playback_progress', 'learning_library_playback_videos', 'learning_library_playback_gate',
+         'start_learning_library_test_room_practice', 'learning_library_test_room_card_room', 'learning_library_test_room_open_attempt')
     union all select 'pol ' || tablename || '.' || policyname || ' ' || cmd || ' ' || roles::text || ' ' || coalesce(qual, '') || ' ' || coalesce(with_check, '')
       from pg_policies where schemaname = 'public'
     union all select 'trg ' || pg_get_triggerdef(t.oid) from pg_trigger t join pg_class c on c.oid = t.tgrelid
       where c.relnamespace = 'public'::regnamespace and not t.tgisinternal
     union all select 'acl ' || c.relname || ' ' || coalesce(c.relacl::text, '') from pg_class c
-      where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and c.relname <> 'walkthrough_playback_coverage'
+      where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and c.relname not in ('walkthrough_playback_coverage', 'learning_library_test_room_attempts')
     union all select 'col ' || table_name || '.' || column_name || ' ' || data_type || ' ' || coalesce(column_default, '') || ' ' || is_nullable
-      from information_schema.columns where table_schema = 'public' and table_name <> 'walkthrough_playback_coverage'
+      from information_schema.columns where table_schema = 'public' and table_name not in ('walkthrough_playback_coverage', 'learning_library_test_room_attempts')
   ) s(x)
 $$;
 -- Card function definitions + grants as shipped by 20261209230000 (rollback must restore them).
