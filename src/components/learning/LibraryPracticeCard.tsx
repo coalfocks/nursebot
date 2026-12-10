@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
-import { ClipboardList, Loader2, Play, RefreshCw, RotateCcw } from 'lucide-react';
+import { ClipboardList, Loader2, Lock, Play, RefreshCw, RotateCcw } from 'lucide-react';
 import { PracticeCaseError, type PracticeCard } from '../../lib/practiceCases';
+import type { PlaybackProgress } from '../../lib/playbackEvidence';
 
 export const PRACTICE_CARD_TITLE = 'Beginner practice case';
 export const PRACTICE_CARD_UNAVAILABLE_MESSAGE = 'The beginner practice case is not available yet. Check back soon. Your assigned cases are not affected.';
@@ -14,11 +15,19 @@ type Props = {
   onStart: (roomId: number, assignmentId: string) => Promise<string>;
   onOpen: (assignmentId: string) => void;
   onFailure?: () => void;
+  /** Called after a NEW attempt was started (so other tabs can switch to Resume). */
+  onStarted?: (assignmentId: string) => void;
+  /** Fresh per-video playback coverage for the locked state (null = unknown). */
+  progress?: PlaybackProgress | null;
+  displayTitle?: (title: string) => string;
   newId?: () => string;
 };
 
+export const lockedCopy = (total: number | null, includesOptional: boolean) =>
+  `Watch all ${total ?? ''}${total ? ' ' : ''}videos${includesOptional ? ', including the optional lesson,' : ''} to unlock this practice case.`;
+
 /** The single shared Learning Library practice card (not tied to any video). */
-export default function LibraryPracticeCard({ card, loadError, onRetryLoad, onStart, onOpen, onFailure, newId = () => crypto.randomUUID() }: Props) {
+export default function LibraryPracticeCard({ card, loadError, onRetryLoad, onStart, onOpen, onFailure, onStarted, progress = null, displayTitle = (title) => title, newId = () => crypto.randomUUID() }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pendingId = useRef<string | null>(null);
@@ -26,13 +35,14 @@ export default function LibraryPracticeCard({ card, loadError, onRetryLoad, onSt
   const roomNumber = state && state.kind !== 'unavailable' ? state.roomNumber : null;
 
   const run = async () => {
-    if (busy || !state || state.kind === 'unavailable') return;
+    if (busy || !state || state.kind === 'unavailable' || state.kind === 'locked') return;
     setBusy(true); setError('');
     try {
       if (state.kind === 'resume') { onOpen(state.attemptId); return; }
       pendingId.current = pendingId.current ?? newId();
       const id = await onStart(state.roomId, pendingId.current);
       pendingId.current = null;
+      onStarted?.(id);
       onOpen(id);
     } catch (err) {
       setError(err instanceof PracticeCaseError ? err.message : 'The practice case could not be opened.');
@@ -49,6 +59,19 @@ export default function LibraryPracticeCard({ card, loadError, onRetryLoad, onSt
     body = <p className="mt-3 text-sm text-slate-500" role="status"><Loader2 className="mr-1 inline h-4 w-4 animate-spin" aria-hidden="true" />Checking practice case…</p>;
   } else if (state.kind === 'unavailable') {
     body = <p className="mt-3 rounded-md border border-dashed border-slate-300 bg-slate-50 p-3 text-sm text-slate-600" role="note">{PRACTICE_CARD_UNAVAILABLE_MESSAGE}</p>;
+  } else if (state.kind === 'locked') {
+    const fresh = progress && progress.total > 0 ? progress : null;
+    const total = fresh?.total ?? state.total;
+    const covered = fresh?.covered ?? state.covered;
+    const remaining = fresh?.videos.filter((video) => !video.covered) ?? [];
+    const includesOptional = Boolean(fresh?.videos.some((video) => !video.required));
+    body = <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950" role="note" data-testid="practice-locked">
+      <p className="font-semibold"><Lock className="mr-1 inline h-4 w-4" aria-hidden="true" />{lockedCopy(total, includesOptional)}</p>
+      {total ? <p className="mt-1" data-testid="practice-locked-count">{covered ?? 0} of {total} watched</p> : null}
+      {remaining.length > 0 && <div className="mt-2"><p className="text-xs font-semibold uppercase tracking-wide text-amber-800">Still to watch</p>
+        <ul className="mt-1 list-disc pl-5" aria-label="Videos still to watch">{remaining.map((video) => <li key={`${video.videoId}-${video.videoVersion}`}>{video.title ? displayTitle(video.title) : 'Untitled video'}{video.required ? '' : ' (optional)'}</li>)}</ul></div>}
+      <p className="mt-2 text-xs text-amber-900">A video counts once you have played it through. Marking a video complete does not unlock practice.</p>
+    </div>;
   } else {
     const resume = state.kind === 'resume';
     body = <div className="mt-4 flex flex-col items-start gap-2">

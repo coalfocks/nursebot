@@ -28,6 +28,8 @@ export type PracticeAttempt = {
 
 export type PracticeCardState =
   | { kind: 'unavailable' }
+  /** Room is eligible but the learner has not yet played every current video (server gate). */
+  | { kind: 'locked'; roomId: number; roomNumber: string | null; covered: number | null; total: number | null }
   | { kind: 'resume'; roomId: number; roomNumber: string | null; attemptId: string }
   | { kind: 'start'; roomId: number; roomNumber: string | null; completedAttempts: number };
 
@@ -53,6 +55,18 @@ const isMissingFunction = (error: { message?: string; code?: string } | null) =>
 
 const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null);
 
+/**
+ * Playback gate (migration 20261210200000): the card RPC adds `locked` and
+ * `playback: {covered,total}`. A server without the gate omits `locked`; then
+ * Start is never offered (fails closed) but an open attempt still resumes.
+ */
+function gateOf(card: Record<string, unknown>): { locked: boolean; known: boolean; covered: number | null; total: number | null } {
+  const playback = (card.playback && typeof card.playback === 'object' ? card.playback : {}) as Record<string, unknown>;
+  const count = (value: unknown) => (Number.isInteger(value) && (value as number) >= 0 ? (value as number) : null);
+  const known = typeof card.locked === 'boolean';
+  return { locked: card.locked === true, known, covered: count(playback.covered), total: count(playback.total) };
+}
+
 function parseEarlier(value: unknown): EarlierPracticeAttempt[] {
   if (!Array.isArray(value)) return [];
   const out: EarlierPracticeAttempt[] = [];
@@ -74,11 +88,17 @@ export function parseStudentCard(data: unknown): PracticeCard {
   const earlierAttempts = parseEarlier(card.earlierAttempts);
   const roomId = Number(card.roomId);
   const roomNumber = text(card.roomNumber);
+  const gate = gateOf(card);
+  const open = text(card.openAttemptId);
+  if (gate.locked && Number.isInteger(roomId) && !isRoom00({ id: roomId, room_number: roomNumber })) {
+    if (open) return { state: { kind: 'resume', roomId, roomNumber, attemptId: open }, earlierAttempts };
+    return { state: { kind: 'locked', roomId, roomNumber, covered: gate.covered, total: gate.total }, earlierAttempts };
+  }
   if (card.available !== true || !Number.isInteger(roomId) || isRoom00({ id: roomId, room_number: roomNumber })) {
     return { state: { kind: 'unavailable' }, earlierAttempts };
   }
-  const open = text(card.openAttemptId);
   if (open) return { state: { kind: 'resume', roomId, roomNumber, attemptId: open }, earlierAttempts };
+  if (!gate.known) return { state: { kind: 'unavailable' }, earlierAttempts };
   return { state: { kind: 'start', roomId, roomNumber, completedAttempts: Number(card.completedAttempts) || 0 }, earlierAttempts };
 }
 
@@ -106,6 +126,11 @@ export async function loadPracticeCard(client: Client, role: PracticeRole, userI
 
   const card = (result.data ?? {}) as Record<string, unknown>;
   const roomId = Number(card.roomId);
+  const gate = gateOf(card);
+  // Locked (server says no open sandbox attempt in the room and coverage is incomplete).
+  if (gate.locked && Number.isInteger(roomId) && !isRoom00({ id: roomId, room_number: text(card.roomNumber) })) {
+    return { state: { kind: 'locked', roomId, roomNumber: text(card.roomNumber), covered: gate.covered, total: gate.total }, earlierAttempts: [] };
+  }
   if (card.available !== true || !Number.isInteger(roomId) || roomId === ROOM_00_ID) return UNAVAILABLE_CARD;
   const rooms: QueryResult<Array<{ id: number; room_number: string | null; is_active: boolean | null }>> = await client
     .from('rooms').select('id, room_number, is_active').eq('id', roomId);
@@ -121,6 +146,9 @@ export async function loadPracticeCard(client: Client, role: PracticeRole, userI
   const roomNumber = text(room.room_number);
   const open = rows.find((attempt) => !isCompletedAttempt(attempt));
   if (open) return { state: { kind: 'resume', roomId, roomNumber, attemptId: open.id }, earlierAttempts: [] };
+  // The Test Room creation chain is not gated server-side: Start only when the
+  // server explicitly reports the gate as open.
+  if (!gate.known) return UNAVAILABLE_CARD;
   return { state: { kind: 'start', roomId, roomNumber, completedAttempts: rows.length }, earlierAttempts: [] };
 }
 
@@ -171,6 +199,7 @@ export async function startPracticeAttempt(client: Client, ctx: StartContext): P
   });
   const startedId = typeof started.data?.assignmentId === 'string' ? started.data.assignmentId : '';
   if (started.error || !startedId) {
+    if (/PRACTICE_PLAYBACK_INCOMPLETE/.test(started.error?.message ?? '')) throw new PracticeCaseError('Watch all of the Learning Library videos to unlock this practice case.');
     if (/PRACTICE_NOT_AVAILABLE/.test(started.error?.message ?? '')) throw new PracticeCaseError('This practice case is not available right now.');
     throw new PracticeCaseError('The practice case could not be started.');
   }
