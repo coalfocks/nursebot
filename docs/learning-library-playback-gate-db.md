@@ -6,7 +6,7 @@ Migration `supabase/migrations/20261210200000_learning_library_playback_gate.sql
 
 ## `record_walkthrough_playback(p_video_id uuid, p_video_version integer, p_start numeric, p_end numeric) → jsonb`
 Report one interval of the video that the learner actually played, in seconds. Send only contiguous played ranges. When the learner seeks, end the current range and start a new one at the new position.
-- Clamped to `[0, duration]`. Each call credits at most **30 s**, and at most `2 × (wall-clock seconds since the last accepted report)` (allows up to 2x playback rate). The first report for a video gets only the 30 s cap. Any excess is **truncated**, not raised. Continue from `acceptedEnd`.
+- Clamped to `[0, duration]`. Each call credits at most **30 s**, and at most `2 × (wall-clock seconds since the last accepted report)` (allows up to 2x playback rate). The first report for a video credits at most **10 s** (no previous report to measure time from). Any excess is **truncated**, not raised. Continue from `acceptedEnd`.
 - Overlaps are merged. `covered` turns true only when BOTH hold: merged coverage reaches **95 %** of `duration_seconds`, **and** playback reached the end (some accepted report had `acceptedEnd >= duration - 2 s`, stored once as `reached_end_at`). Seeking to the last seconds without 95 % stays uncovered; 95 % without ever reaching the end stays uncovered. Once true it never turns false again (neither does `reachedEnd`).
 - Client: always send the final range on `ended` (e.g. `[lastPos, duration]`), otherwise the lesson cannot reach the end.
 - Suggested client cadence: report `[lastPos, currentTime]` every ~5–10 s of playback and on pause/ended.
@@ -49,7 +49,7 @@ Every existing key and value stays the same, with one exception. When the room i
 The order is unchanged: replay (same id) → resume (open attempt; **no gate**) → **gate** → create. When the gate fails, it raises **42501 `PRACTICE_PLAYBACK_INCOMPLETE`** and writes nothing. Two sessions starting after unlock still produce exactly one attempt: the second call returns `resumed:true` with the same `assignmentId`. All other errors and return shapes are unchanged.
 
 ## `start_learning_library_test_room_practice(p_attempt_id uuid) → jsonb` (new, test_user only)
-Test Room learners start/resume the Library card **only** through this RPC (do not call `create_test_user_assignment_with_manual_snapshot` from the Library card any more; Test Rooms keep using it unchanged). Generate `p_attempt_id` once per click and reuse it on retry.
+Test Room learners start/resume the Library card **only** through this RPC (do not call `create_test_user_assignment_with_manual_snapshot` from the Library card any more; Test Rooms keep using it unchanged). Generate `p_attempt_id` once per click and reuse it on retry. Known limit (accepted, out of scope): a test user can still create a Test Room attempt in the same room through the regular Test Rooms page, which stays ungated; the Library then resumes that attempt.
 
 Order (per-user advisory xact lock taken before the resume check):
 1. **replay**: `p_attempt_id` was already created by this RPC for the caller → `replayed:true`, same attempt (even if finished since).
@@ -76,6 +76,8 @@ Errors (`error.message`):
 | 42501 | `PRACTICE_NOT_AVAILABLE` | no enabled card room for the caller (same rules as the card's test_user branch) |
 | 42501 | `PRACTICE_PLAYBACK_INCOMPLETE` | gate failed (only for a new attempt) |
 | P0001 | `MAR_*` | passed through from the unchanged create chain (e.g. packet not published) |
+
+Tests: `supabase/tests/run-learning-library-playback-gate.sh` (scratch PG) covers the locked refusal (nothing written), two-session race (one attempt), ungated resume, replay, mismatch, the unchanged regular chain, reached-end rules, the durations script (refusals, idempotency, down) and grants.
 
 Card attempts are recorded in a new server-only table `learning_library_test_room_attempts` (no client grants) so replay is exact; the `/practice/:id` marker table is not used for test users.
 
