@@ -6,39 +6,13 @@ import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
 import { useAuthStore } from '../stores/authStore';
 import { hasAdminAccess, isSuperAdmin } from '../lib/roles';
 import { supabase } from '../lib/supabase';
-import { buildAnalyticsSelect, CASE_START_UNAVAILABLE_NOTICE, describeAnalyticsLoadError, isMissingCaseStartColumn } from '../lib/analyticsQuery';
+import { CASE_START_UNAVAILABLE_NOTICE, describeAnalyticsLoadError } from '../lib/analyticsQuery';
+import { dedupeByAssignmentId, fetchAnalyticsAttempts, mapAnalyticsRecord, specialtyIdsFor, type AnalyticsFetchClient } from '../lib/analyticsFetch';
 import { normalizeThemeMinimum, THEME_MINIMUM_OPTIONS, buildLearnerOverview, safetyFlagFor, computeDashboardMetrics, computeGroupedAnalytics, extractRecurringBehaviorThemes, extractRubricComponentThemes, isAssessed, type AnalyticsRow } from '../lib/analyticsMetrics';
 import { ANALYTICS_PATH, ANALYTICS_STATUSES, buildAttemptReviewPath, DEFAULT_ANALYTICS_SCOPE, describeAnalyticsScope, effectiveFromDate, filterAnalyticsRows, formatScopeDescription, parseAnalyticsScope, serializeAnalyticsScope, TIME_SCOPE_LABELS, TIME_SCOPES, type AnalyticsScope, type AttemptReviewPanel } from '../lib/analyticsScope';
 
 import { downloadAnalyticsWorkbook } from '../lib/analyticsExport';
 import { CaseTiming, DomainPerformance, LearnerSummary, PagedRows, RecurringBehaviorThemesPanel, RubricComponentThemes, SafetyReview } from '../components/admin/AnalyticsPanels';
-
-type RawAnalyticsRecord = {
-  id: string;
-  school_id: string | null;
-  is_sandbox: boolean;
-  school: { id: string; name: string | null } | null;
-  student_id: string;
-  room_id: number;
-  status: string | null;
-  feedback_status: string | null;
-  communication_score: number | null;
-  mdm_score: number | null;
-  grade: number | null;
-  created_at: string | null;
-  scoring_start_at: string | null;
-  case_started_at?: string | null;
-  safety_result: Record<string, unknown> | null;
-  completed_at: string | null;
-  feedback_generated_at: string | null;
-  case_difficulty: string | null;
-  communication_breakdown: Record<string, unknown> | null;
-  mdm_breakdown: Record<string, unknown> | null;
-  nurse_feedback: Record<string, unknown> | null;
-  feedback_debrief: Record<string, unknown> | null;
-  student: { id: string; full_name: string | null; role: string | null } | null;
-  room: { id: number; room_number: string | null; specialty_id: string | null; specialty_ids: string[] | null } | null;
-};
 
 const pct = (value: number | null) => value == null ? '—' : `${value}%`;
 
@@ -87,58 +61,16 @@ export default function AdminAnalytics() {
     const includeTest = scope.includeTest;
     const run = async () => {
       try {
-        const pageSize = 1000;
-        let from = 0;
-        const raw: RawAnalyticsRecord[] = [];
-        let caseStartAvailable = true;
-        while (true) {
-        const buildQuery = (withCaseStart: boolean) => {
-          let query = supabase.from('student_room_assignments').select(buildAnalyticsSelect(withCaseStart)).order('created_at', { ascending: false }).range(from, from + pageSize - 1);
-          if (!includeTest) query = query.eq('is_sandbox', false);
-          if (scopedSchoolId) query = query.eq('school_id', scopedSchoolId);
-          return query;
-        };
-        let result = await buildQuery(caseStartAvailable);
-        // Pre-migration database: case_started_at does not exist yet. Drop only that column, keep every other analytic,
-        // and mark timing unavailable with a reason. Any other error still fails the load with its real message.
-        if (result.error && caseStartAvailable && isMissingCaseStartColumn(result.error)) {
-          caseStartAvailable = false;
-          from = 0;
-          raw.length = 0;
-          result = await buildQuery(false);
-        }
-        const { data, error: queryError } = result;
-        if (queryError) throw queryError;
-        const page = (data ?? []) as unknown as RawAnalyticsRecord[];
-        raw.push(...page);
-        if (page.length < pageSize) break;
-        from += pageSize;
-        }
-        const specialtyIds = [...new Set(raw.flatMap((item) => [item.room?.specialty_id, ...(item.room?.specialty_ids ?? [])]).filter((id): id is string => Boolean(id)))];
+        // Every authorized attempt exactly once (keyset paging + exact-count check); throws rather than return a partial set.
+        const { rows: raw, caseStartAvailable } = await fetchAnalyticsAttempts(supabase as unknown as AnalyticsFetchClient, { schoolId: scopedSchoolId, includeTest });
+        const specialtyIds = specialtyIdsFor(raw);
         const specialtyMap = new Map<string, string>();
         if (specialtyIds.length) {
           const { data: specialties, error: specialtyError } = await supabase.from('specialties').select('id,name').in('id', specialtyIds);
           if (specialtyError) throw specialtyError;
           (specialties ?? []).forEach((item) => specialtyMap.set(item.id, item.name));
         }
-        const mapped: AnalyticsRow[] = raw.map((item) => {
-          const room = item.room;
-          const ids = [room?.specialty_id, ...(room?.specialty_ids ?? [])].filter((id): id is string => Boolean(id));
-          return {
-            id: item.id, schoolId: item.school_id, schoolName: item.school?.name ?? null, studentId: item.student_id, studentName: item.student?.full_name ?? 'Unknown learner',
-            studentRole: item.student?.role ?? null, roomId: item.room_id, roomNumber: room?.room_number ?? String(item.room_id),
-            specialty: ids.map((id: string) => specialtyMap.get(id)).filter(Boolean).join(', ') || 'Unspecified',
-            status: item.status, feedbackStatus: item.feedback_status, communicationScore: item.communication_score,
-            mdmScore: item.mdm_score,
-            overallScore: item.communication_score != null && item.mdm_score != null
-              ? Number(((item.communication_score + item.mdm_score) / 2).toFixed(2))
-              : null,
-            scoringStartAt: item.scoring_start_at, caseStartedAt: item.case_started_at ?? null, caseStartUnavailable: !caseStartAvailable, safetyResult: item.safety_result, createdAt: item.created_at, completedAt: item.completed_at, feedbackGeneratedAt: item.feedback_generated_at,
-            caseDifficulty: item.case_difficulty, communicationBreakdown: item.communication_breakdown, mdmBreakdown: item.mdm_breakdown,
-            nurseFeedback: item.nurse_feedback,
-            feedbackDebrief: item.feedback_debrief,
-          };
-        });
+        const mapped: AnalyticsRow[] = dedupeByAssignmentId(raw).map((item) => mapAnalyticsRecord(item, specialtyMap, caseStartAvailable));
         if (!cancelled) { setRows(mapped); setCaseStartUnavailable(!caseStartAvailable); setLoad({ status: 'ready' }); }
       } catch (err) {
         if (!cancelled) setLoad({ status: 'error', message: describeAnalyticsLoadError(err) });

@@ -18,8 +18,10 @@ vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => <span
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => mocks.auth }));
 vi.mock('../lib/analyticsExport', () => ({ downloadAnalyticsWorkbook: mocks.download }));
 vi.mock('../lib/supabase', () => ({ supabase: { from: () => {
-  const query = { select: () => query, order: () => query, range: () => query, eq: () => query, in: () => query,
-    then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) => (mocks.responses.shift() ?? Promise.resolve(mocks.fallback)).then(resolve, reject) };
+  const query = { select: () => query, order: () => query, range: () => query, eq: () => query, in: () => query, or: () => query, limit: () => query,
+    then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) => (mocks.responses.shift() ?? Promise.resolve(mocks.fallback))
+      // PostgREST reports the exact total when asked; these fixtures are single-page, so it is the page length.
+      .then((result) => ({ count: Array.isArray(result.data) ? result.data.length : null, ...result })).then(resolve, reject) };
   return query;
 } } }));
 import AdminAnalytics from './AdminAnalytics';
@@ -57,6 +59,16 @@ describe('Analytics load states', () => {
     await act(async () => { pending.resolve({ data: rows, error: null }); });
     expect(await screen.findByText('Completed / assigned')).toBeInTheDocument();
     expect(exportButton()).toBeEnabled();
+  });
+
+  it('an incomplete retrieval (unique attempts != server count, after one retry) fails visibly instead of showing partial totals', async () => {
+    // Server says 10 attempts are in scope but only 4 distinct ones can be retrieved: two passes of (first page, cursor page).
+    for (let i = 0; i < 4; i += 1) mocks.responses.push(Promise.resolve({ data: rows, error: null, count: 10 } as Result));
+    renderAt('/admin/analytics');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Analytics could not be loaded: Could not retrieve all attempts: retrieved 4 of 10 attempts in scope.');
+    expect(screen.queryByText('Completed / assigned')).not.toBeInTheDocument();
+    expect(exportButton()).toBeDisabled();
   });
 
   it('a failed load shows the error with Retry (not an empty state), blocks export, and Retry reloads', async () => {

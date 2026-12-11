@@ -22,11 +22,11 @@ vi.mock('../lib/supabase', () => ({ supabase: { from: () => {
   let select = '';
   const query = {
     select: (value: string) => { select = value; mocks.selects.push(value); return query; },
-    order: () => query, range: () => query, eq: () => query,
+    order: () => query, range: () => query, eq: () => query, or: () => query, limit: () => query,
     then: (resolve: (value: unknown) => unknown) => {
       if (mocks.mode === 'other-error') return Promise.resolve({ data: null, error: { code: '42501', message: 'permission denied for table student_room_assignments' } }).then(resolve);
       if (select.includes('case_started_at')) return Promise.resolve({ data: null, error: PROD_ERROR }).then(resolve);
-      return Promise.resolve({ data: mocks.rows, error: null }).then(resolve);
+      return Promise.resolve({ data: mocks.rows, error: null, count: mocks.rows.length }).then(resolve);
     },
   };
   return query;
