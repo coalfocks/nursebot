@@ -37,11 +37,26 @@ export async function readFunctionErrorMessage(error: unknown): Promise<string> 
   return fallback;
 }
 
-export async function generateFeedback(assignmentId: string): Promise<void> {
+export function functionErrorStatus(error: unknown): number | null {
+  const context = (error as { context?: unknown } | null)?.context;
+  return context instanceof Response ? context.status : null;
+}
+
+export interface GenerateFeedbackOptions {
+  /**
+   * Learner Retry button. A row that already holds saved scores is left exactly as saved
+   * while the retry runs: no pending write up front, and no failed write when the function
+   * refuses (409, which it answers without writing anything). Genuine failures are still
+   * reported. Other callers keep the original behavior.
+   */
+  preserveSavedResult?: boolean;
+}
+
+export async function generateFeedback(assignmentId: string, options: GenerateFeedbackOptions = {}): Promise<void> {
   try {
     const { data: assignment, error: assignmentError } = await supabase
       .from('student_room_assignments')
-      .select('status')
+      .select('status, communication_score, mdm_score')
       .eq('id', assignmentId)
       .maybeSingle();
 
@@ -50,17 +65,22 @@ export async function generateFeedback(assignmentId: string): Promise<void> {
       throw new Error('Cannot generate feedback until the assignment is completed');
     }
 
-    // Preserve the prior assessment while a new versioned run is generated.
-    const { error: resetError } = await supabase
-      .from('student_room_assignments')
-      .update({ 
-        feedback_status: 'pending',
-        feedback_error: null,
-        // Do not clear the prior feedback: reruns must not erase audit history or leave a blank shell.
-      })
-      .eq('id', assignmentId);
+    const keepSavedRow = Boolean(options.preserveSavedResult)
+      && (assignment.communication_score != null || assignment.mdm_score != null);
 
-    if (resetError) throw resetError;
+    if (!keepSavedRow) {
+      // Preserve the prior assessment while a new versioned run is generated.
+      const { error: resetError } = await supabase
+        .from('student_room_assignments')
+        .update({ 
+          feedback_status: 'pending',
+          feedback_error: null,
+          // Do not clear the prior feedback: reruns must not erase audit history or leave a blank shell.
+        })
+        .eq('id', assignmentId);
+
+      if (resetError) throw resetError;
+    }
 
     // Then invoke the Edge Function
     const { data, error } = await supabase.functions.invoke('generate-feedback', {
@@ -70,6 +90,8 @@ export async function generateFeedback(assignmentId: string): Promise<void> {
     if (error) {
       // If there's an error, update the status to failed with the server's real message
       const message = await readFunctionErrorMessage(error);
+      // The function refused (409) without writing; a saved row stays exactly as saved.
+      if (keepSavedRow && functionErrorStatus(error) === 409) throw new Error(message);
       await supabase
         .from('student_room_assignments')
         .update({ 
