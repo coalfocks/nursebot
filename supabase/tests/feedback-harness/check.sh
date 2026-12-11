@@ -18,9 +18,10 @@ echo "opener-only: 200, 0 model calls, completed + technical_incomplete + no sco
 echo "normal control: 200, 3 model calls, scored 4/3, technical_incomplete=false: ok"
 for c in opener-comments opener-scored; do
   out=$(deno run -A supabase/tests/feedback-harness/run.ts "$DIR" $c 2>/dev/null)
-  [ "$(j "$out" .http_status)" = 500 ] && [ "$(j "$out" .model_calls)" = 0 ] \
-    && [ "$(j "$out" '.writes|map(select(.op=="POST feedback_assessment_runs"))|length')" = 0 ] \
-    && [ "$(j "$out" '.writes|map(select(.scores!=null or .technical_incomplete==true))|length')" = 0 ] \
+  # Refusal = 409, no model call, and ZERO writes of any kind (no run row, no PATCH of
+  # status/error/scores), so a saved row is preserved exactly.
+  [ "$(j "$out" .http_status)" = 409 ] && [ "$(j "$out" .model_calls)" = 0 ] \
+    && [ "$(j "$out" '.writes|length')" = 0 ] \
     && grep -q "prior saved result was kept" <<<"$out" || { echo "FAIL $c: $out" >&2; exit 1; }
-  echo "$c: refuses (500), 0 model calls, no result written, prior result kept: ok"
+  echo "$c: refuses with 409, 0 model calls, 0 writes (saved row untouched): ok"
 done

@@ -126,8 +126,9 @@ Deno.serve(async (req) => {
       // consult, action or note after it there is nothing to score: record that outcome
       // deterministically instead of sending an opener-only packet to the model.
       if (!hasLearnerActivity(packet, assignment.student_progress_note)) {
-        if (commentsOnly) throw new Error(`${NO_LEARNER_ACTIVITY_SUMMARY} Comments were not generated; the prior saved result was kept.`);
-        if (assignment.communication_score != null || assignment.mdm_score != null) throw new Error('No learner activity was found in the timeline but saved scores exist; the prior saved result was kept.');
+        // Refusals return without any write so a saved row (scores, status, error) is never touched.
+        if (commentsOnly) return { refusal: `${NO_LEARNER_ACTIVITY_SUMMARY} Comments were not generated; the prior saved result was kept.` };
+        if (assignment.communication_score != null || assignment.mdm_score != null) return { refusal: 'No learner activity was found in the timeline but saved scores exist; the prior saved result was kept.' };
         const noActivity = { technical_incomplete: true, reason: NO_LEARNER_ACTIVITY_REASON, summary: NO_LEARNER_ACTIVITY_SUMMARY, formative_notice: formativeNotice };
         const noActivityRun = await client.from('feedback_assessment_runs').insert({ ...provenance, source_event_ids: [], technical_incomplete: true, result: noActivity }).select('id').single();
         if (noActivityRun.error) throw new Error(noActivityRun.error.message);
@@ -376,7 +377,8 @@ Deno.serve(async (req) => {
       if (updateError) throw updateError;
       return { runId: run.data.id, promptVersion: commentPromptVersion, commentError };
     })();
-    const result = await Promise.race([work, timeout(90000)]) as { runId?: string | null; promptVersion?: string | null };
+    const result = await Promise.race([work, timeout(90000)]) as { runId?: string | null; promptVersion?: string | null; refusal?: string };
+    if (result.refusal) return new Response(JSON.stringify({ error: result.refusal }), { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     return new Response(JSON.stringify({ success: true, assignmentId, ...result }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   } catch (error) {
     const message = error instanceof Error ? error.message : (error && typeof error === 'object' && 'message' in error ? String(error.message) : JSON.stringify(error));

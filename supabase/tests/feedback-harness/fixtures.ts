@@ -36,9 +36,9 @@ export const CONTROL = {
 
 export const ASSIGNMENT_ID = A;
 export const assignmentRow = (progressNote: string, savedScores = false) => ({
-  ...(savedScores ? { communication_score: 3, mdm_score: 2 } : {}),
+  ...(savedScores ? { communication_score: 3, mdm_score: 2 } : {}), // a previously completed 3/5 + 2/5 row
   id: A, student_id: '00000000-0000-4000-8000-0000000000b1', room_id: 80, status: 'completed', is_sandbox: true,
-  student_progress_note: progressNote, feedback_debrief: null, feedback_status: 'failed', feedback_error: 'Edge Function returned a non-2xx status code',
+  student_progress_note: progressNote, feedback_debrief: null, feedback_status: savedScores ? 'completed' : 'failed', feedback_error: savedScores ? null : 'Edge Function returned a non-2xx status code',
   rubric_version: null, case_key_version: 'room-80-mar-v1', assessment_case_key_version: null, assessment_version: null, scoring_start_at: null, source_event_ids: [],
   room: { id: 80, room_number: '210', objective: 'Recognize and treat hypoglycemia', case_goals: ['Recognize hypoglycemia', 'Treat and recheck glucose'], expected_diagnosis: 'Hypoglycemia', emr_context: null },
 });
