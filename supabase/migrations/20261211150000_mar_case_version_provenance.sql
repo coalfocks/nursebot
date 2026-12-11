@@ -26,11 +26,33 @@
 alter table public.student_room_assignments
   add column if not exists assessment_case_key_version text;
 
-update public.student_room_assignments
-   set assessment_case_key_version = case_key_version
- where assessment_case_key_version is null
-   and assessment_version is not null
-   and case_key_version like 'case-key-v%';
+-- The backfill must not touch any existing value. update_assignments_updated_at
+-- would otherwise bump updated_at on every graded row (it did in the scratch
+-- fixture, including official attempts), so it is disabled for this statement
+-- only, and the migration proves every pre-existing column is byte-identical
+-- (all rows, all columns except the new one) or it aborts and rolls back.
+do $$
+declare
+  v_before text;
+  v_after text;
+begin
+  select md5(coalesce(string_agg((to_jsonb(a) - 'assessment_case_key_version')::text, '|' order by a.id), '')) into v_before
+    from public.student_room_assignments a;
+
+  alter table public.student_room_assignments disable trigger update_assignments_updated_at;
+  update public.student_room_assignments
+     set assessment_case_key_version = case_key_version
+   where assessment_case_key_version is null
+     and assessment_version is not null
+     and case_key_version like 'case-key-v%';
+  alter table public.student_room_assignments enable trigger update_assignments_updated_at;
+
+  select md5(coalesce(string_agg((to_jsonb(a) - 'assessment_case_key_version')::text, '|' order by a.id), '')) into v_after
+    from public.student_room_assignments a;
+  if v_before is distinct from v_after then
+    raise exception 'aborting: backfill changed existing assignment values';
+  end if;
+end $$;
 
 create table if not exists public.mar_case_version_repair_log (
   id uuid primary key default gen_random_uuid(),

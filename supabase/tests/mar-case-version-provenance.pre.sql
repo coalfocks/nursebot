@@ -26,6 +26,10 @@ end $$;
 create function mcv_test.row_digest(p_ids uuid[]) returns text language sql as $$
   select md5(coalesce(string_agg((to_jsonb(a) - 'case_key_version')::text, '|' order by a.id), '')) from public.student_room_assignments a where a.id = any(p_ids)
 $$;
+-- every existing column of every assignment row (all rows), ignoring only the column the migration adds
+create function mcv_test.legacy_digest() returns text language sql as $$
+  select md5(coalesce(string_agg((to_jsonb(a) - 'assessment_case_key_version')::text, '|' order by a.id), '')) from public.student_room_assignments a
+$$;
 create function mcv_test.snap_digest() returns text language sql as $$
   select md5(coalesce(string_agg(to_jsonb(s)::text, '|' order by s.id), '')) from public.manual_mar_assignment_snapshots s
 $$;
@@ -37,6 +41,19 @@ alter table public.student_room_assignments
   add column feedback_debrief jsonb, add column communication_score numeric, add column mdm_score numeric,
   add column rubric_version text, add column assessment_version text, add column source_event_ids text[],
   add column scoring_start_at timestamptz, add column feedback_generated_at timestamptz;
+alter table public.student_room_assignments add column completion_token_matched boolean default false;
+-- production trigger functions that run on every UPDATE of an assignment (verbatim)
+create function public.trigger_feedback_generation() returns trigger language plpgsql as $$
+BEGIN
+    IF NEW.status = 'completed' AND NEW.completion_token_matched = true AND
+       (OLD.status != 'completed' OR OLD.completion_token_matched = false) THEN
+        NEW.feedback_status := 'pending';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+create trigger trigger_feedback_generation_trigger before update on public.student_room_assignments
+  for each row execute function public.trigger_feedback_generation();
 create function public.update_updated_at_column() returns trigger language plpgsql as $$
 begin NEW.updated_at = now(); return NEW; end $$;
 create trigger update_assignments_updated_at before update on public.student_room_assignments

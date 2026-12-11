@@ -35,7 +35,20 @@ echo "reproduced before the fix: old attempt unreadable with either version stri
 if psql -qtA -v ON_ERROR_STOP=1 -f "$FIX" >/dev/null 2>&1; then echo "FAIL: script ran before migration" >&2; exit 1; fi
 echo "repair script refuses before the migration: ok"
 
+legacy=$(q "select mcv_test.legacy_digest()")
 run "$MIG"; run "$MIG"   # idempotent
+# Every pre-existing value of every row (updated_at included) is identical after the migration.
+eq "select mcv_test.legacy_digest()" "$legacy"
+eq "select count(*) from pg_trigger where tgrelid='public.student_room_assignments'::regclass and tgname='update_assignments_updated_at' and tgenabled='O'" 1
+# The test would catch a naive backfill: it bumps updated_at through update_assignments_updated_at.
+psql -qtA -v ON_ERROR_STOP=1 >/dev/null <<SQL
+begin;
+update public.student_room_assignments set assessment_case_key_version = null;
+update public.student_room_assignments set assessment_case_key_version = case_key_version where assessment_version is not null and case_key_version like 'case-key-v%';
+do \$\$ begin if mcv_test.legacy_digest() = '$legacy' then raise exception 'naive backfill did not change anything: test cannot detect the bug'; end if; end \$\$;
+rollback;
+SQL
+echo "migration backfill leaves every existing row value (incl. updated_at) identical; a naive backfill would not: ok"
 eq "select assessment_case_key_version is not distinct from 'case-key-v2' from public.student_room_assignments where id='$A'" t
 eq "select count(*) from public.student_room_assignments where assessment_case_key_version = 'case-key-v2'" 4          # A C E F
 eq "select count(*) from public.student_room_assignments where assessment_case_key_version is null" 2                   # B D
