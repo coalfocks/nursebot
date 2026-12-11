@@ -14,6 +14,7 @@ import {
   Download,
   Video,
   BarChart3,
+  MessageSquareText,
 } from 'lucide-react';
 import { EMR_LABEL } from '../../lib/terminology';
 import { isSuperAdmin } from '../../lib/roles';
@@ -50,6 +51,7 @@ export default function AdminSidebar({ collapsed: collapsedProp, onToggle }: Adm
     { label: 'Patients', to: '/admin/patients', icon: UserPlus },
     { label: 'Rooms', to: '/admin/rooms', icon: School },
     ...(isSuperAdmin(profile) ? [{ label: 'Admin Users', to: '/superadmin/users', icon: UserPlus }] : []),
+    ...(isSuperAdmin(profile) ? [{ label: 'Feedback Prompts', to: '/superadmin/feedback-prompts', icon: MessageSquareText }] : []),
     { label: 'Profile Settings', to: '/profile', icon: Settings },
   ];
 
