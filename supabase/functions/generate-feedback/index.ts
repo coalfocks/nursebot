@@ -11,6 +11,7 @@ import { manifestEventToEvaluationEntry } from '../_shared/feedback-manifest.ts'
 import { type SourceCoverage } from '../_shared/feedback-coverage.ts';
 import { computeFeedbackFingerprint } from '../_shared/feedback-fingerprint.ts';
 import { isFeedbackEligibleStatus } from '../_shared/feedback-eligibility.ts';
+import { NO_LEARNER_ACTIVITY_REASON, NO_LEARNER_ACTIVITY_SUMMARY, hasLearnerActivity } from '../_shared/learner-activity.ts';
 import { PINNED_FEEDBACK_MODEL } from '../_shared/feedback-model.ts';
 import { appendUncitedDeterministicActions } from '../_shared/action-review.ts';
 import { FEEDBACK_COMMENT_PROMPT, FEEDBACK_COMMENT_PROMPT_VERSION, validateFeedbackComments, type AttemptFeedbackComment, type CommentaryResult } from '../_shared/feedback-comments.ts';
@@ -121,6 +122,19 @@ Deno.serve(async (req) => {
         caseKeyGoalCount: key.goals.length,
       });
       const coverage: SourceCoverage = packet.captureStatus.coverage;
+      // The first nurse page is written by the simulation. Without a learner message, order,
+      // consult, action or note after it there is nothing to score: record that outcome
+      // deterministically instead of sending an opener-only packet to the model.
+      if (!hasLearnerActivity(packet, assignment.student_progress_note)) {
+        if (commentsOnly) throw new Error(`${NO_LEARNER_ACTIVITY_SUMMARY} Comments were not generated; the prior saved result was kept.`);
+        if (assignment.communication_score != null || assignment.mdm_score != null) throw new Error('No learner activity was found in the timeline but saved scores exist; the prior saved result was kept.');
+        const noActivity = { technical_incomplete: true, reason: NO_LEARNER_ACTIVITY_REASON, summary: NO_LEARNER_ACTIVITY_SUMMARY, formative_notice: formativeNotice };
+        const noActivityRun = await client.from('feedback_assessment_runs').insert({ ...provenance, source_event_ids: [], technical_incomplete: true, result: noActivity }).select('id').single();
+        if (noActivityRun.error) throw new Error(noActivityRun.error.message);
+        const { error: noActivityError } = await client.from('student_room_assignments').update({ feedback_status: 'completed', feedback_error: null, scoring_start_at: start.scoring_start_at, rubric_version: FEEDBACK_RUBRIC_VERSION, assessment_case_key_version: key.version || CASE_KEY_VERSION, assessment_version: ASSESSMENT_VERSION, source_event_ids: [], technical_incomplete: true, safety_result: null, feedback_debrief: noActivity, nurse_feedback: noActivity, communication_score: null, mdm_score: null, grade: null, feedback_generated_at: new Date().toISOString() }).eq('id', assignmentId);
+        if (noActivityError) throw noActivityError;
+        return { runId: noActivityRun.data.id, promptVersion: null, noLearnerActivity: true };
+      }
       // Bedside and hint capture covers the whole attempt (activation through completion), so bedside-first
       // events before the first nurse page are still known to the reconciliation check. Scoring stays on the post-page packet.
       const activatedAt = events.find((event) => event.event_type === 'assignment_activated')?.occurred_at;
