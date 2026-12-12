@@ -11,7 +11,8 @@
  .ok{color:#15803d;font-weight:600}.bad{color:#b91c1c;font-weight:600} pre{background:#f8fafc;border:1px solid #e2e8f0;padding:8px;overflow:auto}
  .cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:700px){.cols{grid-template-columns:1fr}}
 </style>
-<h1>PR 83: saved assessments vs. ordinary retries</h1>
+<h1>Room 210 / PR 83: guarded v87 candidate vs. deployed v87</h1>
+<div id=info class=banner>Loading candidate hashes...</div>
 <p class="banner">Synthetic data only. Each run creates a fresh throwaway row in a disposable Postgres and runs the real <code>generate-feedback</code> code against a stubbed model. No Supabase project, no OpenAI, no real attempts. Nothing here is deployed.</p>
 <div class="cols">
 <div>
@@ -45,7 +46,8 @@
  <label><input type=radio name=midflight value=second_request> A second identical request overlaps</label></fieldset>
 <fieldset><legend>6. Model</legend>
  <label><input type=radio name=model value=ok checked> Works</label>
- <label><input type=radio name=model value=fails> Fails (500)</label></fieldset>
+ <label><input type=radio name=model value=fails> Fails (500)</label>
+ <label><input type=radio name=model value=stalls> Stalls past the 90 s deadline (the run takes about 100 s)</label></fieldset>
 </div></div>
 <button id=runFixed>Run with the fix</button> <button id=runBoth class=alt>Compare: before fix vs. with fix</button>
 <p id=status></p><div id=out></div>
@@ -64,15 +66,21 @@ function render(r, title) {
 }
 async function run(which) {
   const p = { start: val('start'), attempt: val('attempt'), caller: val('caller'), request: val('request'), midflight: val('midflight'), model: val('model'), transferred: document.getElementById('transferred').checked };
-  const r = await fetch(base + 'api/run', { method: 'POST', body: JSON.stringify({ ...p, which }) });
-  return r.json();
+  const started = await (await fetch(base + 'api/run', { method: 'POST', body: JSON.stringify({ ...p, which }) })).json();
+  if (!started.job) return started;
+  for (;;) {
+    await new Promise(r => setTimeout(r, 1500));
+    const j = await (await fetch(base + 'api/job?id=' + started.job)).json();
+    if (j.status === 'done') return j.result;
+    if (j.status !== 'running') return { error: j.error || 'run failed' };
+  }
 }
 async function go(both) {
   document.querySelectorAll('button').forEach(b => b.disabled = true);
-  document.getElementById('status').textContent = 'Running (a few seconds)...';
+  document.getElementById('status').textContent = 'Running (a few seconds; about 100 s for the timeout option)...';
   try {
     const parts = [];
-    if (both) parts.push(render(await run('before'), 'Before the fix (PR head 87b8c49)'));
+    if (both) parts.push(render(await run('before'), 'Deployed v87 as it runs today (read-only copy)'));
     parts.push(render(await run('fixed'), 'With the fix'));
     document.getElementById('out').innerHTML = parts.join('<hr>');
     document.getElementById('status').textContent = '';
@@ -80,4 +88,12 @@ async function go(both) {
   document.querySelectorAll('button').forEach(b => b.disabled = false);
 }
 runFixed.onclick = () => go(false); runBoth.onclick = () => go(true);
+fetch(base + 'api/info').then(r => r.json()).then(i => {
+  const c = i.candidate.hashes, short = h => h.slice(0, 16);
+  const suite = i.suite ? `Last full suite on this exact candidate: <b>${i.suite.passed}/${i.suite.total}</b> checks passed.` : '';
+  info.innerHTML = `<b>Candidate (guarded v87 scorer + paired rerun handler + migration), ${i.candidate.files_verified} files verified against the manifest at startup.</b><br>
+  generate-feedback/index.ts <code>${short(c['functions/generate-feedback/index.ts'])}…</code> &nbsp; rerun-assessments/index.ts <code>${short(c['functions/rerun-assessments/index.ts'])}…</code> &nbsp; migration 20261212180000 <code>${short(c['20261212180000_feedback_guarded_commit.sql'])}…</code><br>
+  Deployed read-only copy: generate-feedback v87 <code>${short(i.deployed_read_only_copy.generate_feedback_v87)}…</code>, rerun-assessments v11 <code>${short(i.deployed_read_only_copy.rerun_assessments_v11)}…</code><br>${suite}
+  <details><summary>All candidate hashes (sha256)</summary><pre>${Object.entries(c).map(([p, h]) => h + '  ' + p).join('\n')}</pre></details>`;
+});
 </script>

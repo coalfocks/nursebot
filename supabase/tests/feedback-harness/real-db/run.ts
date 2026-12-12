@@ -371,5 +371,7 @@ await scenario('12. the commit function is service-role only', async () => {
 const failed = results.filter((r) => !r.ok);
 for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.scenario}  |  ${r.check}${r.ok ? '' : `\n      ${JSON.stringify(r.detail)}`}`);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed against ${dir}`);
-if (jsonOut) await Deno.writeTextFile(jsonOut, JSON.stringify({ dir, passed: results.length - failed.length, total: results.length, results }, null, 2));
+const manifestPath = `${dir.replace(/\/$/, '')}/../SHA256SUMS`;
+const manifestSha = await Deno.readFile(manifestPath).then(async (b) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map((x) => x.toString(16).padStart(2, '0')).join('')).catch(() => null);
+if (jsonOut) await Deno.writeTextFile(jsonOut, JSON.stringify({ dir, candidate_manifest_sha256: manifestSha, ran_at: new Date().toISOString(), passed: results.length - failed.length, total: results.length, results }, null, 2));
 Deno.exit(failed.length ? 1 : 0);

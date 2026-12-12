@@ -2,15 +2,29 @@
 // mid-flight event; run it against the real generate-feedback / rerun-assessments source on a THROWAWAY Postgres
 // (see up.sh) and see the database rows before/after. Runs the pre-fix build (PR head 87b8c49) side by side.
 // Synthetic data only: stubbed model and auth, no Supabase/OpenAI, no secrets, nothing persistent.
-//   deno run -A supabase/tests/feedback-harness/real-db/lab.ts <fixed-functions-dir> <before-functions-dir> [port]
+//   deno run -A supabase/tests/feedback-harness/real-db/lab.ts <candidate-dir> <deployed-functions-dir> [port] [evidence.json]
+// <candidate-dir> holds functions/ (the guarded v87 scorer + paired rerun handler), the migration and a SHA256SUMS manifest.
 import { ACTIVITY, OPENER, SCHOOL, model, moveLearner, newLearner, psql, seed, snap, startHarness, type Who } from './harness.ts';
 
-const [afterDir, beforeDir, portArg] = Deno.args;
-if (!afterDir || !beforeDir) { console.error('usage: lab.ts <fixed-functions-dir> <before-functions-dir> [port]'); Deno.exit(2); }
+const [candidateDir, beforeDir, portArg, evidencePath] = Deno.args;
+if (!candidateDir || !beforeDir) { console.error('usage: lab.ts <candidate-dir> <deployed-functions-dir> [port] [evidence.json]'); Deno.exit(2); }
+const afterDir = `${candidateDir.replace(/\/$/, '')}/functions`;
+const sha256 = async (path: string) => { const d = await crypto.subtle.digest('SHA-256', await Deno.readFile(path)); return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join(''); };
+// Verify the files this lab actually loads against the candidate manifest, and hash the deployed copy for comparison.
+const manifest = Object.fromEntries((await Deno.readTextFile(`${candidateDir}/SHA256SUMS`)).trim().split('\n').map((l) => { const [h, p] = l.split(/\s+/); return [p.replace(/^\.\//, ''), h]; }));
+const mismatches: string[] = [];
+for (const [p, h] of Object.entries(manifest)) if (await sha256(`${candidateDir}/${p}`) !== h) mismatches.push(p);
+if (mismatches.length) { console.error('candidate does not match its manifest:', mismatches); Deno.exit(3); }
+const info = {
+  candidate: { files_verified: Object.keys(manifest).length, manifest_mismatches: mismatches, hashes: manifest },
+  deployed_read_only_copy: { generate_feedback_v87: await sha256(`${beforeDir}/generate-feedback/index.ts`), rerun_assessments_v11: await sha256(`${beforeDir}/rerun-assessments/index.ts`) },
+  suite: evidencePath ? JSON.parse(await Deno.readTextFile(evidencePath)) : null,
+};
 const html = await Deno.readTextFile(new URL('./lab.html', import.meta.url));
 const lock = { busy: false };
+const jobs = new Map<string, { status: string; result?: unknown; error?: string }>();
 
-type Params = { which: 'fixed' | 'before'; start: 'saved' | 'unscored' | 'failed' | 'no_activity' | 'grade_only' | 'grade_zero' | 'debrief_only'; attempt: 'activity' | 'opener'; caller: Who; request: 'ordinary' | 'force_regrade' | 'comments_only' | 'rerun_assessments'; midflight: 'none' | 'other_result' | 'second_request'; model: 'ok' | 'fails'; transferred?: boolean };
+type Params = { which: 'fixed' | 'before'; start: 'saved' | 'unscored' | 'failed' | 'no_activity' | 'grade_only' | 'grade_zero' | 'debrief_only'; attempt: 'activity' | 'opener'; caller: Who; request: 'ordinary' | 'force_regrade' | 'comments_only' | 'rerun_assessments'; midflight: 'none' | 'other_result' | 'second_request'; model: 'ok' | 'fails' | 'stalls'; transferred?: boolean };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const h = await startHarness({
@@ -19,19 +33,25 @@ const h = await startHarness({
   extra: async (req) => {
     const url = new URL(req.url);
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+    const json = (d: unknown, status = 200) => new Response(JSON.stringify(d, null, 2), { status, headers: { 'content-type': 'application/json' } });
+    if (req.method === 'GET' && url.pathname === '/api/info') return json(info);
+    // Runs are jobs so a 90 s timeout scenario survives proxy limits: POST starts one, GET /api/job?id= polls it.
     if (req.method === 'POST' && url.pathname === '/api/run') {
-      const json = (d: unknown, status = 200) => new Response(JSON.stringify(d, null, 2), { status, headers: { 'content-type': 'application/json' } });
       if (lock.busy) return json({ error: 'another run is in progress, try again in a few seconds' }, 429);
       lock.busy = true;
-      try { return json(await runScenario(await req.json())); } catch (e) { return json({ error: String(e) }, 500); } finally { lock.busy = false; }
+      const id = crypto.randomUUID();
+      jobs.set(id, { status: 'running' });
+      runScenario(await req.json()).then((result) => jobs.set(id, { status: 'done', result })).catch((e) => jobs.set(id, { status: 'error', error: String(e) })).finally(() => { lock.busy = false; });
+      return json({ job: id });
     }
+    if (req.method === 'GET' && url.pathname === '/api/job') return json(jobs.get(url.searchParams.get('id') ?? '') ?? { status: 'unknown' });
     return null;
   },
 });
 console.log(`lab on ${h.base}`);
 
 async function runScenario(p: Params) {
-  model.calls = 0; model.fail = p.model === 'fails'; model.delayMs = p.attempt === 'activity' ? 700 : 0;
+  model.calls = 0; model.fail = p.model === 'fails'; model.delayMs = p.model === 'stalls' ? 96000 : p.attempt === 'activity' ? 700 : 0;
   const manifestDelayS = p.attempt === 'opener' && p.midflight !== 'none' ? 1 : 0;
   const seeds = {
     saved: { scores: [3, 2] as [number, number], debrief: { approach_summary: 'saved summary' } },
