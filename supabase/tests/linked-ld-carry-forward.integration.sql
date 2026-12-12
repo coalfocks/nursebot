@@ -5,7 +5,12 @@
 
 create schema if not exists t;
 grant usage on schema t to public;
-create or replace function t.ok(c boolean, label text) returns void language plpgsql as $$ begin if c is not true then raise exception 'FAIL: %', label; end if; raise notice 'ok: %', label; end $$;
+create or replace function t.ok(c boolean, label text) returns void language plpgsql as $$ begin
+  if c is not true then
+    if coalesce(current_setting('t.keep_going', true), '') = '1' then raise notice 'FAIL: %', label; return; end if;   -- mutation runs: report every failure
+    raise exception 'FAIL: %', label;
+  end if;
+  raise notice 'ok: %', label; end $$;
 create or replace function t.as_user(u uuid) returns void language plpgsql as $$ begin perform set_config('request.jwt.claim.sub', u::text, false); set role authenticated; end $$;
 create or replace function t.as_service() returns void language plpgsql as $$ begin perform set_config('request.jwt.claim.sub', '', false); set role service_role; end $$;
 create or replace function t.back() returns void language plpgsql as $$ begin reset role; perform set_config('request.jwt.claim.sub', '', false); end $$;

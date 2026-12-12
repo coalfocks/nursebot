@@ -14,7 +14,8 @@ MIG=supabase/migrations/20261212200000_linked_case_runs_carry_forward.sql
 psql -qtA -v ON_ERROR_STOP=1 -f "$MIG" >/dev/null
 psql -qtA -v ON_ERROR_STOP=1 -f "$MIG" >/dev/null   # re-apply is harmless
 echo "migration applied twice: ok"
-PGOPTIONS="-c client_min_messages=notice" out=$(psql -qtA -v ON_ERROR_STOP=1 -v school_id=a0000000-0000-4000-8000-0000000000a1 -f supabase/tests/linked-ld-carry-forward.integration.sql 2>&1) || { echo "$out" | grep -E "FAIL|ERROR" | head -5 >&2; echo "FAILED" >&2; exit 1; }
+PGOPTIONS="-c client_min_messages=notice${KEEP_GOING:+ -c t.keep_going=1}" out=$(psql -qtA -v ON_ERROR_STOP=1 -v school_id=a0000000-0000-4000-8000-0000000000a1 -f supabase/tests/linked-ld-carry-forward.integration.sql 2>&1) || { echo "$out" | grep -E "FAIL|ERROR" | head -5 >&2; echo "FAILED" >&2; exit 1; }
 echo "$out" | grep -E "^(NOTICE:|psql:.*NOTICE:)" | sed -E 's/^.*NOTICE: +//' | sed 's/^/  /'
 echo "$out" | tail -1
 echo "ok-count: $(echo "$out" | grep -c 'ok: ')"
+echo "fail-count: $(echo "$out" | grep -c 'FAIL: ')"   # non-zero only with KEEP_GOING=1 (mutation runs)

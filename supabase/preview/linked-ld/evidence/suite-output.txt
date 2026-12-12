@@ -44,7 +44,7 @@ migration applied twice: ok
   ok: freeze: stored hash matches the frozen rows
   ok: freeze: double completion did not double credit (4 learner rows)
   ok: freeze: nothing new can be recorded into completed A
-  ok: a late retry of an A event id stays an idempotent no-op
+  ok: a late retry of an A event id is rejected (stage_not_open, already_recorded) and writes nothing
   ok: freeze: a completed attempt cannot be modified, even by the owner role
   ok: ledger rows are immutable
   ok: 04: B opens with the learner-order variant (key order placed by learner in A)
@@ -113,5 +113,39 @@ migration applied twice: ok
   ok: retake: run 1 C context unchanged after run 2 activity (reload stable)
   ok: retake: the gate applies to the new run too
   ok: one active run per learner and chain
+  ok: guard: A's live rows hash to its frozen sha at completion
+  ok: guard: learner Sign-a-note into completed A while B is open is rejected (stage_not_open), nothing written
+  ok: guard: learner order into completed A is rejected
+  ok: guard: MAR into completed A is rejected
+  ok: guard: team/faculty write into completed A is rejected too
+  ok: guard: replaying an A event id into A is rejected (already_recorded) and writes nothing
+  ok: frozen A: frozen sha and live-row sha unchanged after every write attempt (before = after)
+  ok: control: the same write aimed at the open stage B lands in B only
+  ok: A context still shows only A's own note
+  ok: guard: write to the open stage of an ABANDONED run is rejected (run_not_active)
+  ok: guard: team/faculty write to an abandoned stage is rejected
+  ok: guard: a stage of an abandoned run cannot be completed (run stays abandoned)
+  ok: retake: L4 run 2
+  ok: guard: stale run-1 Stage B attempt id after the retake is rejected
+  ok: guard: stale run-1 Stage A attempt id after the retake is rejected
+  ok: guard: opening a stage on the stale run-1 id is rejected
+  ok: retake: run 2 Stage A accepts writes
+  ok: frozen A (run 1): sha unchanged after abandon + retake + run-2 writes
+  ok: retake: run 2 sees none of run 1's notes
+  ok: EMR B: team narrative is its own section, flagged not-an-order
+  ok: EMR B: team_orders = the actual ledger team order only
+  ok: nurse B: separate team_narrative and team_orders sections
+  ok: EMR C: team order carried; narrative is C's own handoff, still separate
+  ok: narrative text never appears as an order or carried fact
+  ok: narrative-only variant selected for B
+  ok: narrative-only: the team narrative creates no order, no MAR, no team order, no carried fact (EMR and nurse)
+  ok: narrative-only: the narrative is shown, in its own section
+  ok: narrative-only: no learner credit
+  ok: narrative-only: C conditions read the ledger, not the narrative (no started/held/ordered path)
+  ok: actor: a payload ordered_by/actor claim never changes the server-set origin
+  ok: actor: nurse facts take the actor from origin
+  ok: actor: credit follows origin (learner yes, team no) regardless of payload
+  ok: static: no linked_* function reads an ordered_by field or a payload actor/origin
 linked-ld carry-forward suite: all ok
-ok-count: 114
+ok-count: 147
+fail-count: 0
