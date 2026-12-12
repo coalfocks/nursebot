@@ -24,32 +24,40 @@ insert into public.linked_case_chain_stages (chain_id, stage_index, room_id) val
   ('c0000004-0000-4000-8000-000000000004', 1, 36), ('c0000004-0000-4000-8000-000000000004', 2, 37), ('c0000004-0000-4000-8000-000000000004', 3, 38),
   ('c0000005-0000-4000-8000-000000000005', 1, 39), ('c0000005-0000-4000-8000-000000000005', 2, 40), ('c0000005-0000-4000-8000-000000000005', 3, 41);
 
--- 04: who placed the key order. Conditions read the ledger as of the end of the previous stage; the room's goals are never touched.
+-- Variants: faculty conditions select the PATIENT STATE (summary, vitals) and an optional team narrative for B/C. They never assert
+-- order history: the opening handoff's order history is generated from the learner's ledger at open (history templates below).
+-- 04: who placed the key order. 05: ordered only vs started then held. Room goals are never touched.
 insert into public.linked_case_variants (chain_id, stage_index, variant_key, priority, conditions, handoff, patient_state) values
   ('c0000004-0000-4000-8000-000000000004', 2, 'b-learner-order', 20, '{"all":[{"subject":"ld04-key-order","origin":"learner"}]}',
-     '{"opening_note":"[Placeholder wording] Handoff to B: the key order was placed by the learner in Stage A."}', '{"summary":"[Placeholder state] B, learner-order path"}'),
+     '{"opening_note": "[PLACEHOLDER patient-state note] B, learner-order variant (selected by a faculty condition). Order history is NOT stated here: it is generated from this learner ledger."}', '{"summary": "[PLACEHOLDER patient state] B, learner-order variant"}'),
   ('c0000004-0000-4000-8000-000000000004', 2, 'b-team-order', 20, '{"all":[{"subject":"ld04-key-order","origin":"team"}]}',
-     '{"opening_note":"[Placeholder wording] Handoff to B: the key order was placed by the team in Stage A.","team_care":[{"role":"Team","text":"[Placeholder] key order placed by the team","minutes_before_start":5}]}', '{"summary":"[Placeholder state] B, team-order path"}'),
+     '{"opening_note": "[PLACEHOLDER patient-state note] B, team-order variant (selected by a faculty condition). Order history is NOT stated here: it is generated from this learner ledger.", "team_care": [{"role": "Team", "text": "[PLACEHOLDER team narrative] the team gives a verbal handoff (actual team orders are listed from the ledger, separately)", "minutes_before_start": 5}]}', '{"summary": "[PLACEHOLDER patient state] B, team-order variant"}'),
   ('c0000004-0000-4000-8000-000000000004', 2, 'b-default', 0, '{}',
-     '{"opening_note":"[Placeholder wording] Handoff to B: no key order was placed in Stage A."}', '{"summary":"[Placeholder state] B, no-order path"}'),
+     '{"opening_note": "[PLACEHOLDER patient-state note] B, default variant (selected by a faculty condition). Order history is NOT stated here: it is generated from this learner ledger."}', '{"summary": "[PLACEHOLDER patient state] B, default variant"}'),
   ('c0000004-0000-4000-8000-000000000004', 3, 'c-learner-order', 20, '{"all":[{"subject":"ld04-key-order","origin":"learner"}]}',
-     '{"opening_note":"[Placeholder wording] Handoff to C: the learner placed the key order in Stage A."}', '{"summary":"[Placeholder state] C, learner-order path"}'),
+     '{"opening_note": "[PLACEHOLDER patient-state note] C, learner-order variant (selected by a faculty condition). Order history is NOT stated here: it is generated from this learner ledger."}', '{"summary": "[PLACEHOLDER patient state] C, learner-order variant"}'),
   ('c0000004-0000-4000-8000-000000000004', 3, 'c-team-order', 20, '{"all":[{"subject":"ld04-key-order","origin":"team"}]}',
-     '{"opening_note":"[Placeholder wording] Handoff to C: the team placed the key order in Stage A."}', '{"summary":"[Placeholder state] C, team-order path"}'),
+     '{"opening_note": "[PLACEHOLDER patient-state note] C, team-order variant (selected by a faculty condition). Order history is NOT stated here: it is generated from this learner ledger."}', '{"summary": "[PLACEHOLDER patient state] C, team-order variant"}'),
   ('c0000004-0000-4000-8000-000000000004', 3, 'c-default', 0, '{}',
-     '{"opening_note":"[Placeholder wording] Handoff to C: no key order exists."}', '{"summary":"[Placeholder state] C, no-order path"}'),
--- 05: ordered only vs started then held in B. An order is not a dose.
+     '{"opening_note": "[PLACEHOLDER patient-state note] C, default variant (selected by a faculty condition). Order history is NOT stated here: it is generated from this learner ledger."}', '{"summary": "[PLACEHOLDER patient state] C, default variant"}'),
   ('c0000005-0000-4000-8000-000000000005', 2, 'b-ordered', 10, '{"all":[{"subject":"ld05-key-order","state":"ordered"}]}',
-     '{"opening_note":"[Placeholder wording] Handoff to B: the key order was placed in Stage A and is pending (no dose given)."}', '{"summary":"[Placeholder state] B, order pending"}'),
+     '{"opening_note": "[PLACEHOLDER patient-state note] B, order-pending variant (selected by a faculty condition). Order history is NOT stated here: it is generated from this learner ledger."}', '{"summary": "[PLACEHOLDER patient state] B, order-pending variant"}'),
   ('c0000005-0000-4000-8000-000000000005', 2, 'b-default', 0, '{}',
-     '{"opening_note":"[Placeholder wording] Handoff to B: no key order was placed in Stage A."}', '{"summary":"[Placeholder state] B, no order"}'),
+     '{"opening_note": "[PLACEHOLDER patient-state note] B, default variant (selected by a faculty condition). Order history is NOT stated here: it is generated from this learner ledger."}', '{"summary": "[PLACEHOLDER patient state] B, default variant"}'),
   ('c0000005-0000-4000-8000-000000000005', 3, 'c-held-after-start', 30, '{"all":[{"subject":"ld05-key-order","state":"held","ever":"started"}]}',
-     '{"opening_note":"[Placeholder wording] Handoff to C: the key order was started in Stage B and then held."}', '{"summary":"[Placeholder state] C, started then held"}'),
+     '{"opening_note": "[PLACEHOLDER patient-state note] C, held-after-start variant (selected by a faculty condition). Order history is NOT stated here: it is generated from this learner ledger."}', '{"summary": "[PLACEHOLDER patient state] C, held-after-start variant"}'),
   ('c0000005-0000-4000-8000-000000000005', 3, 'c-started', 20, '{"all":[{"subject":"ld05-key-order","state":"started"}]}',
-     '{"opening_note":"[Placeholder wording] Handoff to C: the key order was started in Stage B and is running."}', '{"summary":"[Placeholder state] C, started"}'),
+     '{"opening_note": "[PLACEHOLDER patient-state note] C, running variant (selected by a faculty condition). Order history is NOT stated here: it is generated from this learner ledger."}', '{"summary": "[PLACEHOLDER patient state] C, running variant"}'),
   ('c0000005-0000-4000-8000-000000000005', 3, 'c-ordered-only', 10, '{"all":[{"subject":"ld05-key-order","state":"ordered","doses_given":false}]}',
-     '{"opening_note":"[Placeholder wording] Handoff to C: the key order is still pending, never started, no dose given."}', '{"summary":"[Placeholder state] C, order pending"}'),
+     '{"opening_note": "[PLACEHOLDER patient-state note] C, order-pending variant (selected by a faculty condition). Order history is NOT stated here: it is generated from this learner ledger."}', '{"summary": "[PLACEHOLDER patient state] C, order-pending variant"}'),
   ('c0000005-0000-4000-8000-000000000005', 3, 'c-default', 0, '{}',
-     '{"opening_note":"[Placeholder wording] Handoff to C: no key order exists."}', '{"summary":"[Placeholder state] C, no order"}');
+     '{"opening_note": "[PLACEHOLDER patient-state note] C, default variant (selected by a faculty condition). Order history is NOT stated here: it is generated from this learner ledger."}', '{"summary": "[PLACEHOLDER patient state] C, default variant"}');
+
+-- Faculty-editable HISTORY PLACEHOLDER per order subject ({history} = this learner's ledger history through the last completed stage).
+-- PLACEHOLDER wording only; Connor's team supplies real wording and clinical rules later.
+delete from public.linked_case_history_templates where chain_id in ('c0000004-0000-4000-8000-000000000004', 'c0000005-0000-4000-8000-000000000005');
+insert into public.linked_case_history_templates (chain_id, subject_key, subject_label, template, no_order_text, sort) values
+  ('c0000004-0000-4000-8000-000000000004', 'ld04-key-order', 'key order', '[PLACEHOLDER] Key order history: {history}', 'no order', 10),
+  ('c0000005-0000-4000-8000-000000000005', 'ld05-key-order', 'key order', '[PLACEHOLDER] Key order history: {history}', 'no order', 10);
 
 update public.linked_case_chains set is_active = true where chain_key in ('LD-04', 'LD-05');

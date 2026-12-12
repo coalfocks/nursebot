@@ -10,7 +10,7 @@ psql -qtA -d postgres -c "drop database if exists ld_scratch" -c "create databas
 export PGDATABASE=ld_scratch
 export PGOPTIONS="-c client_min_messages=warning"
 psql -qtA -v ON_ERROR_STOP=1 -f supabase/tests/fixtures/linked-ld-schema.sql >/dev/null
-MIG=supabase/migrations/20261212200000_linked_case_runs_carry_forward.sql
+MIG=${MIG:-supabase/migrations/20261212200000_linked_case_runs_carry_forward.sql}
 psql -qtA -v ON_ERROR_STOP=1 -f "$MIG" >/dev/null
 psql -qtA -v ON_ERROR_STOP=1 -f "$MIG" >/dev/null   # re-apply is harmless
 echo "migration applied twice: ok"
