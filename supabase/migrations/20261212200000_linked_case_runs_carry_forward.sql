@@ -12,17 +12,23 @@
 --   linked_case_variants                 faculty-controlled conditions selecting a handoff + patient-state VARIANT for stage B/C.
 --                                        A variant can carry only opening_note, team_care, summary, vitals: never goals.
 --   linked_case_runs                     one learner + school + patient + chain; run_no (retake = new run, nothing shared).
---   linked_case_stage_attempts           one per (run, stage): its own assignment, status, frozen opening snapshot (variant).
---   linked_case_ledger                   append-only verified actions: orders, MAR events, released results, signed notes.
+--   linked_case_stage_attempts           one per (run, stage): its own assignment, status, opening snapshot (variant, frozen at open)
+--                                        and the stage's verified actions (frozen ONCE at completion, with a sha256).
+--   linked_case_ledger                   append-only verified actions keyed by EVENT ID: orders, MAR events (parent = order event id),
+--                                        returned/released results, signed notes. origin = learner | team | faculty | system.
 --
 -- Rules enforced here (server side, the browser supplies no timestamps and no origin):
 --   * Bound: assignment learner/school/room and run patient come from the chain; an assignment belongs to exactly one attempt.
 --   * Gated: stage k opens only after stage k-1 is completed; open and complete are idempotent.
 --   * Frozen once: completing a stage closes its ledger; rows are immutable; later calls change nothing.
---   * Inherited: B sees A, C sees A+B (EMR view and nurse-context facts come from the same function); never later stages, never
---     unreleased results, never another run.
---   * An order is not a dose: ordering writes no MAR row; a MAR event needs an existing order and a legal transition.
---   * No duplicate orders; learner credit exists only on the original learner-origin ledger row (carried copies are views).
+--   * Inherited: B sees A, C sees A+B in the EMR view and in the nurse context; never later stages, never unreleased results,
+--     never another run.
+--   * Nurse context is NARROWER than the EMR: prior orders, who placed them, MAR events, signed-note titles and updated vitals.
+--     Returned lab values stay chart-only. Authored opening facts (variant) are kept separate from carried facts.
+--   * An order is not a dose: ordering writes no MAR row; a MAR event names the order's event id and must be a legal transition.
+--   * Dedupe by EVENT ID, never by order name: same event id = idempotent replay (or conflict if content differs); a new event id
+--     with the same order name (a deliberate repeat CBC) is a distinct order with its own status.
+--   * Team care is explicit (origin = team) and never earns learner credit; credit evidence = learner-origin rows only.
 --
 -- Real-table mapping (later): ledger.source_ref points at the originating record (medical_orders / mar_administration_events /
 -- clinical_notes / lab_results ids). This preview keeps the ledger self-contained so the rules can be tested without them.
@@ -71,6 +77,7 @@ create table if not exists public.linked_case_runs (
 );
 create unique index if not exists linked_case_runs_one_active on public.linked_case_runs (chain_id, learner_id) where status = 'active';
 
+
 create table if not exists public.linked_case_stage_attempts (
   id uuid primary key default gen_random_uuid(),
   run_id uuid not null references public.linked_case_runs(id) on delete cascade,
@@ -81,27 +88,36 @@ create table if not exists public.linked_case_stage_attempts (
   opened_at timestamptz not null default now(),
   completed_at timestamptz,
   variant_key text,
-  snapshot jsonb not null default '{}'::jsonb,   -- frozen at open: variant handoff + patient state
-  carried_through bigint not null default 0,     -- highest ledger id that existed when this stage opened
-  unique (run_id, stage_index)
+  snapshot jsonb not null default '{}'::jsonb,   -- frozen at OPEN: variant handoff + patient state (authored opening facts)
+  frozen jsonb,                                  -- frozen at COMPLETE: this stage's verified actions (once)
+  frozen_sha text,                               -- sha256 of frozen; never changes after completion
+  unique (run_id, stage_index),
+  check ((status = 'open' and frozen is null and frozen_sha is null and completed_at is null)
+      or (status = 'completed' and frozen is not null and frozen_sha is not null and completed_at is not null))
 );
 
+-- One row per verified action. event_id is the idempotency key (unique per run): retries carry the same event_id;
+-- a deliberate repeat (e.g. a second CBC in B) carries a NEW event_id and is a distinct order even with the same name.
 create table if not exists public.linked_case_ledger (
   id bigint generated always as identity primary key,
   run_id uuid not null references public.linked_case_runs(id) on delete cascade,
   attempt_id uuid not null references public.linked_case_stage_attempts(id) on delete cascade,
   stage_index smallint not null,
-  subject_key text not null check (length(subject_key) between 1 and 120),
+  event_id text not null check (event_id ~ '^[A-Za-z0-9_.:-]{1,80}$'),
+  parent_event_id text,                           -- mar / result rows: the event_id of the ORDER they act on
+  subject_key text not null check (length(subject_key) between 1 and 120),   -- order code / name (never a dedupe key)
   kind text not null check (kind in ('order', 'mar', 'result', 'note')),
-  event text not null check (event in ('ordered', 'started', 'held', 'given', 'refused', 'released', 'signed')),
-  event_seq smallint not null default 1 check (event_seq >= 1),
+  event text not null check (event in ('ordered', 'started', 'held', 'given', 'refused', 'resulted', 'released', 'signed')),
   origin text not null check (origin in ('learner', 'team', 'faculty', 'system')),
   payload jsonb not null default '{}'::jsonb,
   occurred_at timestamptz not null default now(),   -- server clock only
   elapsed_sec integer not null check (elapsed_sec >= 0),
   source_ref text,
-  credit_eligible boolean not null default false,
-  unique (run_id, stage_index, subject_key, event, event_seq)
+  credit_eligible boolean not null,                 -- true only for origin = 'learner'; team/faculty/system never earn learner credit
+  content_sha text not null,
+  unique (run_id, event_id),
+  check (credit_eligible = (origin = 'learner')),
+  check ((kind in ('order', 'note')) = (parent_event_id is null))
 );
 create index if not exists linked_case_ledger_run_idx on public.linked_case_ledger (run_id, id);
 
@@ -124,7 +140,7 @@ begin
   if old.status = 'completed' then raise exception 'a completed stage attempt is frozen'; end if;
   if new.run_id is distinct from old.run_id or new.stage_index is distinct from old.stage_index or new.room_id is distinct from old.room_id
      or new.assignment_id is distinct from old.assignment_id or new.opened_at is distinct from old.opened_at or new.variant_key is distinct from old.variant_key
-     or new.snapshot is distinct from old.snapshot or new.carried_through is distinct from old.carried_through then
+     or new.snapshot is distinct from old.snapshot then
     raise exception 'a stage attempt''s binding and opening snapshot never change';
   end if;
   return new;
@@ -238,34 +254,49 @@ create trigger linked_chain_guard before insert or update of is_active on public
 -- ---------------------------------------------------------------- helpers
 create or replace function public.linked__stage_label(p smallint) returns text language sql immutable as $$ select chr(64 + p::int) $$;
 
+-- Order-thread transitions. An order is not a dose: 'ordered' writes no MAR row; doses are 'given' MAR events.
+-- 'resulted' (a lab value returned but NOT released) never changes the visible state.
 create or replace function public.linked__next_state(cur text, ev text) returns text language sql immutable as $$
   select case
-    when ev = 'ordered' then case when cur is null then 'ordered' end
     when cur is null then null
     when ev = 'started' then case when cur in ('ordered', 'held') then 'started' end
     when ev = 'held' then case when cur in ('ordered', 'started', 'given') then 'held' end
     when ev = 'given' then case when cur in ('ordered', 'started', 'given') then 'given' end
     when ev = 'refused' then case when cur in ('ordered', 'started', 'held') then 'refused' end
+    when ev = 'resulted' then case when cur = 'ordered' then 'ordered' end
+    when ev = 'released' then case when cur = 'ordered' then 'released' end
   end
 $$;
 
--- Per subject, as of the end of stage p_upto: current state, who ordered it, dose count and the full history.
-create or replace function public.linked__subject_states(p_run uuid, p_upto smallint) returns jsonb language sql stable as $$
-  with rows as (select * from public.linked_case_ledger where run_id = p_run and stage_index <= p_upto order by id),
-  per as (
-    select subject_key,
-           (array_agg(kind order by id))[1] as kind,
-           (array_agg(payload ->> 'label' order by id) filter (where event in ('ordered', 'released', 'signed')))[1] as label,
-           (array_agg(event order by id))[cardinality(array_agg(event order by id))] as last_event,
-           (array_agg(origin order by id) filter (where event in ('ordered', 'released', 'signed')))[1] as first_origin,
-           (array_agg(stage_index order by id) filter (where event in ('ordered', 'released', 'signed')))[1] as first_stage,
-           count(*) filter (where event = 'given') as doses,
-           jsonb_agg(jsonb_build_object('stage', public.linked__stage_label(stage_index), 'event', event, 'seq', event_seq, 'origin', origin,
-                                        'elapsed_sec', elapsed_sec, 'payload', payload) order by id) as events
-      from rows group by subject_key)
-  select coalesce(jsonb_object_agg(subject_key, jsonb_build_object(
-           'kind', kind, 'label', label, 'state', last_event, 'origin', first_origin, 'stage', public.linked__stage_label(first_stage),
-           'doses', doses, 'events', events)), '{}'::jsonb) from per
+-- Threads (one per order / note event_id) as of the end of stage p_upto, in THIS run only.
+-- Unreleased 'resulted' rows are excluded here, so nothing downstream (EMR, nurse, variants) can ever see them.
+create or replace function public.linked__threads(p_run uuid, p_upto smallint) returns jsonb language sql stable as $$
+  with rows as (select * from public.linked_case_ledger where run_id = p_run and stage_index <= p_upto and event <> 'resulted'),
+  roots as (select * from rows where parent_event_id is null)
+  select coalesce(jsonb_object_agg(r.event_id, jsonb_build_object(
+           'event_id', r.event_id, 'root_id', r.id, 'subject_key', r.subject_key, 'kind', r.kind, 'label', r.payload ->> 'label',
+           'origin', r.origin, 'stage', public.linked__stage_label(r.stage_index), 'at_elapsed_sec', r.elapsed_sec, 'payload', r.payload,
+           'state', (select x.event from rows x where x.event_id = r.event_id or x.parent_event_id = r.event_id order by x.id desc limit 1),
+           'doses', (select count(*) from rows x where x.parent_event_id = r.event_id and x.event = 'given'),
+           'events', (select coalesce(jsonb_agg(jsonb_build_object('event_id', x.event_id, 'stage', public.linked__stage_label(x.stage_index), 'event', x.event,
+                        'origin', x.origin, 'elapsed_sec', x.elapsed_sec, 'payload', x.payload) order by x.id), '[]'::jsonb)
+                      from rows x where x.event_id = r.event_id or x.parent_event_id = r.event_id))), '{}'::jsonb)
+    from roots r
+$$;
+
+-- Latest order per subject (what faculty conditions are written against).
+create or replace function public.linked__by_subject(threads jsonb) returns jsonb language sql immutable as $$
+  select coalesce(jsonb_object_agg(subject, t), '{}'::jsonb) from (
+    select distinct on (v ->> 'subject_key') v ->> 'subject_key' as subject, v as t
+      from jsonb_each(threads) e(k, v) where v ->> 'kind' = 'order' order by v ->> 'subject_key', (v ->> 'root_id')::bigint desc) s
+$$;
+
+-- The visible state of a thread for the MAR/state machine. Mirrors linked__threads.state but ignores the 'given' preference
+-- for transition purposes: the last non-resulted event wins.
+create or replace function public.linked__thread_state(p_run uuid, p_upto smallint, p_root text) returns text language sql stable as $$
+  select x.event from public.linked_case_ledger x
+   where x.run_id = p_run and x.stage_index <= p_upto and x.event <> 'resulted' and (x.event_id = p_root or x.parent_event_id = p_root)
+   order by x.id desc limit 1
 $$;
 
 create or replace function public.linked__term_ok(states jsonb, term jsonb) returns boolean language plpgsql immutable as $$
@@ -308,33 +339,32 @@ end $$;
 -- ---------------------------------------------------------------- run / stage lifecycle
 create or replace function public.linked__open_stage(p_run uuid, p_stage smallint) returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 declare run public.linked_case_runs%rowtype; a public.linked_case_stage_attempts%rowtype; v public.linked_case_variants%rowtype; room bigint; asg uuid; states jsonb;
-        vkey text; snap jsonb := '{}'::jsonb; carried bigint;
+        vkey text; snap jsonb := '{}'::jsonb;
 begin
   select * into run from public.linked_case_runs where id = p_run for update;
   if not found or run.status <> 'active' then return jsonb_build_object('opened', false, 'reason', 'run_not_active'); end if;
   select * into a from public.linked_case_stage_attempts where run_id = p_run and stage_index = p_stage;
-  if found then return jsonb_build_object('opened', true, 'created', false, 'attempt_id', a.id, 'stage', public.linked__stage_label(p_stage), 'status', a.status); end if;
+  if found then return jsonb_build_object('opened', true, 'created', false, 'attempt_id', a.id, 'stage', public.linked__stage_label(p_stage), 'status', a.status, 'variant_key', a.variant_key); end if;
   if p_stage > 1 and not exists (select 1 from public.linked_case_stage_attempts where run_id = p_run and stage_index = p_stage - 1 and status = 'completed') then
     return jsonb_build_object('opened', false, 'reason', 'previous_stage_not_completed');
   end if;
   select room_id into room from public.linked_case_chain_stages where chain_id = run.chain_id and stage_index = p_stage;
   if room is null then return jsonb_build_object('opened', false, 'reason', 'no_such_stage'); end if;
   if p_stage > 1 then
-    states := public.linked__subject_states(p_run, (p_stage - 1)::smallint);
+    states := public.linked__by_subject(public.linked__threads(p_run, (p_stage - 1)::smallint));
     for v in select * from public.linked_case_variants where chain_id = run.chain_id and stage_index = p_stage order by priority desc, variant_key loop
       if public.linked__conditions_hold(states, v.conditions) then vkey := v.variant_key; snap := jsonb_build_object('variant_key', v.variant_key, 'handoff', v.handoff, 'patient_state', v.patient_state); exit; end if;
     end loop;
   end if;
-  select coalesce(max(id), 0) into carried from public.linked_case_ledger where run_id = p_run;
   insert into public.student_room_assignments (student_id, room_id, school_id, assigned_by, status, is_sandbox, case_started_at)
     values (run.learner_id, room, run.school_id, run.learner_id, 'in_progress', false, now()) returning id into asg;
-  insert into public.linked_case_stage_attempts (run_id, stage_index, room_id, assignment_id, variant_key, snapshot, carried_through)
-    values (p_run, p_stage, room, asg, vkey, snap, carried) returning * into a;
+  insert into public.linked_case_stage_attempts (run_id, stage_index, room_id, assignment_id, variant_key, snapshot)
+    values (p_run, p_stage, room, asg, vkey, snap) returning * into a;
   return jsonb_build_object('opened', true, 'created', true, 'attempt_id', a.id, 'stage', public.linked__stage_label(p_stage), 'status', a.status, 'variant_key', vkey);
 end $$;
 
 create or replace function public.linked_start_run(p_chain uuid) returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
-declare act jsonb := public.linked__actor(); uid uuid := (public.linked__actor() ->> 'uid')::uuid; c public.linked_case_chains%rowtype; prof record; run public.linked_case_runs%rowtype; n int; res jsonb;
+declare uid uuid := (public.linked__actor() ->> 'uid')::uuid; c public.linked_case_chains%rowtype; prof record; run public.linked_case_runs%rowtype; n int; res jsonb;
 begin
   if uid is null then raise exception 'sign in required' using errcode = '28000'; end if;
   select * into c from public.linked_case_chains where id = p_chain and is_active;
@@ -342,9 +372,7 @@ begin
   select id, school_id, role into prof from public.profiles where id = uid;
   if prof.school_id is null or (c.school_id is not null and c.school_id <> prof.school_id) then return jsonb_build_object('started', false, 'reason', 'school_scope'); end if;
   select * into run from public.linked_case_runs where chain_id = p_chain and learner_id = uid and status = 'active';
-  if found then
-    return jsonb_build_object('started', true, 'created', false, 'run_id', run.id, 'run_no', run.run_no);
-  end if;
+  if found then return jsonb_build_object('started', true, 'created', false, 'run_id', run.id, 'run_no', run.run_no); end if;
   select coalesce(max(run_no), 0) + 1 into n from public.linked_case_runs where chain_id = p_chain and learner_id = uid;
   insert into public.linked_case_runs (chain_id, learner_id, school_id, patient_id, run_no) values (p_chain, uid, prof.school_id, c.patient_id, n) returning * into run;
   res := public.linked__open_stage(run.id, 1::smallint);
@@ -359,17 +387,21 @@ begin
   return public.linked__open_stage(p_run, p_stage::smallint);
 end $$;
 
+-- Completion freezes this stage's verified actions ONCE. A second call changes nothing and returns the same hash.
 create or replace function public.linked_complete_stage(p_attempt uuid) returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
-declare uid uuid := (public.linked__actor() ->> 'uid')::uuid; a public.linked_case_stage_attempts%rowtype; run public.linked_case_runs%rowtype; n int;
+declare uid uuid := (public.linked__actor() ->> 'uid')::uuid; a public.linked_case_stage_attempts%rowtype; fz jsonb; sha text;
 begin
   select a2.* into a from public.linked_case_stage_attempts a2 join public.linked_case_runs r on r.id = a2.run_id where a2.id = p_attempt and r.learner_id = uid for update of a2;
   if not found then return jsonb_build_object('completed', false, 'reason', 'not_your_attempt'); end if;
-  select count(*) into n from public.linked_case_ledger where attempt_id = a.id;
-  if a.status = 'completed' then return jsonb_build_object('completed', true, 'changed', false, 'ledger_rows', n); end if;
-  update public.linked_case_stage_attempts set status = 'completed', completed_at = now() where id = a.id;
+  if a.status = 'completed' then return jsonb_build_object('completed', true, 'changed', false, 'frozen_sha', a.frozen_sha, 'frozen_rows', jsonb_array_length(a.frozen)); end if;
+  select coalesce(jsonb_agg(jsonb_build_object('event_id', l.event_id, 'parent_event_id', l.parent_event_id, 'subject_key', l.subject_key, 'kind', l.kind, 'event', l.event,
+           'origin', l.origin, 'payload', l.payload, 'elapsed_sec', l.elapsed_sec, 'credit_eligible', l.credit_eligible) order by l.id), '[]'::jsonb)
+    into fz from public.linked_case_ledger l where l.attempt_id = a.id;
+  sha := encode(sha256(convert_to(fz::text, 'UTF8')), 'hex');
+  update public.linked_case_stage_attempts set status = 'completed', completed_at = now(), frozen = fz, frozen_sha = sha where id = a.id;
   update public.student_room_assignments set status = 'completed', completed_at = now() where id = a.assignment_id;
   if a.stage_index = 3 then update public.linked_case_runs set status = 'completed', finished_at = now() where id = a.run_id; end if;
-  return jsonb_build_object('completed', true, 'changed', true, 'ledger_rows', n, 'run_completed', a.stage_index = 3);
+  return jsonb_build_object('completed', true, 'changed', true, 'frozen_sha', sha, 'frozen_rows', jsonb_array_length(fz), 'run_completed', a.stage_index = 3);
 end $$;
 
 create or replace function public.linked_abandon_run(p_run uuid) returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
@@ -381,137 +413,168 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------- recording verified actions
-create or replace function public.linked__record(p_attempt uuid, p_origin text, p_subject text, p_kind text, p_event text, p_payload jsonb, p_seq int, p_source_ref text)
+create or replace function public.linked__record(p_attempt uuid, p_origin text, p_event_id text, p_kind text, p_event text, p_subject text, p_parent text, p_payload jsonb, p_source_ref text)
 returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
-declare a public.linked_case_stage_attempts%rowtype; run public.linked_case_runs%rowtype; states jsonb; st jsonb; next_state text; existing public.linked_case_ledger%rowtype;
-        new_id bigint; el int; label text;
+declare a public.linked_case_stage_attempts%rowtype; run public.linked_case_runs%rowtype; existing public.linked_case_ledger%rowtype; parent public.linked_case_ledger%rowtype;
+        cur text; nxt text; new_id bigint; el int; label text; subj text; sha text;
 begin
   select * into a from public.linked_case_stage_attempts where id = p_attempt for update;
   if not found then return jsonb_build_object('recorded', false, 'reason', 'no_such_attempt'); end if;
   select * into run from public.linked_case_runs where id = a.run_id for update;
-  if a.status <> 'open' or run.status <> 'active' then return jsonb_build_object('recorded', false, 'reason', 'stage_closed'); end if;
+  if p_event_id is null or p_event_id !~ '^[A-Za-z0-9_.:-]{1,80}$' then return jsonb_build_object('recorded', false, 'reason', 'event_id_required'); end if;
   if p_payload is null or jsonb_typeof(p_payload) <> 'object' or pg_column_size(p_payload) > 8192 then return jsonb_build_object('recorded', false, 'reason', 'bad_payload'); end if;
-  if not ((p_kind = 'order' and p_event = 'ordered') or (p_kind = 'mar' and p_event in ('started', 'held', 'given', 'refused'))
-          or (p_kind = 'result' and p_event = 'released') or (p_kind = 'note' and p_event = 'signed')) then
-    return jsonb_build_object('recorded', false, 'reason', 'bad_event');
+
+  -- Idempotency by EVENT ID (never by order name). Same id + same content = replay; same id + other content = conflict.
+  select * into existing from public.linked_case_ledger where run_id = a.run_id and event_id = p_event_id;
+  if found then
+    sha := encode(sha256(convert_to(jsonb_build_array(a.stage_index, p_kind, p_event, coalesce(p_subject, existing.subject_key), p_parent, p_origin, p_payload)::text, 'UTF8')), 'hex');
+    if existing.content_sha = sha then return jsonb_build_object('recorded', false, 'reason', 'already_recorded', 'idempotent', true, 'id', existing.id); end if;
+    return jsonb_build_object('recorded', false, 'reason', 'event_id_conflict', 'id', existing.id);
   end if;
-  if p_event in ('ordered', 'released', 'signed') then
-    label := p_payload ->> 'label';
-    if label is null or length(btrim(label)) not between 1 and 200 then return jsonb_build_object('recorded', false, 'reason', 'label_required'); end if;
+
+  if a.status <> 'open' or run.status <> 'active' then return jsonb_build_object('recorded', false, 'reason', 'stage_closed'); end if;
+  if not ((p_kind = 'order' and p_event = 'ordered') or (p_kind = 'mar' and p_event in ('started', 'held', 'given', 'refused'))
+          or (p_kind = 'result' and p_event in ('resulted', 'released')) or (p_kind = 'note' and p_event = 'signed')) then
+    return jsonb_build_object('recorded', false, 'reason', 'bad_event');
   end if;
   if p_kind = 'result' and p_origin not in ('faculty', 'system') then return jsonb_build_object('recorded', false, 'reason', 'results_are_released_by_faculty'); end if;
   if p_kind = 'note' and p_origin not in ('learner', 'faculty') then return jsonb_build_object('recorded', false, 'reason', 'bad_origin'); end if;
-  if p_seq is null or p_seq < 1 or p_seq > 99 then return jsonb_build_object('recorded', false, 'reason', 'bad_seq'); end if;
 
-  select * into existing from public.linked_case_ledger where run_id = a.run_id and stage_index = a.stage_index and subject_key = p_subject and event = p_event and event_seq = p_seq;
-  if found then
-    -- Same actor repeating the same event is an idempotent replay; another actor's identical order is a duplicate (and gets no credit).
-    if p_kind = 'order' and existing.origin <> p_origin then
-      return jsonb_build_object('recorded', false, 'reason', 'duplicate_order', 'existing', jsonb_build_object('stage', public.linked__stage_label(existing.stage_index), 'origin', existing.origin, 'state', 'ordered'));
+  if p_kind in ('order', 'note') then
+    if p_parent is not null then return jsonb_build_object('recorded', false, 'reason', 'unexpected_parent'); end if;
+    label := p_payload ->> 'label';
+    if label is null or length(btrim(label)) not between 1 and 200 then return jsonb_build_object('recorded', false, 'reason', 'label_required'); end if;
+    if p_subject is null or length(p_subject) not between 1 and 120 then return jsonb_build_object('recorded', false, 'reason', 'subject_required'); end if;
+    subj := p_subject;
+    nxt := p_event;
+  else
+    -- MAR / result rows act on an existing ORDER of THIS run, from this stage or an earlier one.
+    select * into parent from public.linked_case_ledger where run_id = a.run_id and event_id = p_parent and kind = 'order' and stage_index <= a.stage_index;
+    if not found then return jsonb_build_object('recorded', false, 'reason', 'no_order'); end if;
+    if p_subject is not null and p_subject <> parent.subject_key then return jsonb_build_object('recorded', false, 'reason', 'subject_mismatch'); end if;
+    subj := parent.subject_key;
+    cur := public.linked__thread_state(a.run_id, a.stage_index, p_parent);
+    if p_event = 'released' and exists (select 1 from public.linked_case_ledger where run_id = a.run_id and parent_event_id = p_parent and event = 'released') then
+      return jsonb_build_object('recorded', false, 'reason', 'already_released');
     end if;
-    return jsonb_build_object('recorded', false, 'reason', 'already_recorded', 'id', existing.id);
+    nxt := public.linked__next_state(cur, p_event);
+    if nxt is null then return jsonb_build_object('recorded', false, 'reason', 'invalid_transition', 'state', cur); end if;
   end if;
 
-  states := public.linked__subject_states(a.run_id, a.stage_index);
-  st := states -> p_subject;
-  if p_kind = 'order' then
-    if st is not null then
-      return jsonb_build_object('recorded', false, 'reason', 'duplicate_order', 'existing', jsonb_build_object('stage', st ->> 'stage', 'origin', st ->> 'origin', 'state', st ->> 'state'));
-    end if;
-  elsif p_kind = 'mar' then
-    if st is null or st ->> 'kind' <> 'order' then return jsonb_build_object('recorded', false, 'reason', 'no_order'); end if;
-    next_state := public.linked__next_state(st ->> 'state', p_event);
-    if next_state is null then return jsonb_build_object('recorded', false, 'reason', 'invalid_transition', 'state', st ->> 'state'); end if;
-  elsif p_kind in ('result', 'note') then
-    if st is not null then return jsonb_build_object('recorded', false, 'reason', 'already_recorded'); end if;
-  end if;
-
+  sha := encode(sha256(convert_to(jsonb_build_array(a.stage_index, p_kind, p_event, subj, p_parent, p_origin, p_payload)::text, 'UTF8')), 'hex');
   el := greatest(0, floor(extract(epoch from (now() - a.opened_at)))::int);
-  insert into public.linked_case_ledger (run_id, attempt_id, stage_index, subject_key, kind, event, event_seq, origin, payload, elapsed_sec, source_ref, credit_eligible)
-    values (a.run_id, a.id, a.stage_index, p_subject, p_kind, p_event, p_seq, p_origin, p_payload, el, p_source_ref, p_origin = 'learner') returning id into new_id;
-  return jsonb_build_object('recorded', true, 'id', new_id, 'elapsed_sec', el, 'state', coalesce(next_state, p_event));
+  insert into public.linked_case_ledger (run_id, attempt_id, stage_index, event_id, parent_event_id, subject_key, kind, event, origin, payload, elapsed_sec, source_ref, credit_eligible, content_sha)
+    values (a.run_id, a.id, a.stage_index, p_event_id, p_parent, subj, p_kind, p_event, p_origin, p_payload, el, p_source_ref, p_origin = 'learner', sha) returning id into new_id;
+  return jsonb_build_object('recorded', true, 'id', new_id, 'elapsed_sec', el, 'state', nxt);
 end $$;
 
--- The learner's own actions: origin is always 'learner'; results can never be released by a learner.
-create or replace function public.linked_record(p_attempt uuid, p_subject text, p_kind text, p_event text, p_payload jsonb default '{}'::jsonb, p_event_seq int default 1, p_source_ref text default null)
+-- The learner's own actions: origin is always 'learner'; a learner can never record or release a result.
+create or replace function public.linked_record(p_attempt uuid, p_event_id text, p_kind text, p_event text, p_subject text default null, p_parent_event_id text default null,
+  p_payload jsonb default '{}'::jsonb, p_source_ref text default null)
 returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 declare uid uuid := (public.linked__actor() ->> 'uid')::uuid;
 begin
   if uid is null or not exists (select 1 from public.linked_case_stage_attempts a join public.linked_case_runs r on r.id = a.run_id where a.id = p_attempt and r.learner_id = uid) then
     return jsonb_build_object('recorded', false, 'reason', 'not_your_attempt');
   end if;
-  return public.linked__record(p_attempt, 'learner', p_subject, p_kind, p_event, p_payload, p_event_seq, p_source_ref);
+  return public.linked__record(p_attempt, 'learner', p_event_id, p_kind, p_event, p_subject, p_parent_event_id, p_payload, p_source_ref);
 end $$;
 
--- Team / faculty / system actions (the "team order", released results). Super admin or service role only; the origin is explicit.
-create or replace function public.linked_record_as(p_attempt uuid, p_origin text, p_subject text, p_kind text, p_event text, p_payload jsonb default '{}'::jsonb, p_event_seq int default 1, p_source_ref text default null)
+-- Team / faculty / system actions (team orders, returned + released results). Super admin or service role only; origin is explicit.
+create or replace function public.linked_record_as(p_attempt uuid, p_origin text, p_event_id text, p_kind text, p_event text, p_subject text default null,
+  p_parent_event_id text default null, p_payload jsonb default '{}'::jsonb, p_source_ref text default null)
 returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 declare act jsonb := public.linked__actor();
 begin
   if not ((act ->> 'admin')::boolean or (act ->> 'service')::boolean) then return jsonb_build_object('recorded', false, 'reason', 'faculty_only'); end if;
   if p_origin not in ('team', 'faculty', 'system') then return jsonb_build_object('recorded', false, 'reason', 'bad_origin'); end if;
-  return public.linked__record(p_attempt, p_origin, p_subject, p_kind, p_event, p_payload, p_event_seq, p_source_ref);
+  return public.linked__record(p_attempt, p_origin, p_event_id, p_kind, p_event, p_subject, p_parent_event_id, p_payload, p_source_ref);
 end $$;
 
--- ---------------------------------------------------------------- the one read: EMR view + nurse-context facts for a stage
+-- ---------------------------------------------------------------- the one read: EMR view + (narrower) nurse context for a stage
+-- EMR: orders (pending/started/held/...), MAR events, RELEASED results with values + release timing, signed notes.
+-- Nurse: authored opening facts (variant handoff + patient state, frozen at open) kept SEPARATE from carried facts; carried facts
+--        are prior orders + who placed them + MAR events + signed-note titles + updated vitals. NO result values, NO unreleased data.
+-- Credit evidence: this stage's own learner-origin rows only. Carried rows and team/faculty rows never count.
 create or replace function public.linked_stage_context(p_attempt uuid) returns jsonb language plpgsql stable security definer set search_path = public, pg_temp as $$
 declare act jsonb := public.linked__actor(); uid uuid := (public.linked__actor() ->> 'uid')::uuid; a public.linked_case_stage_attempts%rowtype; run public.linked_case_runs%rowtype;
-        chain public.linked_case_chains%rowtype; states jsonb; orders jsonb; mar jsonb; results jsonb; notes jsonb; facts jsonb; own jsonb;
+        chain public.linked_case_chains%rowtype; th jsonb; lbl text; orders jsonb; mar jsonb; results jsonb; notes jsonb; facts jsonb; credit jsonb; prior jsonb;
 begin
   select * into a from public.linked_case_stage_attempts where id = p_attempt;
   if not found then return null; end if;
   select * into run from public.linked_case_runs where id = a.run_id;
   if not (run.learner_id = uid or (act ->> 'admin')::boolean or (act ->> 'service')::boolean) then return null; end if;
   select * into chain from public.linked_case_chains where id = run.chain_id;
-  states := public.linked__subject_states(a.run_id, a.stage_index);   -- stages <= this one only: never a later stage, never another run
+  lbl := public.linked__stage_label(a.stage_index);
+  th := public.linked__threads(a.run_id, a.stage_index);   -- stages <= this one, this run only, released data only
 
-  select coalesce(jsonb_agg(jsonb_build_object('subject_key', k, 'label', v ->> 'label', 'state', v ->> 'state', 'ordered_by', v ->> 'origin', 'from_stage', v ->> 'stage',
-           'carried', (v ->> 'stage') <> public.linked__stage_label(a.stage_index), 'doses_given', (v ->> 'doses')::int,
-           'credit', case when v ->> 'origin' = 'learner' then jsonb_build_object('stage', v ->> 'stage', 'once', true) else null end,
-           'history', v -> 'events') order by v ->> 'stage', (select min((e ->> 'elapsed_sec')::int) from jsonb_array_elements(v -> 'events') e), k), '[]'::jsonb)
-    into orders from jsonb_each(states) as s(k, v) where v ->> 'kind' = 'order';
-  select coalesce(jsonb_agg(jsonb_build_object('order', k, 'order_label', v ->> 'label', 'stage', e ->> 'stage', 'event', e ->> 'event', 'seq', (e ->> 'seq')::int, 'origin', e ->> 'origin',
-           'at_elapsed_sec', (e ->> 'elapsed_sec')::int, 'payload', e -> 'payload') order by e ->> 'stage', (e ->> 'elapsed_sec')::int), '[]'::jsonb)
-    into mar from jsonb_each(states) as s(k, v), jsonb_array_elements(v -> 'events') e where v ->> 'kind' = 'order' and e ->> 'event' in ('started', 'held', 'given', 'refused');
-  select coalesce(jsonb_agg(jsonb_build_object('subject_key', k, 'label', v ->> 'label', 'released_by', v ->> 'origin', 'from_stage', v ->> 'stage', 'carried', (v ->> 'stage') <> public.linked__stage_label(a.stage_index),
-           'at_elapsed_sec', ((v -> 'events') -> 0 ->> 'elapsed_sec')::int, 'payload', (v -> 'events') -> 0 -> 'payload') order by v ->> 'stage', k), '[]'::jsonb)
-    into results from jsonb_each(states) as s(k, v) where v ->> 'kind' = 'result';
-  select coalesce(jsonb_agg(jsonb_build_object('subject_key', k, 'title', v ->> 'label', 'signed_by', v ->> 'origin', 'from_stage', v ->> 'stage', 'carried', (v ->> 'stage') <> public.linked__stage_label(a.stage_index),
-           'payload', (v -> 'events') -> 0 -> 'payload') order by v ->> 'stage', k), '[]'::jsonb)
-    into notes from jsonb_each(states) as s(k, v) where v ->> 'kind' = 'note';
+  select coalesce(jsonb_agg(jsonb_build_object('event_id', v ->> 'event_id', 'subject_key', v ->> 'subject_key', 'label', v ->> 'label', 'state', v ->> 'state',
+           'pending', v ->> 'state' = 'ordered', 'ordered_by', v ->> 'origin', 'from_stage', v ->> 'stage', 'at_elapsed_sec', (v ->> 'at_elapsed_sec')::int,
+           'carried', (v ->> 'stage') <> lbl, 'doses_given', (v ->> 'doses')::int) order by (v ->> 'root_id')::bigint), '[]'::jsonb)
+    into orders from jsonb_each(th) s(k, v) where v ->> 'kind' = 'order';
+  select coalesce(jsonb_agg(jsonb_build_object('event_id', e ->> 'event_id', 'order_event_id', v ->> 'event_id', 'order_label', v ->> 'label', 'stage', e ->> 'stage',
+           'event', e ->> 'event', 'origin', e ->> 'origin', 'at_elapsed_sec', (e ->> 'elapsed_sec')::int, 'carried', (e ->> 'stage') <> lbl, 'payload', e -> 'payload')
+           order by e ->> 'stage', (e ->> 'elapsed_sec')::int, e ->> 'event_id'), '[]'::jsonb)
+    into mar from jsonb_each(th) s(k, v), jsonb_array_elements(v -> 'events') e where v ->> 'kind' = 'order' and e ->> 'event' in ('started', 'held', 'given', 'refused');
+  select coalesce(jsonb_agg(jsonb_build_object('event_id', e ->> 'event_id', 'order_event_id', v ->> 'event_id', 'order_label', v ->> 'label', 'released_by', e ->> 'origin',
+           'released_in_stage', e ->> 'stage', 'released_at_elapsed_sec', (e ->> 'elapsed_sec')::int, 'carried', (e ->> 'stage') <> lbl, 'value', e -> 'payload')
+           order by e ->> 'stage', e ->> 'event_id'), '[]'::jsonb)
+    into results from jsonb_each(th) s(k, v), jsonb_array_elements(v -> 'events') e where v ->> 'kind' = 'order' and e ->> 'event' = 'released';
+  select coalesce(jsonb_agg(jsonb_build_object('event_id', v ->> 'event_id', 'title', v ->> 'label', 'signed_by', v ->> 'origin', 'from_stage', v ->> 'stage',
+           'at_elapsed_sec', (v ->> 'at_elapsed_sec')::int, 'carried', (v ->> 'stage') <> lbl, 'body', v -> 'payload' -> 'body') order by (v ->> 'root_id')::bigint), '[]'::jsonb)
+    into notes from jsonb_each(th) s(k, v) where v ->> 'kind' = 'note';
 
-  -- Nurse-context facts come from the SAME structures as the EMR view above. Wording is a placeholder until it is supplied.
-  select coalesce(jsonb_agg(f order by ord), '[]'::jsonb) into facts from (
-    select 1 as ord, format('Order "%s": placed by %s in Stage %s; state now: %s; doses given: %s.', o ->> 'label', o ->> 'ordered_by', o ->> 'from_stage', o ->> 'state', o ->> 'doses_given') as f
+  -- Nurse facts are built from the EMR structures but deliberately omit results (values stay chart-only). Wording: PLACEHOLDER.
+  select coalesce(jsonb_agg(f order by ord, n), '[]'::jsonb) into facts from (
+    select 1 as ord, row_number() over () as n, jsonb_build_object('type', 'order', 'event_id', o ->> 'event_id', 'actor', o ->> 'ordered_by', 'stage', o ->> 'from_stage',
+             'text', format('[PLACEHOLDER] Order "%s" placed by %s in Stage %s; status: %s; doses given: %s.', o ->> 'label', o ->> 'ordered_by', o ->> 'from_stage',
+                            case when o ->> 'state' = 'released' then 'resulted (see chart)' else o ->> 'state' end, o ->> 'doses_given')) as f
       from jsonb_array_elements(orders) o
     union all
-    select 2, format('MAR: "%s" %s in Stage %s (%s).', m ->> 'order_label', m ->> 'event', m ->> 'stage', m ->> 'origin') from jsonb_array_elements(mar) m
+    select 2, row_number() over (), jsonb_build_object('type', 'mar', 'event_id', m ->> 'event_id', 'actor', m ->> 'origin', 'stage', m ->> 'stage',
+             'text', format('[PLACEHOLDER] MAR: "%s" %s in Stage %s by %s.', m ->> 'order_label', m ->> 'event', m ->> 'stage', m ->> 'origin')) from jsonb_array_elements(mar) m
     union all
-    select 3, format('Result "%s" released in Stage %s.', r ->> 'label', r ->> 'from_stage') from jsonb_array_elements(results) r
-    union all
-    select 4, format('Signed note "%s" from Stage %s.', n ->> 'title', n ->> 'from_stage') from jsonb_array_elements(notes) n
-  ) x;
+    select 3, row_number() over (), jsonb_build_object('type', 'note', 'event_id', x ->> 'event_id', 'actor', x ->> 'signed_by', 'stage', x ->> 'from_stage',
+             'text', format('[PLACEHOLDER] Signed note "%s" from Stage %s.', x ->> 'title', x ->> 'from_stage')) from jsonb_array_elements(notes) x
+  ) q;
 
-  select coalesce(jsonb_agg(jsonb_build_object('subject_key', l.subject_key, 'kind', l.kind, 'event', l.event, 'seq', l.event_seq, 'origin', l.origin, 'elapsed_sec', l.elapsed_sec, 'credit_eligible', l.credit_eligible, 'source_ref', l.source_ref) order by l.id), '[]'::jsonb)
-    into own from public.linked_case_ledger l where l.attempt_id = a.id;
+  select coalesce(jsonb_agg(jsonb_build_object('event_id', l.event_id, 'kind', l.kind, 'event', l.event, 'subject_key', l.subject_key) order by l.id), '[]'::jsonb)
+    into credit from public.linked_case_ledger l where l.attempt_id = a.id and l.credit_eligible;
+  select coalesce(jsonb_agg(jsonb_build_object('stage', public.linked__stage_label(p.stage_index), 'frozen_sha', p.frozen_sha) order by p.stage_index), '[]'::jsonb)
+    into prior from public.linked_case_stage_attempts p where p.run_id = a.run_id and p.stage_index < a.stage_index;
 
   return jsonb_build_object(
     'chain_key', chain.chain_key, 'run_id', run.id, 'run_no', run.run_no, 'patient_id', run.patient_id, 'learner_id', run.learner_id, 'school_id', run.school_id,
-    'stage', jsonb_build_object('index', a.stage_index, 'label', public.linked__stage_label(a.stage_index), 'room_id', a.room_id, 'assignment_id', a.assignment_id, 'status', a.status),
-    'variant', jsonb_build_object('key', a.variant_key, 'handoff', a.snapshot -> 'handoff', 'patient_state', a.snapshot -> 'patient_state'),
+    'stage', jsonb_build_object('index', a.stage_index, 'label', lbl, 'room_id', a.room_id, 'assignment_id', a.assignment_id, 'status', a.status, 'frozen_sha', a.frozen_sha),
+    'prior_stages', prior,
+    'variant', jsonb_build_object('key', a.variant_key),
     'emr', jsonb_build_object('orders', orders, 'mar', mar, 'results', results, 'notes', notes),
-    'nurse_context', jsonb_build_object('wording', 'placeholder', 'facts', facts),
-    'own_ledger', own);
+    'nurse_context', jsonb_build_object(
+       'wording', 'PLACEHOLDER',
+       'opening_facts', jsonb_build_object('handoff', coalesce(a.snapshot -> 'handoff', '{}'::jsonb), 'patient_state', coalesce(a.snapshot -> 'patient_state', '{}'::jsonb)),
+       'vitals', a.snapshot -> 'patient_state' -> 'vitals',
+       'carried_facts', facts,
+       'excludes', jsonb_build_array('result_values', 'unreleased_results', 'later_stages')),
+    'credit_evidence', credit);
+end $$;
+
+-- Scoring evidence for a whole run: learner-origin rows only (team / faculty / system rows and carried copies never count).
+create or replace function public.linked_learner_credit_evidence(p_run uuid) returns jsonb language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare act jsonb := public.linked__actor();
+begin
+  if not ((act ->> 'admin')::boolean or (act ->> 'service')::boolean or exists (select 1 from public.linked_case_runs where id = p_run and learner_id = (act ->> 'uid')::uuid)) then return null; end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object('stage', public.linked__stage_label(l.stage_index), 'event_id', l.event_id, 'kind', l.kind, 'event', l.event, 'subject_key', l.subject_key) order by l.id), '[]'::jsonb)
+            from public.linked_case_ledger l where l.run_id = p_run and l.credit_eligible);
 end $$;
 
 -- ---------------------------------------------------------------- grants
-revoke all on function public.linked__record(uuid, text, text, text, text, jsonb, int, text) from public, anon, authenticated;
+revoke all on function public.linked__record(uuid, text, text, text, text, text, text, jsonb, text) from public, anon, authenticated;
 revoke all on function public.linked__open_stage(uuid, smallint) from public, anon, authenticated;
 revoke all on function public.linked_validate_chain(uuid) from public, anon;
 grant execute on function public.linked_validate_chain(uuid) to authenticated, service_role;
 revoke all on function public.linked_start_run(uuid), public.linked_open_stage(uuid, int), public.linked_complete_stage(uuid), public.linked_abandon_run(uuid),
-  public.linked_record(uuid, text, text, text, jsonb, int, text), public.linked_stage_context(uuid) from public, anon;
+  public.linked_record(uuid, text, text, text, text, text, jsonb, text), public.linked_stage_context(uuid), public.linked_learner_credit_evidence(uuid) from public, anon;
 grant execute on function public.linked_start_run(uuid), public.linked_open_stage(uuid, int), public.linked_complete_stage(uuid), public.linked_abandon_run(uuid),
-  public.linked_record(uuid, text, text, text, jsonb, int, text), public.linked_stage_context(uuid) to authenticated, service_role;
-revoke all on function public.linked_record_as(uuid, text, text, text, text, jsonb, int, text) from public, anon;
-grant execute on function public.linked_record_as(uuid, text, text, text, text, jsonb, int, text) to authenticated, service_role;   -- authenticated only reaches it as a super admin (checked inside)
+  public.linked_record(uuid, text, text, text, text, text, jsonb, text), public.linked_stage_context(uuid), public.linked_learner_credit_evidence(uuid) to authenticated, service_role;
+revoke all on function public.linked_record_as(uuid, text, text, text, text, text, text, jsonb, text) from public, anon;
+grant execute on function public.linked_record_as(uuid, text, text, text, text, text, text, jsonb, text) to authenticated, service_role;   -- authenticated reaches it only as a super admin (checked inside)
