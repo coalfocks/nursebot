@@ -55,3 +55,18 @@ export async function mayRerunFor(caller: Caller, client: any, assignments: Assi
   const current = new Map<string, string | null>(data.map((p: { id: string; school_id: string | null }) => [p.id, p.school_id]));
   return assignments.every((a) => current.get(a.student_id as string) === caller.schoolId);
 }
+
+/**
+ * Who may trigger an ORDINARY feedback run (first grade or retry) for an assignment, decided before any full read or write:
+ *   service_role  verified backend jobs (rerun-assessments, workers)
+ *   owner         the signed-in user is the assignment's learner (student_id)
+ *   admin         super admin, or a school admin for BOTH the assignment's school and the learner's current school
+ * Everyone else, including no credentials, another learner, and another school's admin, is refused.
+ * (The platform JWT check in front of the function is a separate layer; this is the handler's own check.)
+ */
+export async function mayGenerateFor(caller: Caller, client: any, assignment: AssignmentScope): Promise<boolean> {
+  if (caller.kind === 'service_role') return true;
+  if (caller.kind !== 'user') return false;
+  if (assignment.student_id && caller.userId === assignment.student_id) return true;
+  return mayRerunFor(caller, client, [assignment]);
+}

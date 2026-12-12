@@ -71,7 +71,9 @@ async function runScenario(p: Params) {
   if (p.attempt === 'completion_note') await psql(`update student_room_assignments set student_progress_note = 'Final note at completion.' where id = '${id}';`);
   const before = await snap(id);
   const flags = p.request === 'force_regrade' ? { forceRegrade: true } : p.request === 'comments_only' ? { commentsOnly: true } : {};
-  const send = () => p.request === 'rerun_assessments' ? h.rerun(p.which, { assignment_ids: [id] }, p.caller) : h.call(p.which, id, flags, p.caller);
+  // "The learner" is the assignment's owner (a fresh disposable profile); "a different learner" is another school-B profile.
+  const who: Who = p.caller === 'learner' ? `user:${learner}` : p.caller;
+  const send = () => p.request === 'rerun_assessments' ? h.rerun(p.which, { assignment_ids: [id] }, who) : h.call(p.which, id, flags, who);
   const reqs = [send()];
   let midNote = 'nothing else happens';
   if (p.midflight === 'second_request') { reqs.push(send()); midNote = 'a second identical request started at the same moment'; }
@@ -87,7 +89,7 @@ async function runScenario(p: Params) {
   const hadSaved = before.c != null || before.m != null || before.grade != null || before.status === 'completed' || before.debrief != null || before.nurse_feedback != null || p.midflight === 'other_result';
   const refused = responses.every((r) => r.http === 401 || r.http === 403);
   const verdict: string[] = [];
-  if (refused) verdict.push(`Refused (HTTP ${responses[0].http}): the caller is not a verified administrator for this assignment and learner (school admins need both the assignment's school and the learner's current school to match theirs). Nothing was written (${fields(before) === fields(after) && before.runs === after.runs ? 'row and history unchanged' : 'ROW CHANGED'}).`);
+  if (refused) verdict.push(`Refused (HTTP ${responses[0].http}): the caller is not the assignment's owner, an authorized admin (school admins need BOTH the assignment's school and the learner's current school to match theirs) or a verified backend job. Nothing was written (${fields(before) === fields(after) && before.runs === after.runs ? 'row and history unchanged' : 'ROW CHANGED'}).`);
   else if (p.request === 'ordinary' && hadSaved) {
     const mid = p.midflight === 'other_result' ? { ...before, status: 'completed', c: 3, m: 2 } : before;
     verdict.push(fields(mid) === fields(after) ? 'Saved result preserved exactly as it was.' : 'The saved result was changed by an ordinary request.');

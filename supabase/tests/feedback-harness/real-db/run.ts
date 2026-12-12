@@ -21,7 +21,8 @@ type Result = { scenario: string; check: string; ok: boolean; detail?: unknown }
 const results: Result[] = [];
 let current = '';
 const check = (name: string, ok: boolean, detail?: unknown) => { results.push({ scenario: current, check: name, ok, detail: ok ? undefined : detail }); };
-const scenario = async (name: string, fn: () => Promise<void>) => { current = name; reset(); try { await fn(); } catch (e) { check('scenario ran without crashing', false, String(e)); } };
+const ONLY = Deno.env.get('ONLY'); // e.g. ONLY=13 runs just the scenarios whose name starts with 13
+const scenario = async (name: string, fn: () => Promise<void>) => { if (ONLY && !name.startsWith(ONLY)) return; current = name; reset(); try { await fn(); } catch (e) { check('scenario ran without crashing', false, String(e)); } };
 const isSaved = (s: any, runs: number) => s.status === 'completed' && s.c === 3 && s.m === 2 && s.error === null && s.runs === runs;
 
 // ---- ordinary requests on saved reviews -------------------------------------------------------
@@ -239,7 +240,7 @@ await scenario('9e. transfer: assignment in school A, learner now in school B', 
   const sup = await call(id, { forceRegrade: true }, 'super'); const s = await snap(id);
   check('super admin is unaffected: regrade works', sup.http === 200 && s.c === 4 && s.m === 3, { sup, s });
   const ord = await seed({ scores: [3, 2], studentId: learner, schoolId: SCHOOL.A });
-  const o = await call(ord); check('ordinary retry behaves exactly as before for the transferred learner (kept)', o.http === 200 && o.body.kept === true, o);
+  const o = await call(ord, {}, `user:${learner}`); check('ordinary retry by the transferred learner (the owner) behaves exactly as before (kept)', o.http === 200 && o.body.kept === true, o);
 });
 
 await scenario('9f. transfer the other way: assignment in school B, learner now in school A', async () => {
@@ -335,6 +336,75 @@ if (V87) {
     check('verified admin regrade that times out leaves the saved 3/2 intact', r2.http === 500 && isSaved(s2, s2.runs), { r2, s2 });
   });
 }
+
+// ---- caller scope on ORDINARY first grades and retries (handler-level; no claim about the platform gateway) ----------
+await scenario('13a. Previously failed + genuinely empty opener + ordinary: only owner / authorized admin / service run it', async () => {
+  const callers: Array<[string, Parameters<typeof call>[2], boolean]> = [
+    ['no credentials', 'anonymous', false], ['different learner (school B)', 'otherLearner', false], ['admin of a different school', 'adminB', false],
+    ['the owner (learner)', 'learner', true], ['school admin of the same school', 'adminA', true], ['super admin', 'super', true], ['verified backend job (service role)', 'service', true],
+  ];
+  for (const [label, who, allowed] of callers) {
+    reset();
+    const id = await seed({ status: 'failed', manifest: OPENER });
+    const before = await snap(id);
+    const r = await call(id, {}, who); const s = await snap(id);
+    if (allowed) check(`${label}: allowed, records no learner activity (completed, technical_incomplete, 1 history row)`, r.http === 200 && s.status === 'completed' && s.ti === true && s.runs === 1, { r, s });
+    else check(`${label}: 403, nothing read back or written (still failed with the old error, 0 history, 0 model calls)`, r.http === 403 && JSON.stringify(s) === JSON.stringify(before) && s.runs === 0 && model.calls === 0, { r, s });
+  }
+});
+
+await scenario('13b. unauthorized callers cannot cause a failed write, even when the run would fail', async () => {
+  for (const who of ['anonymous', 'otherLearner', 'adminB'] as const) {
+    reset(); model.fail = true;
+    const id = await seed({ status: 'pending', manifest: ACTIVITY });
+    const r = await call(id, {}, who); const s = await snap(id);
+    check(`${who}: 403 and the row is untouched (still pending, no error text, no history, no model call)`, r.http === 403 && s.status === 'pending' && s.error === null && s.runs === 0 && model.calls === 0, { r, s });
+  }
+  reset(); model.fail = true;
+  const id = await seed({ status: 'pending', manifest: ACTIVITY });
+  const r = await call(id, {}, 'learner'); const s = await snap(id);
+  check('control: the owner whose run fails is still marked failed with the reason', r.http === 500 && s.status === 'failed' && Boolean(s.error), { r, s });
+});
+
+await scenario('13c. a stranger gets the same refusal for saved reviews, unknown ids and flags (nothing disclosed)', async () => {
+  const saved = await seed({ scores: [3, 2] }); const before = await snap(saved);
+  const rs = await call(saved, {}, 'otherLearner');
+  const ru = await call('00000000-0000-4000-8000-00000000ffff', {}, 'otherLearner');
+  const rf = await call(saved, { forceRegrade: true }, 'otherLearner');
+  check('saved review: 403 (not "kept"), row unchanged', rs.http === 403 && JSON.stringify(await snap(saved)) === JSON.stringify(before), rs);
+  check('unknown assignment id: same 403 body as a real one, no 500 and no failed write', ru.http === 403 && JSON.stringify(ru.body) === JSON.stringify(rs.body), { ru, rs });
+  check('explicit flags from a stranger: 403', rf.http === 403, rf);
+  const own = await call(saved); check('control: the owner on the same saved review still gets 200 kept', own.http === 200 && own.body.kept === true, own);
+});
+
+await scenario('13d. different-learner control: another learner cannot run, and cannot read back, this learner\'s attempt', async () => {
+  const mine = await seed({ manifest: ACTIVITY });
+  const rOther = await call(mine, {}, 'otherLearner'); const sOther = await snap(mine);
+  check('other learner: 403, no model call, nothing written', rOther.http === 403 && sOther.runs === 0 && sOther.c === null && model.calls === 0, { rOther, sOther });
+  const rOwn = await call(mine, {}, 'learner'); const sOwn = await snap(mine);
+  check('the owner then grades normally: 4/3, 1 history row', rOwn.http === 200 && sOwn.c === 4 && sOwn.m === 3 && sOwn.runs === 1, { rOwn, sOwn });
+});
+
+await scenario('13e. school admin scope on ordinary calls needs BOTH the assignment school and the current learner school', async () => {
+  const learner = await newLearner(SCHOOL.A);
+  const id = await seed({ status: 'failed', manifest: OPENER, studentId: learner, schoolId: SCHOOL.A });
+  await moveLearner(learner, SCHOOL.B);
+  const before = await snap(id);
+  const codes = [(await call(id, {}, 'adminA')).http, (await call(id, {}, 'adminB')).http];
+  check('learner transferred to B: admin A (assignment school) and admin B (current school) are both refused', JSON.stringify(codes) === '[403,403]' && JSON.stringify(await snap(id)) === JSON.stringify(before), codes);
+  const owner = await call(id, {}, `user:${learner}`); check('the owner is still allowed after the transfer', owner.http === 200, owner);
+  const noSchool = await seed({ status: 'failed', manifest: OPENER, schoolId: null });
+  check('assignment with no school: school admin refused, owner and super admin allowed', (await call(noSchool, {}, 'adminA')).http === 403 && (await call(noSchool, {}, 'super')).http === 200, null);
+  const repeat = [await seed({ status: 'failed', manifest: OPENER }), await seed({ status: 'failed', manifest: OPENER })];
+  const rr = await Promise.all(repeat.map((x) => call(x, {}, 'adminA')));
+  check('repeat attempts by the same learner: each is checked and allowed for the same-school admin', rr.every((x) => x.http === 200), rr.map((x) => x.http));
+});
+
+await scenario('13f. verified backend jobs keep working: rerun-assessments (service role) runs an ordinary first grade through the handler', async () => {
+  const id = await seed({ manifest: ACTIVITY });
+  const r = await rerun({ assignment_ids: [id] }, 'super'); const s = await snap(id);
+  check('super admin via rerun-assessments: graded 4/3', r.http === 200 && s.c === 4 && s.m === 3, { r, s });
+});
 
 // ---- atomicity --------------------------------------------------------------------------------
 await scenario('10a. atomic: history insert fails -> no result is written', async () => {

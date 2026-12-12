@@ -11,7 +11,8 @@ export const PEOPLE = {
   otherLearner: { id: '00000000-0000-4000-8000-0000000000b2', token: 'tok-learner-b' },
 } as const;
 export const SCHOOL = { A: '00000000-0000-4000-8000-00000000005a', B: '00000000-0000-4000-8000-00000000005b' } as const;
-export type Who = keyof typeof PEOPLE | 'service' | 'anonymous';
+/** `user:<profile id>` signs in as that exact profile (e.g. a freshly created learner who owns an assignment). */
+export type Who = keyof typeof PEOPLE | 'service' | 'anonymous' | `user:${string}`;
 const SERVICE_KEY_LABEL = 'stub-service-role-key';
 
 const b64 = (b: Uint8Array | string) => btoa(typeof b === 'string' ? b : String.fromCharCode(...b)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
@@ -73,7 +74,7 @@ export async function startHarness(opts: { dirs: Record<string, string>; port?: 
     // Stub GoTrue: a bearer token maps to a synthetic user, anything else is invalid.
     if (url.pathname === '/auth/v1/user') {
       const token = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
-      const person = Object.values(PEOPLE).find((p) => p.token === token);
+      const person = token.startsWith('tok-user-') ? { id: token.slice('tok-user-'.length), token } : Object.values(PEOPLE).find((p) => p.token === token);
       return person ? json({ id: person.id, aud: 'authenticated', role: 'authenticated', email: `${person.token}@example.test`, app_metadata: {}, user_metadata: {}, created_at: '2026-01-01T00:00:00Z' }) : json({ message: 'invalid JWT' }, 401);
     }
     // rerun-assessments -> generate-feedback (same build) with whatever bearer it sent.
@@ -90,7 +91,7 @@ export async function startHarness(opts: { dirs: Record<string, string>; port?: 
   Deno.env.set('SUPABASE_URL', base); Deno.env.set('SUPABASE_SERVICE_ROLE_KEY', SERVICE_KEY_LABEL); Deno.env.set('OPENAI_API_KEY', 'stub'); Deno.env.set('OPENAI_BASE_URL', `${base}/v1`);
   for (const [name, dir] of Object.entries(opts.dirs)) builds[name] = { gen: await loadHandler(dir, 'generate-feedback'), rerun: await loadHandler(dir, 'rerun-assessments') };
 
-  const authHeader = (who: Who): Record<string, string> => who === 'anonymous' ? {} : { authorization: `Bearer ${who === 'service' ? SERVICE_KEY_LABEL : PEOPLE[who].token}` };
+  const authHeader = (who: Who): Record<string, string> => who === 'anonymous' ? {} : { authorization: `Bearer ${who === 'service' ? SERVICE_KEY_LABEL : who.startsWith('user:') ? `tok-user-${who.slice(5)}` : PEOPLE[who as keyof typeof PEOPLE].token}` };
   const post = async (h: Handler, body: unknown, who: Who) => {
     const res = await h(new Request('http://function.local/', { method: 'POST', headers: { 'content-type': 'application/json', ...authHeader(who) }, body: JSON.stringify(body) }));
     return { http: res.status, body: await res.json() as Record<string, any> };

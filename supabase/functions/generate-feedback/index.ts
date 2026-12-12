@@ -13,7 +13,7 @@ import { computeFeedbackFingerprint } from '../_shared/feedback-fingerprint.ts';
 import { isFeedbackEligibleStatus } from '../_shared/feedback-eligibility.ts';
 import { NO_LEARNER_ACTIVITY_REASON, NO_LEARNER_ACTIVITY_SUMMARY, cutAtCompletion, hasLearnerActivity, trustedLearnerNoteEventIds } from '../_shared/learner-activity.ts';
 import { hasSavedResult, hasSavedScores } from '../_shared/saved-result.ts';
-import { mayRerunFor, resolveCaller } from '../_shared/admin-auth.ts';
+import { mayGenerateFor, mayRerunFor, resolveCaller } from '../_shared/admin-auth.ts';
 import { PINNED_FEEDBACK_MODEL } from '../_shared/feedback-model.ts';
 import { appendUncitedDeterministicActions } from '../_shared/action-review.ts';
 import { FEEDBACK_COMMENT_PROMPT, FEEDBACK_COMMENT_PROMPT_VERSION, validateFeedbackComments, type AttemptFeedbackComment, type CommentaryResult } from '../_shared/feedback-comments.ts';
@@ -91,6 +91,7 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   let assignmentId: string | undefined;
   let commentsOnly = false;
+  let callerAuthorized = false; // the failed-status write below is only for callers the handler authorized
   try {
     const request = await req.json() as { assignmentId?: string; commentsOnly?: boolean; forceRegrade?: boolean; adminRerun?: boolean };
     assignmentId = request.assignmentId;
@@ -104,11 +105,18 @@ Deno.serve(async (req) => {
     if (!assignmentId) throw new Error('Assignment ID is required');
     const client = createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '');
     const work = (async () => {
+      // Caller scope comes first: only the owner, an already authorized admin or a verified backend job may trigger a run.
+      // The check reads just the ownership fields, before the full read, the manifest, any model call or any write, and an
+      // unknown assignment gets the same refusal as an unauthorized caller (no existence or status disclosure).
+      const caller = await resolveCaller(req, client);
+      const scope = await client.from('student_room_assignments').select('id, student_id, school_id').eq('id', assignmentId).maybeSingle();
+      if (scope.error) throw new Error('Could not verify access to this assignment');
+      if (!scope.data || !(await mayGenerateFor(caller, client, scope.data))) return { forbidden: 'You are not authorized to generate feedback for this assignment.' };
+      callerAuthorized = true;
       const { data: assignment, error: assignmentError } = await client.from('student_room_assignments').select('*, room:room_id (*)').eq('id', assignmentId).single();
       if (assignmentError) throw assignmentError;
       if (!isFeedbackEligibleStatus(assignment.status)) throw new Error('Cannot generate feedback for incomplete assignment');
       if (wantsExplicit) {
-        const caller = await resolveCaller(req, client);
         if (!(await mayRerunFor(caller, client, [{ student_id: assignment.student_id, school_id: assignment.school_id }]))) return { forbidden: 'Regrading or regenerating comments requires an authorized administrator.' };
         explicitRerun = true;
       }
@@ -434,7 +442,7 @@ Deno.serve(async (req) => {
     return new Response(JSON.stringify({ success: true, assignmentId, ...result }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   } catch (error) {
     const message = error instanceof Error ? error.message : (error && typeof error === 'object' && 'message' in error ? String(error.message) : JSON.stringify(error));
-    if (assignmentId && !commentsOnly) {
+    if (assignmentId && !commentsOnly && callerAuthorized) {
       // Guarded: a row that already holds a saved result is never marked failed by a later request.
       try { await commitFeedback(createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''), assignmentId, 'failed', null, { feedback_error: message }); } catch (failureWriteError) { console.error('Could not record failed status', failureWriteError instanceof Error ? failureWriteError.message : String(failureWriteError)); }
     }
