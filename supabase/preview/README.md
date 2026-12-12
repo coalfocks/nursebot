@@ -23,6 +23,9 @@ Without `VITE_EMR_MONITORING_API_URL` the Monitoring tab never appears (feature 
 - `supabase/tests/run-emr-monitoring-server-state.sh` (SQL: access matrix, freezing, clock, privileges, rollback) on a scratch Postgres.
 - `node supabase/preview/api-checks.mjs` (API end to end; needs `ACCOUNTS`, `SEED_IDS`, `BASE`). It changes room configs and starts attempt clocks, so reset afterwards.
 
+## Lifecycle timing fixtures
+`seed-lifecycle-fixtures.mjs` adds five synthetic assignments (scheduled hours early; completed with no trace; case started 300s ago and completed at 75s with a running attempt; active, started 300s before seeding; sandbox with a future window) and is re-runnable. Their times are relative to when it runs, so re-run it to re-time them (and clear attempts) before a retest.
+
 ## Reset test state (keeps users, rooms, assignments)
 ```
 delete from public.emr_monitoring_attempts;   -- every learner's attempt and clock start over
