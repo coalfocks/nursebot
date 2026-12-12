@@ -4,7 +4,7 @@
 // Synthetic data only: stubbed model and auth, no Supabase/OpenAI, no secrets, nothing persistent.
 //   deno run -A supabase/tests/feedback-harness/real-db/lab.ts <candidate-dir> <deployed-functions-dir> [port] [evidence.json]
 // <candidate-dir> holds functions/ (the guarded v87 scorer + paired rerun handler), the migration and a SHA256SUMS manifest.
-import { LAB_ATTEMPTS } from './manifests.ts';
+import { LAB_ATTEMPTS, LAB_COMPLETION_NOTE } from './manifests.ts';
 import { ACTIVITY, OPENER, SCHOOL, model, moveLearner, newLearner, psql, seed, snap, startHarness, type Who } from './harness.ts';
 
 const [candidateDir, beforeDir, portArg, evidencePath] = Deno.args;
@@ -25,7 +25,7 @@ const html = await Deno.readTextFile(new URL('./lab.html', import.meta.url));
 const lock = { busy: false };
 const jobs = new Map<string, { status: string; result?: unknown; error?: string }>();
 
-type Params = { which: 'fixed' | 'before'; start: 'saved' | 'unscored' | 'failed' | 'no_activity' | 'grade_only' | 'grade_zero' | 'debrief_only'; attempt: 'activity' | 'opener' | 'staff_note' | 'late_message' | 'late_all' | 'learner_note' | 'completion_note' | 'mixed'; caller: Who; request: 'ordinary' | 'force_regrade' | 'comments_only' | 'rerun_assessments'; midflight: 'none' | 'other_result' | 'second_request'; model: 'ok' | 'fails' | 'stalls'; transferred?: boolean };
+type Params = { which: 'fixed' | 'before'; start: 'saved' | 'unscored' | 'failed' | 'no_activity' | 'grade_only' | 'grade_zero' | 'debrief_only'; attempt: 'activity' | 'opener' | 'staff_note' | 'late_message' | 'late_all' | 'same_name_staff_note' | 'completion_note' | 'exact_us' | 'plus_one_us' | 'mixed'; caller: Who; request: 'ordinary' | 'force_regrade' | 'comments_only' | 'rerun_assessments'; midflight: 'none' | 'other_result' | 'second_request'; model: 'ok' | 'fails' | 'stalls'; transferred?: boolean };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const h = await startHarness({
@@ -54,7 +54,7 @@ console.log(`lab on ${h.base}`);
 async function runScenario(p: Params) {
   model.calls = 0; model.fail = p.model === 'fails'; model.followPacket = p.attempt !== 'activity';
   // Note-only / late-only attempts have no learner dialogue to cite, so the stub model answers with honest zero scores there.
-  model.zeros = ['staff_note', 'late_message', 'late_all', 'learner_note', 'completion_note'].includes(p.attempt);
+  model.zeros = ['staff_note', 'late_message', 'late_all', 'same_name_staff_note', 'completion_note', 'exact_us', 'plus_one_us'].includes(p.attempt);
   model.delayMs = p.model === 'stalls' ? 96000 : p.attempt === 'activity' ? 700 : 0;
   const manifestDelayS = p.attempt === 'opener' && p.midflight !== 'none' ? 1 : 0;
   const seeds = {
@@ -65,7 +65,8 @@ async function runScenario(p: Params) {
   };
   // The assignment is always in school A. "Transferred" moves the learner's CURRENT profile to school B afterwards.
   const learner = await newLearner(SCHOOL.A);
-  const id = await seed({ ...seeds[p.start], studentId: learner, schoolId: SCHOOL.A, manifest: p.attempt === 'opener' ? OPENER : p.attempt === 'activity' ? ACTIVITY : LAB_ATTEMPTS[p.attempt], manifestDelayS });
+  const newId = crypto.randomUUID();
+  const id = await seed({ ...seeds[p.start], id: newId, studentId: learner, schoolId: SCHOOL.A, manifest: p.attempt === 'opener' ? OPENER : p.attempt === 'activity' ? ACTIVITY : p.attempt === 'completion_note' ? LAB_COMPLETION_NOTE(newId) : LAB_ATTEMPTS[p.attempt], manifestDelayS });
   if (p.transferred) await moveLearner(learner, SCHOOL.B);
   if (p.attempt === 'completion_note') await psql(`update student_room_assignments set student_progress_note = 'Final note at completion.' where id = '${id}';`);
   const before = await snap(id);

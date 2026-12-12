@@ -114,6 +114,7 @@ export type Seed = {
   noActivity?: boolean;                   // a saved no-learner-activity record (+ one history row)
   manifest?: unknown; manifestDelayS?: number;
   student?: 'learner' | 'otherLearner';
+  id?: string;                            // force the assignment id (manifest provenance must name the real row)
   studentId?: string;                     // a specific profile (see newLearner); overrides `student`
   schoolId?: string | null;               // the ASSIGNMENT's school (default: school A)
 };
@@ -126,8 +127,8 @@ export const seed = async (s: Seed = {}): Promise<string> => {
   const status = s.status ?? (hasSaved || s.noActivity ? 'completed' : 'pending');
   const debrief = s.debrief ?? (s.noActivity ? { technical_incomplete: true, reason: 'no_learner_activity' } : null);
   const lit = (v: unknown) => v == null ? 'null' : `$j$${JSON.stringify(v)}$j$::jsonb`;
-  const id = (await psql(`insert into student_room_assignments (student_id, school_id, room_id, status, student_progress_note, rubric_version, case_key_version, assessment_case_key_version, assessment_version, feedback_status, feedback_error, communication_score, mdm_score, grade, technical_incomplete, feedback_debrief, nurse_feedback)
-    values ('${s.studentId ?? PEOPLE[s.student ?? 'learner'].id}', ${s.schoolId === null ? 'null' : `'${s.schoolId ?? SCHOOL.A}'`}, 80, 'completed', '', 'seed-rubric', 'room-80-mar-v1', 'seed-key', 'seed-assessment', '${status}', ${status === 'failed' ? `'old error'` : 'null'},
+  const id = (await psql(`insert into student_room_assignments (id, student_id, school_id, room_id, status, student_progress_note, rubric_version, case_key_version, assessment_case_key_version, assessment_version, feedback_status, feedback_error, communication_score, mdm_score, grade, technical_incomplete, feedback_debrief, nurse_feedback)
+    values ('${s.id ?? crypto.randomUUID()}', '${s.studentId ?? PEOPLE[s.student ?? 'learner'].id}', ${s.schoolId === null ? 'null' : `'${s.schoolId ?? SCHOOL.A}'`}, 80, 'completed', '', 'seed-rubric', 'room-80-mar-v1', 'seed-key', 'seed-assessment', '${status}', ${status === 'failed' ? `'old error'` : 'null'},
     ${s.scores?.[0] ?? 'null'}, ${s.scores?.[1] ?? 'null'}, ${s.grade ?? 'null'}, ${s.noActivity ? 'true' : 'false'}, ${lit(debrief)}, ${lit(s.nurseFeedback)}) returning id;`)).split('\n')[0];
   await psql(`insert into fixture_manifest values ('${id}', $j$${JSON.stringify(s.manifest ?? CONTROL)}$j$::jsonb, ${s.manifestDelayS ?? 0});`);
   if (s.noActivity) await psql(`insert into feedback_assessment_runs (assignment_id, attempt_id, rubric_version, case_key_version, assessment_version, technical_incomplete, result) values ('${id}','${id}','v','v','v',true,'{"reason":"no_learner_activity"}');`);

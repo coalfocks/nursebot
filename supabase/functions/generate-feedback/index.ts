@@ -11,7 +11,7 @@ import { manifestEventToEvaluationEntry } from '../_shared/feedback-manifest.ts'
 import { type SourceCoverage } from '../_shared/feedback-coverage.ts';
 import { computeFeedbackFingerprint } from '../_shared/feedback-fingerprint.ts';
 import { isFeedbackEligibleStatus } from '../_shared/feedback-eligibility.ts';
-import { NO_LEARNER_ACTIVITY_REASON, NO_LEARNER_ACTIVITY_SUMMARY, cutAtCompletion, hasLearnerActivity, isVerifiedLearnerNote, learnerIdentityKeys } from '../_shared/learner-activity.ts';
+import { NO_LEARNER_ACTIVITY_REASON, NO_LEARNER_ACTIVITY_SUMMARY, cutAtCompletion, hasLearnerActivity, trustedLearnerNoteEventIds } from '../_shared/learner-activity.ts';
 import { hasSavedResult, hasSavedScores } from '../_shared/saved-result.ts';
 import { mayRerunFor, resolveCaller } from '../_shared/admin-auth.ts';
 import { PINNED_FEEDBACK_MODEL } from '../_shared/feedback-model.ts';
@@ -169,11 +169,10 @@ Deno.serve(async (req) => {
       // The first nurse page is written by the simulation. Without a learner message, order,
       // consult, action or note after it there is nothing to score: record that outcome
       // deterministically instead of sending an opener-only packet to the model.
-      // Only notes verified as the learner's count as activity; staff, seeded and unknown-author notes stay in the packet as context.
-      const learnerProfile = await client.from('profiles').select('full_name, email').eq('id', assignment.student_id).maybeSingle();
-      const learnerIdentities = learnerIdentityKeys(learnerProfile.error ? null : learnerProfile.data);
-      const verifiedLearnerNoteIds = scoredEntries.filter((entry) => isVerifiedLearnerNote(entry, learnerIdentities)).map((entry) => entry.id);
-      if (!hasLearnerActivity(packet, assignment.student_progress_note, verifiedLearnerNoteIds)) {
+      // Learner credit for a note comes only from assignment provenance (the student_progress_note on the assignment row),
+      // never from author text. Every clinical_notes note:* event (staff, Super Admin, seeded, any author) stays context only.
+      const trustedLearnerNoteIds = trustedLearnerNoteEventIds(events, assignment.id).filter((id) => scoredEntries.some((entry) => entry.id === id));
+      if (!hasLearnerActivity(packet, assignment.student_progress_note, trustedLearnerNoteIds)) {
         // Refusals return without any write so a saved row (scores, status, error) is never touched.
         if (commentsOnly) return { refusal: `${NO_LEARNER_ACTIVITY_SUMMARY} Comments were not generated; the prior saved result was kept.` };
         if (hasSavedScores(assignment)) return { refusal: 'No learner activity was found in the timeline but saved scores exist; the prior saved result was kept.' };

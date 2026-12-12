@@ -8,7 +8,13 @@ export const ev = (id: string, type: string, role: string, t: string, content: R
 });
 export const COMPLETED = '2026-11-16T04:12:00+00:00';
 export const AFTER = '2026-11-16T04:13:00+00:00';
-export const completion = ev('assignment-completed', 'assignment_completed', 'student', COMPLETED, { status: 'completed' }, 'assignment');
+export const completionAt = (t: string) => ev('assignment-completed', 'assignment_completed', 'student', t, { status: 'completed' }, 'assignment');
+export const completion = completionAt(COMPLETED);
+/** The learner's own note: derived from the assignment row itself (student_progress_note), stamped with completed_at. */
+export const assignmentNote = (assignmentId: string, t: string, text: string, table = 'student_room_assignments') => ({
+  ...ev('assignment-note:' + assignmentId, 'progress_note', 'student', t, { text }, 'note'),
+  provenance: { table, row_id: assignmentId, timestamp_field: 'completed_at', recorded: true },
+});
 export const withEvents = (...extra: unknown[]) => ({ ...OPENER, events: [...OPENER.events, ...extra] });
 export const note = (id: string, author: string, t: string, type: string, text: string) => ev(id, 'progress_note', author, t, { title: type, note_type: type, text, signed: true }, 'note');
 export const msg = (id: string, t: string, text: string) => ev(id, 'student_message', 'student', t, { text }, 'nurse');
@@ -20,8 +26,12 @@ export const LAB_ATTEMPTS: Record<string, unknown> = {
   staff_note: withEvents(completion, note('note:staff', 'physician', IN, 'h_and_p', 'H&P: 72M confusion (case content).'), note('note:unk', 'unknown', IN, 'progress', 'Seeded note.')),
   late_message: withEvents(completion, msg('chat:late', AFTER, 'Give D50 now (sent after completion).')),
   late_all: withEvents(completion, msg('chat:late', AFTER, 'late reply'), note('note:late', 'Lena Learner', AFTER, 'nurse', 'late note'), ev('action:late', 'bedside_action', 'student', AFTER, { text: 'fingerstick' }, 'bedside')),
-  learner_note: withEvents(completion, note('note:learner', 'Lena Learner', IN, 'nurse', 'Checked glucose 54, gave D50, recheck in 15 min.')),
-  completion_note: withEvents(completion, note('assignment-note:' + A, 'student', COMPLETED, 'progress', 'Final note at completion.')),
+  same_name_staff_note: withEvents(completion, note('note:samename', 'Lena Learner', IN, 'nurse', 'Staff-entered note that carries the learner name.'), note('note:student-label', 'Student', IN, 'nurse', 'Staff note labelled Student.')),
+  exact_us: withEvents(completionAt('2026-11-16T04:12:00.482511+00:00'), msg('chat:exact', '2026-11-16T04:12:00.482511+00:00', 'sent at exactly the completion instant')),
+  plus_one_us: withEvents(completionAt('2026-11-16T04:12:00.482511+00:00'), msg('chat:plus', '2026-11-16T04:12:00.482512+00:00', 'sent 1 microsecond after completion')),
+  // completion_note needs the real assignment id; the lab builds it with LAB_COMPLETION_NOTE(id)
   mixed: withEvents(completion, note('note:staff', 'physician', IN, 'h_and_p', 'H&P context.'), msg('chat:s1', IN, 'What are his vitals and glucose?'), msg('chat:s2', '2026-11-16T04:11:20+00:00', 'Give 25 g dextrose IV and recheck in 15 minutes.'), msg('chat:late', AFTER, 'late reply')),
 };
 export { OPENER };
+
+export const LAB_COMPLETION_NOTE = (assignmentId: string) => withEvents(completion, assignmentNote(assignmentId, COMPLETED, 'Final note at completion.'));

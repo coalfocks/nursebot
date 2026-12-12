@@ -30,8 +30,10 @@
  <label><input type=radio name=attempt value=staff_note> Empty opener + staff notes only (H&amp;P by a physician, unknown-author note) after the page</label>
  <label><input type=radio name=attempt value=late_message> Empty opener + a learner message dated AFTER completion</label>
  <label><input type=radio name=attempt value=late_all> Empty opener + late learner message, note and bedside action (all after completion)</label>
- <label><input type=radio name=attempt value=learner_note> Empty opener + the learner's own EMR note (author = learner name), in window</label>
- <label><input type=radio name=attempt value=completion_note> Empty opener + the learner's note submitted at completion</label>
+ <label><input type=radio name=attempt value=same_name_staff_note> Empty opener + staff-entered EMR notes whose author text is the learner's name or "Student"</label>
+ <label><input type=radio name=attempt value=completion_note> Empty opener + the learner's own note submitted at completion (assignment row)</label>
+ <label><input type=radio name=attempt value=exact_us> Learner message at exactly the completion instant (.482511)</label>
+ <label><input type=radio name=attempt value=plus_one_us> Learner message 1 microsecond after completion (.482512 vs .482511)</label>
  <label><input type=radio name=attempt value=mixed> Mixed: staff note + two in-window learner messages + one late message</label>
  <label><input type=checkbox id=transferred> Learner transferred to school B after this attempt (assignment stays in school A; "School admin, same school" is school A)</label></fieldset>
 </div><div>
