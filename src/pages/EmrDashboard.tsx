@@ -30,6 +30,7 @@ import { fetchSpecialtiesForRoom, hasObgynSpecialty } from '../lib/roomHelpers';
 import { useRequestIdentity } from '../hooks/useRequestIdentity';
 import EmrMonitoringTab from '../features/emr/monitoring/EmrMonitoringTab';
 import { useEmrMonitoring } from '../features/emr/monitoring/useEmrMonitoring';
+import { resolveEmrTab } from '../features/emr/lib/emrTabs';
 import { datetimeLocalToUtc } from '../features/emr/lib/labDisplayTime';
 import { normalizeTemperatureC } from '../features/emr/lib/temperature';
 import { testUserAssignmentRpcArgs, type AssignmentCreateRow } from '../lib/assignmentCreation';
@@ -59,7 +60,8 @@ export default function EmrDashboard() {
   const [overviewVitals, setOverviewVitals] = useState<VitalSigns | null>(null);
   const [showVitalsModal, setShowVitalsModal] = useState(false);
   const [vitalsForm, setVitalsForm] = useState<Partial<VitalSigns>>({});
-  const [activeTab, setActiveTab] = useState(() => (['mar', 'monitoring'].includes(searchParams.get('tab') ?? '') ? (searchParams.get('tab') as string) : 'overview'));
+  // The tab the learner clicked (null until they click). What actually shows is resolved below, once Monitoring's availability is known.
+  const [userTab, setActiveTab] = useState<string | null>(null);
   const [derivedAssignmentId, setDerivedAssignmentId] = useState<string | undefined>(undefined);
   const [derivedAssignmentRoomId, setDerivedAssignmentRoomId] = useState<number | null>(null);
   const [assignmentStatus, setAssignmentStatus] = useState<string | null>(null);
@@ -76,6 +78,11 @@ export default function EmrDashboard() {
   // Server-backed Monitoring: only for a learner's own assignment, only when the server says this room uses it.
   const monitoring = useEmrMonitoring(forceBaseline ? undefined : effectiveAssignmentId);
   const monitoringTab = monitoring.status === 'enabled';
+  const activeTab = resolveEmrTab({
+    userTab,
+    requestedTab: searchParams.get('tab'),
+    monitoring: monitoringTab ? 'available' : monitoring.status === 'loading' ? 'loading' : 'unavailable',
+  });
   const writableAssignmentStatuses = new Set(['assigned', 'in_progress', 'bedside']);
   const studentEmrReadOnly = !educatorAccess && (
     !effectiveAssignmentId || assignmentStatusKey !== effectiveAssignmentId || !assignmentStatus || !writableAssignmentStatuses.has(assignmentStatus)
