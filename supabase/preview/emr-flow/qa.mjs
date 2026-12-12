@@ -9,7 +9,7 @@ const { chromium } = require('playwright-core');
 
 const BASE = process.argv[2].replace(/\/+$/, ''); const API = `${BASE}/api`;
 const acc = JSON.parse(fs.readFileSync(process.env.ACCOUNTS));
-const SHOTS = process.env.SHOTS; fs.mkdirSync(SHOTS, { recursive: true });
+const SHOTS = process.env.SHOTS; const PFX = process.env.PREFIX ?? ''; fs.mkdirSync(SHOTS, { recursive: true });
 const DB = process.env.DB ?? 'p85mon-db';
 const user = (frag) => acc.users.find((u) => u.email.includes(frag));
 const results = []; let failed = 0;
@@ -29,7 +29,9 @@ async function mon(token, path, body, method = 'POST') {
 }
 
 // Reset preview-only test state so the run is repeatable: test_user's sessions, all attempts, room 2005 settings back to v1 (baseline 140).
-psql(`delete from emr_monitoring_attempts; delete from student_room_assignments where student_id = (select id from profiles where email = 'p85mon.testuser.a@example.test'); update student_room_assignments set status = 'assigned', completed_at = null; update emr_monitoring_room_configs set config = jsonb_set(config, '{fhr,baselineBpm}', '140'), config_version = 1 where room_id = 2005`);
+// Seeded B/C assignments are re-started so their attempts are captured at Case Start (case_started_at is set-once, so the
+// preview reset clears it with the timestamp trigger briefly disabled; preview-only). Room 2006 goes back to "no config".
+psql(`delete from emr_monitoring_attempts; delete from student_room_assignments where student_id = (select id from profiles where email = 'p85mon.testuser.a@example.test'); delete from emr_monitoring_room_configs where room_id = 2006; update emr_monitoring_room_configs set config = jsonb_set(config, '{fhr,baselineBpm}', '140'), config_version = 1 where room_id = 2005; alter table student_room_assignments disable trigger student_room_assignments_case_timestamps; update student_room_assignments set status = 'assigned', completed_at = null, case_started_at = null; alter table student_room_assignments enable trigger student_room_assignments_case_timestamps; update student_room_assignments set status = 'in_progress'`);
 const A = user('testuser.a'), B = user('learner.b'), C = user('learner.c'), AD1 = user('admin.school1'), AD2 = user('admin.school2'), SA = user('superadmin');
 const tok = { A: await login(A), B: await login(B), C: await login(C), AD1: await login(AD1), AD2: await login(AD2), SA: await login(SA) };
 ok('all six synthetic accounts sign in through the isolated auth', Object.values(tok).every(Boolean));
@@ -52,24 +54,42 @@ await card.getByRole('button', { name: /Start session|Continue session/ }).click
 await page.waitForURL(/\/assignment\/[0-9a-f-]{36}$/, { timeout: 20000 });
 const assignmentId = page.url().match(/assignment\/([0-9a-f-]{36})/)[1];
 ok('Test Rooms -> Start session created a real assignment row for the test_user', psql(`select count(*) from student_room_assignments where id='${assignmentId}' and student_id='${A.id}' and room_id=2005`) === '1', assignmentId);
-await page.screenshot({ path: `${SHOTS}/01-assignment-room.png` });
+await page.screenshot({ path: `${SHOTS}/${PFX}01-assignment-room.png` });
+// FREEZE AT CASE START: the assignment page moved the row to in_progress (real case_started_at trigger); the attempt is
+// captured then, before any EMR open. A Super Admin then saves v2 and we wait before the first EMR open.
+const waitFor = async (fn, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (fn()) return true; await sleep(300); } return false; };
+ok('Case Start: case_started_at set by the server on the first in_progress', await waitFor(() => psql(`select case_started_at is not null from student_room_assignments where id='${assignmentId}'`) === 't'));
+ok('Case Start: attempt captured at start (v1, baseline 140) before any EMR open, clock origin = case_started_at', psql(`select t.frozen_config_version || ':' || (t.frozen_config #>> '{fhr,baselineBpm}') || ':' || (t.started_at = a.case_started_at) from emr_monitoring_attempts t join student_room_assignments a on a.id = t.assignment_id where a.id='${assignmentId}'`) === '1:140:true');
+{
+  const cur0 = await mon(tok.SA, '/rooms/2005/config', undefined, 'GET');
+  const sv = await mon(tok.SA, '/rooms/2005/config', { config: { ...cur0.json.config, fhr: { ...cur0.json.config.fhr, baselineBpm: 128 } }, expectedVersion: cur0.json.version }, 'PUT');
+  ok('Super Admin saves v2 after Case Start, before the first EMR open', sv.status === 200 && sv.json.version === 2, `v${sv.json?.version}`);
+}
+await sleep(8000);
+
 await page.locator('[title="Open EMR for this room"], [title="Open EMR to review patients"]').first().click();
 await page.waitForURL(/\/emr/, { timeout: 20000 });
 const openMonitor = page.getByTestId('emr-open-monitor');
 await openMonitor.waitFor({ timeout: 20000 });
 ok('EMR Overview shows "Open monitor" for the monitoring-enabled room', await openMonitor.isVisible());
-await page.screenshot({ path: `${SHOTS}/02-emr-overview-open-monitor.png` });
+{
+  const fm = await mon(tok.A, `/assignments/${assignmentId}/meta`, {});
+  ok('first EMR open still runs on v1 (frozen at Case Start, not at open)', psql(`select frozen_config_version || ':' || (frozen_config #>> '{fhr,baselineBpm}') || ':' || (select count(*) from emr_monitoring_attempts where assignment_id='${assignmentId}') from emr_monitoring_attempts where assignment_id='${assignmentId}'`) === '1:140:1');
+  ok('first EMR open: elapsed counts from Case Start (>= the 8s waited before opening)', fm.json?.elapsedSec >= 8, `elapsed ${fm.json?.elapsedSec?.toFixed?.(1)}s`);
+}
+
+await page.screenshot({ path: `${SHOTS}/${PFX}02-emr-overview-open-monitor.png` });
 await openMonitor.click();
 await page.getByTestId('monitoring-chart').waitFor({ timeout: 20000 });
 const clockText = async () => (await page.getByTestId('attempt-clock').innerText()).match(/(\d+):(\d+)/).slice(1).map(Number).reduce((m, s) => m * 60 + s);
 const traceD = async () => page.getByTestId('trace-fhr').getAttribute('d');
 const c1 = await clockText(); const d1 = await traceD();
-await page.screenshot({ path: `${SHOTS}/03-monitor-open.png` });
+await page.screenshot({ path: `${SHOTS}/${PFX}03-monitor-open.png` });
 await sleep(7000);
 const c2 = await clockText(); const d2 = await traceD();
 ok('monitor moves: attempt clock advances', c2 > c1, `${c1}s -> ${c2}s`);
 ok('monitor moves: FHR trace path changes over time', d1 !== d2);
-await page.screenshot({ path: `${SHOTS}/04-monitor-moving.png` });
+await page.screenshot({ path: `${SHOTS}/${PFX}04-monitor-moving.png` });
 const harnessText = await page.locator('body').innerText();
 ok('no harness/test controls in the learner experience', !/harness|fetal event|send event|test controls/i.test(harnessText) && (await page.getByRole('button', { name: /prerequisite|connect fetal|apply event/i }).count()) === 0);
 ok('window requests never return samples beyond the server clock', windowCalls.length > 0 && windowCalls.every((w) => w.body.toSec <= w.body.elapsedSec + w.body.stepSec + 1e-6), `${windowCalls.length} window calls`);
@@ -80,17 +100,35 @@ await page.reload(); await page.getByTestId('emr-open-monitor').click();
 await page.getByTestId('monitoring-chart').waitFor({ timeout: 20000 }); await sleep(1500);
 const after = await clockText();
 ok('reload keeps the trace position (server clock, no restart)', after >= before && after <= before + 15, `${before}s before reload, ${after}s after`);
-await page.screenshot({ path: `${SHOTS}/05-after-reload.png` });
+await page.screenshot({ path: `${SHOTS}/${PFX}05-after-reload.png` });
 
 // Control room: no monitoring -> no Open monitor
 await page.goto(`${BASE}/test-rooms`);
+{
+  const base = (await mon(tok.SA, '/rooms/2005/config', undefined, 'GET')).json.config;
+  const off = await mon(tok.SA, '/rooms/2006/config', { config: { ...base, enabled: false }, expectedVersion: 0 }, 'PUT');
+  ok('OFF->ON: room SYN-NOMON saved with monitoring OFF before Case Start', off.status === 200, `status ${off.status}`);
+}
 const card2 = page.locator('div.rounded-lg', { has: page.getByRole('heading', { name: 'Room SYN-NOMON' }) });
 await card2.getByRole('button', { name: /Start session|Continue session/ }).click();
 await page.waitForURL(/\/assignment\/[0-9a-f-]{36}$/, { timeout: 20000 });
 const ctlAssignment = page.url().match(/assignment\/([0-9a-f-]{36})/)[1];
+await waitFor(() => psql(`select case_started_at is not null from student_room_assignments where id='${ctlAssignment}'`) === 't');
+{
+  const base = (await mon(tok.SA, '/rooms/2005/config', undefined, 'GET')).json.config;
+  const on = await mon(tok.SA, '/rooms/2006/config', { config: { ...base, enabled: true }, expectedVersion: 1 }, 'PUT');
+  ok('OFF->ON: Super Admin turns monitoring ON mid-case', on.status === 200 && on.json.version === 2, `v${on.json?.version}`);
+}
+
 await openEmrFromAssignment(page); await page.getByRole('tab', { name: 'Overview' }).waitFor({ timeout: 20000 }); await sleep(4000);
 ok('room without monitoring: no "Open monitor" and no Monitoring tab', (await page.getByTestId('emr-open-monitor').count()) === 0 && (await page.getByRole('tab', { name: 'Monitoring' }).count()) === 0);
-await page.screenshot({ path: `${SHOTS}/06-control-room-no-monitor.png` });
+await page.screenshot({ path: `${SHOTS}/${PFX}06-control-room-no-monitor.png` });
+{
+  const m = await mon(tok.A, `/assignments/${ctlAssignment}/meta`, {}); const w = await mon(tok.A, `/assignments/${ctlAssignment}/window`, { fromSec: 0, toSec: 600 });
+  ok('OFF->ON: meta and window still not enabled for the attempt started OFF', m.status === 200 && m.json.enabled === false && w.status === 200 && w.json.fhr.length === 0, `meta.enabled=${m.json?.enabled}`);
+  ok('OFF->ON: no attempt row was created by any read', psql(`select count(*) from emr_monitoring_attempts where assignment_id='${ctlAssignment}'`) === '0');
+}
+
 
 // ---------- API: clock clamp ----------
 const m1 = await mon(tok.A, `/assignments/${assignmentId}/meta`, {});
@@ -161,7 +199,7 @@ ok('completed: trace ends at completion, nothing after it', e2.json.traceEndedAt
 ok('completed: history still readable', e2.json.maternal.some((v) => v != null));
 await page.reload(); await page.getByTestId('emr-open-monitor').click(); await page.getByTestId('trace-ended').waitFor({ timeout: 20000 });
 ok('completed: learner sees a static, ended trace', await page.getByTestId('trace-ended').isVisible());
-await page.screenshot({ path: `${SHOTS}/07-completed-trace.png` });
+await page.screenshot({ path: `${SHOTS}/${PFX}07-completed-trace.png` });
 const cc1 = await clockText(); await sleep(3000); const cc2 = await clockText();
 ok('completed: on-screen clock does not run on', cc1 === cc2, `${cc1}s/${cc2}s`);
 
@@ -171,7 +209,7 @@ await sp.goto(`${BASE}/login`); await sp.fill('#email', SA.email); await sp.fill
 await sp.waitForURL((u) => !u.pathname.endsWith('/login'), { timeout: 20000 });
 await sp.goto(`${BASE}/superadmin/monitoring`); await sleep(3000);
 ok('Super Admin monitoring settings page loads', /SYN-LD05A/.test(await sp.locator('body').innerText()));
-await sp.screenshot({ path: `${SHOTS}/08-superadmin-settings.png` });
+await sp.screenshot({ path: `${SHOTS}/${PFX}08-superadmin-settings.png` });
 const ad = await browser.newContext(); const ap = await ad.newPage();
 await ap.goto(`${BASE}/login`); await ap.fill('#email', AD1.email); await ap.fill('#password', AD1.password); await ap.click('button[type="submit"]');
 await ap.waitForURL((u) => !u.pathname.endsWith('/login'), { timeout: 20000 });
@@ -180,6 +218,6 @@ ok('school admin is redirected away from the settings page', !/\/superadmin\/mon
 
 ok('no uncaught page errors in the learner flow', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
 await browser.close();
-fs.writeFileSync(`${SHOTS}/qa-results.json`, JSON.stringify({ assignmentId, retakeId, results }, null, 1));
+fs.writeFileSync(`${SHOTS}/${PFX}qa-results.json`, JSON.stringify({ assignmentId, retakeId, results }, null, 1));
 console.log(`\n${results.length - failed}/${results.length} passed`);
 process.exit(failed ? 1 : 0);
