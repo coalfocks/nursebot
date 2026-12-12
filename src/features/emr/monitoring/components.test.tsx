@@ -247,6 +247,51 @@ describe('MonitoringAuthoring (Super Admin)', () => {
     // the author preview draws the oximetry strips
     expect(screen.getByTestId('panel-spo2')).toBeTruthy();
   });
+  it('turning SpO2 off, saving and reloading keeps the samples, support, orders and gaps; turning it on restores them', async () => {
+    const store: Record<string, AuthorConfig> = {
+      a: defaultConfig({
+        fetalChannelsEnabled: false, contractions: null,
+        gaps: [{ id: 'g1', channel: 'spo2', startSec: 700, durationSec: 30 }],
+        oximetry: { ...defaultOximetry(), points: [{ id: 'p1', atSec: 500, spo2: 96 }, { id: 'p2', atSec: 1200, spo2: 95 }],
+          supportChanges: [{ id: 'a1', atSec: 400, support: { kind: 'room_air' } }], orders: [{ id: 'o1', atSec: 350, support: { kind: 'device', device: 'nasal_cannula', flowLpm: 2, fio2Pct: null } }] },
+      }),
+    };
+    const save = vi.fn(async (id: string, c: AuthorConfig) => { store[id] = structuredClone(c); });
+    const open = () => render(<MonitoringAuthoring profile={as('super_admin')} stages={[{ id: 'a', label: 'Stage A' }]} loadConfig={async (id) => structuredClone(store[id])} saveConfig={save} />);
+    let view = open();
+    fireEvent.click(await screen.findByLabelText(/Show SpO₂ and oxygen support in this stage/)); // off
+    expect(screen.queryByTestId('oximetry-authoring')?.querySelector('[data-testid=spo2-row]')).toBeNull();
+    expect(screen.getByTestId('oximetry-off-note').textContent).toMatch(/2 samples, 1 applied change, 1 order and any SpO₂ signal gaps are kept/);
+    expect(screen.queryByTestId('panel-spo2')).toBeNull(); // the author preview drops the strip too
+    fireEvent.click(screen.getByRole('button', { name: 'Save stage' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(store.a.oximetry?.enabled).toBe(false);
+    expect(store.a.oximetry?.points).toHaveLength(2); expect(store.a.oximetry?.supportChanges).toHaveLength(1); expect(store.a.oximetry?.orders).toHaveLength(1);
+    expect(store.a.gaps).toHaveLength(1);
+    view.unmount();
+    view = open(); // reload
+    const box = (await screen.findByLabelText(/Show SpO₂ and oxygen support in this stage/)) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(screen.getByTestId('oximetry-off-note')).toBeTruthy();
+    fireEvent.click(box); // on again
+    expect(screen.getAllByTestId('spo2-row')).toHaveLength(2);
+    expect((screen.getAllByTestId('spo2-row')[0].querySelectorAll('input')[0] as HTMLInputElement).value).toBe('500');
+    expect(screen.getAllByTestId('support-change-row')).toHaveLength(1); expect(screen.getAllByTestId('order-row')).toHaveLength(1);
+    expect((screen.getByLabelText(/Gap 1 channel/) as HTMLSelectElement).value).toBe('spo2');
+    expect(screen.getByTestId('panel-spo2')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Save stage' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(store.a.oximetry?.enabled).toBe(true); expect(store.a.oximetry?.points.map((p) => p.atSec)).toEqual([500, 1200]);
+    view.unmount();
+  });
+  it('a stage that never had oximetry still starts with defaults when ticked, and off-then-on before saving loses nothing', async () => {
+    render(<MonitoringAuthoring profile={as('super_admin')} stages={[{ id: 'a', label: 'Stage A' }]} loadConfig={async () => defaultConfig()} saveConfig={vi.fn()} />);
+    const box = await screen.findByLabelText(/Show SpO₂ and oxygen support in this stage/) as HTMLInputElement;
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole('button', { name: 'Add SpO₂ sample' }));
+    fireEvent.click(box); fireEvent.click(box);
+    expect(screen.getAllByTestId('spo2-row')).toHaveLength(1);
+  });
   it('blocks saving an oximetry value that is out of range, and never shows the section to non-admins', async () => {
     render(<MonitoringAuthoring profile={as('super_admin')} stages={stages} loadConfig={async () => defaultConfig({ oximetry: defaultOximetry() })} saveConfig={vi.fn()} />);
     fireEvent.change(await screen.findByLabelText('Starting SpO₂ (%)'), { target: { value: '30' } });

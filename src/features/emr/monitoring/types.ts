@@ -66,6 +66,11 @@ export interface SupportChange { id: string; atSec: number; support: SupportStat
 export interface OxygenOrder { id: string; atSec: number; support: SupportState }
 
 export interface OximetryConfig {
+  /**
+   * Off keeps every authored value (samples, support changes, orders) saved but hidden and inactive: learners get no SpO₂,
+   * support or oxygen timeline. Turning it back on restores them. Absent means on, for configs saved before this existed.
+   */
+  enabled?: boolean;
   startSpo2: number;
   startSupport: SupportState;
   points: Spo2Point[];

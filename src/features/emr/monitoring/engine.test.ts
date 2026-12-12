@@ -241,3 +241,44 @@ describe('pulse oximetry and oxygen support', () => {
     expect(errs((o) => { o.supportChanges[0].support = nc(null, null); })).toBe(''); // flow and FiO2 may be left undocumented
   });
 });
+
+describe('switching oximetry off keeps the authored values', () => {
+  const on = () => defaultConfig({
+    fetalChannelsEnabled: false, contractions: null, stageDurationSec: 1200,
+    gaps: [{ id: 'g', channel: 'spo2', startSec: 700, durationSec: 30 }],
+    oximetry: {
+      ...defaultOximetry(), startSpo2: 98,
+      points: [{ id: 'p1', atSec: 500, spo2: 96 }, { id: 'p2', atSec: 1200, spo2: 95 }],
+      supportChanges: [{ id: 'a1', atSec: 400, support: { kind: 'device', device: 'nasal_cannula', flowLpm: 2, fio2Pct: null } }],
+      orders: [{ id: 'o1', atSec: 350, support: { kind: 'device', device: 'nasal_cannula', flowLpm: 2, fio2Pct: null } }],
+    },
+  });
+  it('hides and deactivates SpO2, support, orders and gaps for learners while off', async () => {
+    const off = on(); off.oximetry!.enabled = false;
+    const w = buildLearnerWindow(off, 1000, { fromSec: 0, toSec: 1000 });
+    expect(w.spo2).toEqual([]); expect(w.supportSegments).toEqual([]); expect(w.oxygenTimeline).toEqual([]);
+    expect(sampleStage(off, 0, 1000).spo2).toEqual([]);
+    expect(JSON.stringify(w)).not.toMatch(/nasal|"o1"|"a1"/);
+    expect((await createLocalLearnerSource(() => off, { attemptId: 'a', elapsedSec: () => 10 }).getMeta()).oximetryEnabled).toBe(false);
+    expect(w.maternal.some((v) => v === null)).toBe(false); // the stored SpO2 gap does not blank another channel
+  });
+  it('keeps every authored value in the config while off, and turning it back on restores identical output', () => {
+    const before = on();
+    const off = structuredClone(before); off.oximetry!.enabled = false;
+    expect(off.oximetry!.points).toEqual(before.oximetry!.points);
+    expect(off.oximetry!.supportChanges).toEqual(before.oximetry!.supportChanges);
+    expect(off.oximetry!.orders).toEqual(before.oximetry!.orders);
+    expect(off.gaps).toEqual(before.gaps);
+    const reenabled = structuredClone(off); reenabled.oximetry!.enabled = true;
+    expect(sampleStage(reenabled, 0, 1200)).toEqual(sampleStage(before, 0, 1200));
+    expect(sampleStage(reenabled, 695, 735).spo2.filter((v) => v === null)).toHaveLength(30); // the gap came back
+  });
+  it('treats configs saved before the flag existed as on, and does not validate a section that is off', () => {
+    const legacy = on(); delete legacy.oximetry!.enabled;
+    expect(sampleStage(legacy, 0, 10).spo2).toHaveLength(11);
+    const off = on(); off.oximetry!.enabled = false; off.oximetry!.startSpo2 = 5; // would be invalid if it were on
+    expect(validateConfig(off)).toEqual([]);
+    off.oximetry!.enabled = true;
+    expect(validateConfig(off).join(' ')).toMatch(/Starting SpO₂/);
+  });
+});

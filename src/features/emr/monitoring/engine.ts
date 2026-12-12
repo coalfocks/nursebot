@@ -2,7 +2,7 @@ import type {
   AuthorConfig, LearnerMonitoringSource, LearnerWindow, MonitoringChannel, MonitoringEvent, AttemptClock, StageSamples, OximetryConfig,
 } from './types';
 import { VARIABILITY_AMPLITUDE_BPM } from './types';
-import { buildOxygenTimeline, supportSegments } from './oximetry';
+import { activeOximetry, buildOxygenTimeline, supportSegments } from './oximetry';
 
 export const MAX_WINDOW_SEC = 1800;
 export const LATE_DECEL_LAG_SEC = 20;
@@ -139,7 +139,7 @@ export function sampleStage(config: AuthorConfig, fromSec: number, toSec: number
   const toco: (number | null)[] = [];
   const maternal: (number | null)[] = [];
   const spo2: (number | null)[] = [];
-  const o = config.oximetry ?? null;
+  const o = activeOximetry(config);
   const spo2At = o ? makeSpo2Sampler(config, o) : null;
   for (let k = 0; k < n; k++) {
     const t = from + k * stepSec;
@@ -182,14 +182,15 @@ export function buildLearnerWindow(config: AuthorConfig, nowSec: number, request
   // Only revealed once it has happened: before the end nothing tells a learner how long the stage is.
   const ended = now >= config.stageDurationSec ? { traceEndedAtSec: config.stageDurationSec } : {};
   // The timeline follows the attempt clock, not the scrolled view: what was ordered or applied so far is always listed.
-  const oxygenTimeline = config.enabled && config.oximetry ? buildOxygenTimeline(config.oximetry, Math.min(now, config.stageDurationSec)) : [];
+  const ox = config.enabled ? activeOximetry(config) : null;
+  const oxygenTimeline = ox ? buildOxygenTimeline(ox, Math.min(now, config.stageDurationSec)) : [];
   if (!config.enabled || to < from) return { fromSec: from, toSec: from, stepSec: 1, fhr: [], toco: [], maternal: [], spo2: [], supportSegments: [], oxygenTimeline, ...ended };
   return { ...sampleStage(config, from, to, 1), oxygenTimeline, ...ended };
 }
 
 export function createLocalLearnerSource(getConfig: () => AuthorConfig, clock: AttemptClock): LearnerMonitoringSource {
   return {
-    async getMeta() { const c = getConfig(); return { enabled: c.enabled, fetalChannelsEnabled: c.enabled && c.fetalChannelsEnabled, oximetryEnabled: c.enabled && !!c.oximetry }; },
+    async getMeta() { const c = getConfig(); return { enabled: c.enabled, fetalChannelsEnabled: c.enabled && c.fetalChannelsEnabled, oximetryEnabled: c.enabled && !!activeOximetry(c) }; },
     async getWindow(request) { return buildLearnerWindow(getConfig(), clock.elapsedSec(), request); },
   };
 }

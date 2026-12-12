@@ -35,7 +35,11 @@ export function supportShortLabel(s: SupportState): string {
   return parts.join(' ');
 }
 
+/** The oximetry settings learners get: null when the section is absent or switched off (its saved values stay untouched). */
+export const activeOximetry = (config: Pick<AuthorConfig, 'oximetry'>): OximetryConfig | null => (config.oximetry && config.oximetry.enabled !== false ? config.oximetry : null);
+
 export const defaultOximetry = (): OximetryConfig => ({
+  enabled: true,
   startSpo2: 98,
   startSupport: { kind: 'room_air' },
   points: [],
@@ -93,7 +97,7 @@ function supportProblems(s: SupportState | undefined, label: string, allowUnknow
 
 /** Problems with the oximetry section; empty means it can be saved. */
 export function validateOximetry(config: AuthorConfig): string[] {
-  const o = config.oximetry;
+  const o = activeOximetry(config); // a switched-off section is not validated; it is checked again when it is turned back on
   if (!o) return [];
   const errors: string[] = [];
   const dur = config.stageDurationSec;

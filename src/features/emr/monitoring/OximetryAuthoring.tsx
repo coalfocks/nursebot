@@ -49,7 +49,9 @@ const nextTime = (rows: { atSec: number }[], dur: number) => Math.min(Math.max(0
 
 /** Super Admin only (it lives inside MonitoringAuthoring, which refuses everyone else). Nothing here is ever sent to a learner. */
 export default function OximetryAuthoring({ draft, set }: { draft: AuthorConfig; set: (patch: Partial<AuthorConfig>) => void }) {
-  const o = draft.oximetry ?? null;
+  const stored = draft.oximetry ?? null; // kept even while switched off
+  const on = stored != null && stored.enabled !== false;
+  const o = on ? stored : null;
   const patch = (p: Partial<OximetryConfig>) => set({ oximetry: { ...(o as OximetryConfig), ...p } });
   const dur = draft.stageDurationSec;
 
@@ -57,9 +59,14 @@ export default function OximetryAuthoring({ draft, set }: { draft: AuthorConfig;
     <fieldset className="rounded-md border border-slate-200 p-4" data-testid="oximetry-authoring">
       <legend className="px-1 text-sm font-semibold text-slate-800">Pulse oximetry and oxygen support</legend>
       <label className="mb-3 flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={o != null} onChange={(e) => set({ oximetry: e.target.checked ? defaultOximetry() : null })} />
+        <input type="checkbox" checked={on} onChange={(e) => set({ oximetry: e.target.checked ? (stored ? { ...stored, enabled: true } : defaultOximetry()) : stored ? { ...stored, enabled: false } : null })} />
         Show SpO₂ and oxygen support in this stage (works for postpartum rooms too)
       </label>
+      {stored && !on && (
+        <p className="rounded border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700" data-testid="oximetry-off-note">
+          SpO₂ is off for this stage: learners get no SpO₂, support or oxygen timeline. Your {stored.points.length} sample{stored.points.length === 1 ? '' : 's'}, {stored.supportChanges.length} applied change{stored.supportChanges.length === 1 ? '' : 's'}, {stored.orders.length} order{stored.orders.length === 1 ? '' : 's'} and any SpO₂ signal gaps are kept and come back when you turn it on again.
+        </p>
+      )}
       {o && (
         <div className="space-y-5">
           <div className="grid gap-4 md:grid-cols-4">
