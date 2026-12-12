@@ -56,6 +56,14 @@ describe('feedback status fallback helpers', () => {
       expect(mergeFeedbackRow(done, { id: 'a', feedback_status: 'processing', updated_at: null })).toBe(done);
       expect(mergeFeedbackRow(done, { id: 'a', feedback_status: 'failed', updated_at: null })).toBe(done);
     });
+    it('a completed case is not turned back into in progress by a row that says so', () => {
+      const done = { id: 'a', student_id: 'u1', status: 'completed', feedback_status: 'processing' as const, updated_at: '2026-12-12T10:00:00Z' };
+      expect(mergeFeedbackRow(done, { id: 'a', student_id: 'u1', status: 'in_progress', feedback_status: 'processing', updated_at: '2026-12-12T10:05:00Z' })).toBe(done);
+      expect(mergeFeedbackRow(done, { id: 'a', student_id: 'u1', status: 'assigned', updated_at: '2026-12-12T10:05:00Z' })).toBe(done);
+      expect(mergeFeedbackRow(done, { id: 'a', student_id: 'u1', status: 'completed', feedback_status: 'completed', updated_at: '2026-12-12T10:05:00Z' })).toMatchObject({ feedback_status: 'completed' });
+      const live = { id: 'a', status: 'in_progress', updated_at: '2026-12-12T10:00:00Z' } as const;
+      expect(mergeFeedbackRow(live, { id: 'a', status: 'completed', updated_at: '2026-12-12T10:05:00Z' })).toMatchObject({ status: 'completed' }); // the normal completion still applies
+    });
     it('does accept a strictly newer restart (e.g. a retry put it back to processing)', () => {
       const done = { ...prev, feedback_status: 'failed' as const, updated_at: '2026-12-12T10:02:00Z' };
       expect(mergeFeedbackRow(done, { id: 'a', feedback_status: 'processing', updated_at: '2026-12-12T10:05:00Z' })).toMatchObject({ feedback_status: 'processing' });

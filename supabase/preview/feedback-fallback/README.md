@@ -15,6 +15,6 @@ A fixture's delay starts the first time its owner loads the assignment. The sche
 | 3 | processing | failed 25s after you open it |
 | 4 | completed (scores saved) | control: nothing to wait for, no polling |
 | 5 | processing | never saved: polling stays bounded |
-| 6 | processing | completed 20s after you open it; then use the harness: **late** event (processing dated before the saved result), **other attempt**, **other owner**, **genuine retry** (processing again, newer, saved again after 15s) |
+| 6 | processing | completed 20s after you open it; then use the harness: **late** event (processing dated before the saved result), **other attempt**, **other owner**, **genuine retry** (processing again, newer, saved again after 15s), **in-progress realtime event**, and **next reads return IN-PROGRESS** (the owner-filtered fallback read returns the same attempt marked in_progress for 10s) |
 
 Run: `ACCOUNTS=<accounts.json> PORT=55494 REST=<postgrest url> node gateway.mjs`.

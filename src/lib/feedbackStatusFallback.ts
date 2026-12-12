@@ -23,14 +23,14 @@ export const isFeedbackTerminal = (status: FeedbackStatus): boolean => status ==
 export const isWaitingForFeedback = (a: { status?: string | null; feedback_status?: FeedbackStatus } | null | undefined): boolean =>
   !!a && a.status === 'completed' && (a.feedback_status === 'pending' || a.feedback_status === 'processing');
 
-type RowLike = { id?: string | null; student_id?: string | null; feedback_status?: FeedbackStatus; updated_at?: string | null };
+type RowLike = { id?: string | null; student_id?: string | null; status?: string | null; feedback_status?: FeedbackStatus; updated_at?: string | null };
 
 const ms = (v: string | null | undefined): number | null => { if (!v) return null; const t = Date.parse(v); return Number.isNaN(t) ? null : t; };
 
 /**
  * Applies a row that arrived by ANY route (the realtime message or our own read) to what the page already holds, unless it
  * must not count:
- *   - it is for another assignment (attempt) or another owner;
+ *   - it is for another assignment (attempt) or another owner, or says a completed case is no longer completed;
  *   - it is older than what the page already has (a delayed message);
  *   - it is an older-or-same-time "still working" snapshot arriving after a result was already shown;
  *   - it would flip a saved terminal result to a different terminal result at the same instant.
@@ -40,6 +40,8 @@ const ms = (v: string | null | undefined): number | null => { if (!v) return nul
 export function mergeFeedbackRow<T extends RowLike>(prev: T | null, row: RowLike | null | undefined): T | null {
   if (!prev || !row || !row.id || row.id !== prev.id) return prev;
   if (row.student_id != null && prev.student_id != null && row.student_id !== prev.student_id) return prev;
+  // A completed case does not go back to in progress because a row says so (a mismatched or mangled update).
+  if (prev.status === 'completed' && row.status != null && row.status !== 'completed') return prev;
   const rowAt = ms(row.updated_at); const prevAt = ms(prev.updated_at);
   const comparable = rowAt != null && prevAt != null;
   if (comparable && rowAt < prevAt) return prev;

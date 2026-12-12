@@ -30,7 +30,7 @@ vi.mock('../stores/authStore', () => ({ useAuthStore: () => stableAuth }));
 vi.mock('../components/Navbar', () => ({ default: () => null }));
 vi.mock('../components/ChatInterface', () => ({ ChatInterface: () => <div data-testid="chat" /> }));
 vi.mock('../components/ConsultantPortal', () => ({ ConsultantPortal: () => null }));
-vi.mock('../components/CasePatientBanner', () => ({ CasePatientBanner: () => null }));
+vi.mock('../components/CasePatientBanner', () => ({ CasePatientBanner: ({ statusBadge }: { statusBadge?: unknown }) => <div data-testid="status-badge">{statusBadge as never}</div> }));
 vi.mock('../lib/roomHelpers', () => ({ fetchSpecialtiesForRoom: async () => [] }));
 vi.mock('../lib/feedbackService', () => ({ generateFeedback: vi.fn(async () => { calls.push({ table: '-', op: 'generateFeedback' }); }) }));
 
@@ -114,6 +114,34 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
     ownRow = { ...base(), feedback_status: 'completed', communication_score: 5, mdm_score: 4, updated_at: '2026-12-12T13:05:40Z' };
     await advance(3000 + 6000 + 12000);                                        // and the fallback then picks up the retry's result
     expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+  });
+  it('a read that returns the same attempt marked in progress changes nothing: the badge stays Completed and the feedback panel stays', async () => {
+    await mount();
+    expect(screen.getByTestId('status-badge').textContent).toMatch(/Completed/);
+    ownRow = { ...base(), status: 'in_progress', feedback_status: 'processing', updated_at: '2026-12-12T10:30:00Z' };
+    await advance(3000 + 6000);
+    expect(screen.getByTestId('status-badge').textContent).toMatch(/Completed/); expect(screen.getByTestId('status-badge').textContent).not.toMatch(/In Progress/);
+    expect(screen.getByText('Processing feedback...')).toBeTruthy();         // the sidebar is still there
+    ownRow = { ...base(), status: 'completed', feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: '2026-12-12T10:31:00Z' };
+    await advance(12000); expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();   // and a proper result still gets through
+  });
+  it('a read row with no owner id is dropped', async () => {
+    await mount();
+    ownRow = { ...base(), student_id: null, feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: '2026-12-12T10:30:00Z' };
+    await advance(3000 + 6000);
+    expect(screen.getByText('Processing feedback...')).toBeTruthy();
+  });
+  it('a realtime event that says the completed case is in progress is ignored too', async () => {
+    await mount();
+    act(() => channelHandlers.forEach((h) => h({ new: { ...base(), status: 'in_progress', updated_at: '2026-12-12T10:09:00Z' } })));
+    expect(screen.getByTestId('status-badge').textContent).toMatch(/Completed/); expect(screen.getByText('Processing feedback...')).toBeTruthy();
+  });
+  it('rechecks when the browser comes back online', async () => {
+    await mount(); await advance(3000);
+    const n = () => calls.filter((c) => c.op === 'maybeSingle').length; expect(n()).toBe(1);
+    ownRow = { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: '2026-12-12T10:01:00Z' };
+    await advance(2000); act(() => { window.dispatchEvent(new Event('online')); }); await advance(0);
+    expect(n()).toBe(2); expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
   });
   it('a read that returns a row for another owner is dropped before it reaches the page', async () => {
     await mount();

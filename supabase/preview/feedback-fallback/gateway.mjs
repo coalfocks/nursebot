@@ -92,6 +92,8 @@ async function sendExample(id, kind) {
   const at = (secs) => new Date(base + secs * 1000).toISOString();
   const working = { ...row, feedback_status: 'processing', communication_score: null, mdm_score: null };
   if (kind === 'late') return { ok: true, delivered: pushChange(id, { ...working, updated_at: at(-10) }), message: 'Sent a processing update dated 10s BEFORE the saved result (a delayed message).' };
+  if (kind === 'wrong-status') return { ok: true, delivered: pushChange(id, { ...working, status: 'in_progress', updated_at: at(+30) }), message: 'Sent a newer update that says the completed case is IN PROGRESS.' };
+  if (kind === 'wrong-status-read') { tamperUntil.set(id, Date.now() + 10000); return { ok: true, message: 'For the next 10s the learner\'s fallback READ of this attempt returns the same row marked in_progress.' }; }
   if (kind === 'other-attempt') return { ok: true, delivered: pushChange(id, { ...working, id: '00000000-0000-4000-8000-0000000000aa', updated_at: at(+30) }), message: 'Sent a processing update for a different attempt on this channel.' };
   if (kind === 'other-owner') return { ok: true, delivered: pushChange(id, { ...working, student_id: acc2(), updated_at: at(+30) }), message: 'Sent a newer processing update that belongs to a different owner.' };
   if (kind === 'retry') {
@@ -102,6 +104,7 @@ async function sendExample(id, kind) {
   }
   return { ok: false, message: 'unknown kind' };
 }
+const tamperUntil = new Map(); // assignment id -> expiry: the owner-filtered fallback read returns the row marked in_progress
 const acc2 = () => cfg.users.find((u) => u.email.includes('learner.a2'))?.id;
 
 const harnessPage = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Feedback fallback fixtures</title>
@@ -113,7 +116,7 @@ let tok='';const base=location.pathname.replace(/\\/harness.*/,'');const $=(i)=>
 $('go').onclick=async()=>{const r=await fetch(base+'/auth/v1/token?grant_type=password',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:$('email').value,password:$('pw').value})});const j=await r.json();if(!r.ok){$('out').textContent='Login failed';return}tok=j.access_token;$('login').style.display='none';load();setInterval(load,2000)};
 const B=(label,act,id)=>'<button data-act="'+act+'" data-id="'+id+'">'+label+'</button>';
 async function load(){const r=await fetch(base+'/harness/api/fixtures',{headers:{authorization:'Bearer '+tok}});if(!r.ok){$('out').textContent='Not allowed';return}const rows=await r.json();
-$('out').innerHTML='<table><tr><th>Fixture</th><th>State</th><th>Actions</th></tr>'+rows.map(f=>'<tr><td>'+f.label+'<br><code>'+f.assignment_id+'</code></td><td>'+f.feedback_status+(f.armed_at&&!f.saved_at&&f.save_at?'<br>saves in '+Math.max(0,Math.round((new Date(f.save_at)-Date.now())/1000))+'s':'')+(f.saved_at?'<br>saved '+new Date(f.saved_at).toLocaleTimeString():'')+(f.delay_sec!=null&&!f.armed_at?'<br>waiting for you to open it':'')+'</td><td>'+B('Re-arm','rearm',f.assignment_id)+'<br>'+B('Send LATE processing event','late',f.assignment_id)+B('Other attempt event','other-attempt',f.assignment_id)+B('Other owner event','other-owner',f.assignment_id)+B('Genuine retry','retry',f.assignment_id)+'</td></tr>').join('')+'</table>'}
+$('out').innerHTML='<table><tr><th>Fixture</th><th>State</th><th>Actions</th></tr>'+rows.map(f=>'<tr><td>'+f.label+'<br><code>'+f.assignment_id+'</code></td><td>'+f.feedback_status+(f.armed_at&&!f.saved_at&&f.save_at?'<br>saves in '+Math.max(0,Math.round((new Date(f.save_at)-Date.now())/1000))+'s':'')+(f.saved_at?'<br>saved '+new Date(f.saved_at).toLocaleTimeString():'')+(f.delay_sec!=null&&!f.armed_at?'<br>waiting for you to open it':'')+'</td><td>'+B('Re-arm','rearm',f.assignment_id)+'<br>'+B('Send LATE processing event','late',f.assignment_id)+B('Other attempt event','other-attempt',f.assignment_id)+B('Other owner event','other-owner',f.assignment_id)+B('Genuine retry','retry',f.assignment_id)+'<br>'+B('Send IN-PROGRESS realtime event','wrong-status',f.assignment_id)+B('Next reads return IN-PROGRESS (10s)','wrong-status-read',f.assignment_id)+'</td></tr>').join('')+'</table>'}
 document.addEventListener('click',async(e)=>{const b=e.target.closest('button[data-act]');if(!b)return;const act=b.dataset.act,id=b.dataset.id;const url=act==='rearm'?base+'/harness/api/rearm/'+id:base+'/harness/api/event/'+id+'/'+act;const r=await fetch(url,{method:'POST',headers:{authorization:'Bearer '+tok}});const j=await r.json().catch(()=>({}));$('msg').textContent=act==='rearm'?'Re-armed.':(j.message||'')+(j.delivered!=null?' Delivered to '+j.delivered+' open page(s).':'');load()});
 </script>`;
 
@@ -127,7 +130,7 @@ http.createServer(async (req, res) => {
       const c = verify((req.headers.authorization ?? '').replace(/^Bearer /i, '')); const u = c && cfg.users.find((x) => x.id === c.sub);
       if (!u || u.role !== 'super_admin') return send(res, 403, { error: 'forbidden' });
       if (url.pathname === '/harness/api/fixtures') { const f = (await db('/preview_feedback_fixtures?select=assignment_id,label,delay_sec,result_status,armed_at,save_at,saved_at&order=label')).data ?? []; const a = (await db('/student_room_assignments?select=id,feedback_status&id=in.(' + f.map((x) => x.assignment_id).join(',') + ')')).data ?? []; return send(res, 200, f.map((x) => ({ ...x, feedback_status: a.find((y) => y.id === x.assignment_id)?.feedback_status }))); }
-      const ev = url.pathname.match(/^\/harness\/api\/event\/([0-9a-f-]{36})\/(late|other-attempt|other-owner|retry)$/i); if (ev && req.method === 'POST') return send(res, 200, await sendExample(ev[1], ev[2]));
+      const ev = url.pathname.match(/^\/harness\/api\/event\/([0-9a-f-]{36})\/(late|other-attempt|other-owner|retry|wrong-status|wrong-status-read)$/i); if (ev && req.method === 'POST') return send(res, 200, await sendExample(ev[1], ev[2]));
       const m = url.pathname.match(/^\/harness\/api\/rearm\/([0-9a-f-]{36})$/i); if (m && req.method === 'POST') return send(res, (await rearm(m[1])) ? 200 : 404, { ok: true });
       return send(res, 404, { error: 'not_found' });
     }
@@ -150,7 +153,12 @@ http.createServer(async (req, res) => {
       // Start a fixture's delay the first time its OWNER reads the assignment (never for anyone else, never from a write).
       if (req.method === 'GET' && url.pathname === '/rest/v1/student_room_assignments') { const m = url.search.match(UUID); const c = verify((headers.authorization ?? '').replace(/^Bearer /i, '')); if (m && c?.sub && Date.now() - (lastArmCheck.get(m[0]) ?? 0) > 1500) { lastArmCheck.set(m[0], Date.now()); const owner = (await db(`/student_room_assignments?id=eq.${m[0]}&select=student_id`)).data?.[0]; if (owner?.student_id === c.sub) arm(m[0]).catch(() => {}); } }
       const upstream = await fetch(REST + url.pathname.replace('/rest/v1', '') + url.search, { method: req.method, headers, body });
-      const out = Buffer.from(await upstream.arrayBuffer()); const h = { ...cors }; upstream.headers.forEach((v, k) => { if (!['content-encoding', 'transfer-encoding', 'connection', 'content-length'].includes(k)) h[k] = v; });
+      let out = Buffer.from(await upstream.arrayBuffer());
+      // Synthetic example only: the owner-filtered fallback read (has student_id=eq.) can be made to return an in_progress row.
+      if (req.method === 'GET' && url.pathname === '/rest/v1/student_room_assignments' && /student_id=eq\./.test(url.search)) {
+        const id = url.search.match(UUID)?.[0]; if (id && (tamperUntil.get(id) ?? 0) > Date.now()) { try { const j = JSON.parse(out.toString()); const fix = (r) => (r && r.id === id ? { ...r, status: 'in_progress' } : r); out = Buffer.from(JSON.stringify(Array.isArray(j) ? j.map(fix) : fix(j))); } catch { /* leave as is */ } }
+      }
+      const h = { ...cors }; upstream.headers.forEach((v, k) => { if (!['content-encoding', 'transfer-encoding', 'connection', 'content-length'].includes(k)) h[k] = v; });
       res.writeHead(upstream.status, h); return res.end(out);
     }
     send(res, 404, { error: 'not_found' });

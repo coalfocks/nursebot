@@ -48,8 +48,10 @@ export function useFeedbackStatusFallback({ assignmentId, ownerId, waiting, onRo
         const { data, error } = await readRef.current(assignmentId, ownerId);
         // A failed read is simply a missed check: the next scheduled one still happens. Nothing is retried in a burst.
         if (cancelled || mine !== latest || error || !data) return;
-        // The returned row must be this attempt and this owner's; anything else is dropped before it reaches the page.
-        if (data.id !== assignmentId || (data.student_id != null && data.student_id !== ownerId)) return;
+        // The returned row must be exactly this attempt, exactly this owner (a non-null match, never a missing id) and still a
+        // completed case. Anything else - another attempt, another or unknown owner, a row that says in_progress - is dropped
+        // before it reaches the page, so it cannot change the status badge or remove the feedback panel.
+        if (data.id !== assignmentId || data.student_id == null || data.student_id !== ownerId || data.status !== 'completed') return;
         onRowRef.current(data);
       } catch { /* a missed check, as above */ } finally { inflight = false; }
     };
@@ -74,8 +76,17 @@ export function useFeedbackStatusFallback({ assignmentId, ownerId, waiting, onRo
       if (Date.now() - lastReadAt >= FEEDBACK_POLL_MIN_GAP_MS) void readOnce().then(schedule); else schedule();
     };
 
+    // The browser came back online: a missed update is likely, so look again. Same rules as coming back to the tab: nothing
+    // while hidden (the visibility recheck covers that), not more than once per minimum gap, nothing once stopped.
+    const onOnline = () => {
+      if (cancelled || hidden()) return;
+      clear();
+      if (Date.now() - lastReadAt >= FEEDBACK_POLL_MIN_GAP_MS) void readOnce().then(schedule); else schedule();
+    };
+
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
     schedule();
-    return () => { cancelled = true; clear(); document.removeEventListener('visibilitychange', onVisibility); };
+    return () => { cancelled = true; clear(); document.removeEventListener('visibilitychange', onVisibility); window.removeEventListener('online', onOnline); };
   }, [waiting, assignmentId, ownerId]);
 }
