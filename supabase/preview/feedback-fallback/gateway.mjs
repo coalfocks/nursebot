@@ -22,7 +22,8 @@ const db = async (path, init = {}) => { const r = await fetch(REST + path, { ...
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 // ---- fixture timing ----
-const armedOnce = new Set();
+// Throttle only: the real once-only guarantee is in the database (armed_at is null). Nothing here survives a re-arm.
+const lastArmCheck = new Map();
 async function arm(assignmentId) {
   // First time the OWNER loads the assignment: start its delay clock (idempotent in the database).
   const r = await db(`/preview_feedback_fixtures?assignment_id=eq.${assignmentId}&armed_at=is.null&delay_sec=not.is.null`, { method: 'PATCH', headers: { prefer: 'return=representation' }, body: JSON.stringify({ armed_at: new Date().toISOString() }) });
@@ -47,6 +48,7 @@ async function rearm(id) {
   const scores = initial === 'completed' ? { communication_score: 4, mdm_score: 3 } : { communication_score: null, mdm_score: null };
   await db(`/student_room_assignments?id=eq.${id}`, { method: 'PATCH', body: JSON.stringify({ feedback_status: initial, feedback_error: null, feedback_generated_at: null, ...scores, updated_at: new Date().toISOString() }) });
   await db(`/preview_feedback_fixtures?assignment_id=eq.${id}`, { method: 'PATCH', body: JSON.stringify({ armed_at: null, save_at: null, saved_at: null }) });
+  lastArmCheck.delete(id);
   return true;
 }
 
@@ -92,7 +94,7 @@ http.createServer(async (req, res) => {
       const headers = {}; for (const k of ['authorization', 'content-type', 'accept', 'prefer', 'range', 'accept-profile', 'content-profile']) if (req.headers[k]) headers[k] = req.headers[k];
       if (!headers.authorization && req.headers.apikey) headers.authorization = `Bearer ${req.headers.apikey}`;
       // Start a fixture's delay the first time its OWNER reads the assignment (never for anyone else, never from a write).
-      if (req.method === 'GET' && url.pathname === '/rest/v1/student_room_assignments') { const m = url.search.match(UUID); const c = verify((headers.authorization ?? '').replace(/^Bearer /i, '')); if (m && c?.sub && !armedOnce.has(m[0])) { const owner = (await db(`/student_room_assignments?id=eq.${m[0]}&select=student_id`)).data?.[0]; if (owner?.student_id === c.sub) { armedOnce.add(m[0]); arm(m[0]).catch(() => {}); } } }
+      if (req.method === 'GET' && url.pathname === '/rest/v1/student_room_assignments') { const m = url.search.match(UUID); const c = verify((headers.authorization ?? '').replace(/^Bearer /i, '')); if (m && c?.sub && Date.now() - (lastArmCheck.get(m[0]) ?? 0) > 1500) { lastArmCheck.set(m[0], Date.now()); const owner = (await db(`/student_room_assignments?id=eq.${m[0]}&select=student_id`)).data?.[0]; if (owner?.student_id === c.sub) arm(m[0]).catch(() => {}); } }
       const upstream = await fetch(REST + url.pathname.replace('/rest/v1', '') + url.search, { method: req.method, headers, body });
       const out = Buffer.from(await upstream.arrayBuffer()); const h = { ...cors }; upstream.headers.forEach((v, k) => { if (!['content-encoding', 'transfer-encoding', 'connection', 'content-length'].includes(k)) h[k] = v; });
       res.writeHead(upstream.status, h); return res.end(out);
