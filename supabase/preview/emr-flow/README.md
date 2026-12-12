@@ -8,7 +8,7 @@ Monitoring is enabled for this learner's attempt (the same `/meta` check that sh
 
 | Piece | Where |
 | --- | --- |
-| Postgres 15 `p85mon-db` | 127.0.0.1:55701 — `base-schema.generated.sql` + migration `20261212140000_emr_monitoring_server_state.sql` + `standins.sql` + `seed.sql` (`init.sql` from the p85 stack first) |
+| Postgres 15 `p85mon-db` | 127.0.0.1:55701 — `base-schema.generated.sql` + migrations `20261212140000_emr_monitoring_server_state.sql` + `standins.sql` + `seed.sql`, then the REAL triggers `20261016190000_enforce_assignment_window_activation.sql`, `20261120090000_case_started_at.sql` and `20261212230000_emr_monitoring_freeze_at_case_start.sql` (`init.sql` from the p85 stack first) |
 | PostgREST `p85mon-rest` | 127.0.0.1:55702 (network `p85monnet`) |
 | `monitoring-gateway.mjs` (PR 85, unchanged) | 127.0.0.1:55703 — `/auth/v1` synthetic login, `/rest/v1`, `/monitoring/v1` |
 | `front.mjs` | 127.0.0.1:55704 — static build (SPA fallback) + `/api/*` → gateway, same origin |
@@ -16,7 +16,9 @@ Monitoring is enabled for this learner's attempt (the same `/meta` check that sh
 
 `standins.sql` replaces the Test Rooms prerequisites (published MAR version, manual MAR readiness, test-user assignment
 creation) with preview-only functions of the same signatures, so the real Test Rooms page creates a real
-`student_room_assignments` row for the test_user. It is NOT the real MAR packet logic.
+`student_room_assignments` row for the test_user. It is NOT the real MAR packet logic. Like the real function it inserts the assignment as `assigned`; Case Start is the
+learner's own `assigned -> in_progress` update from the assignment page, which runs through the real `case_started_at` and
+window-activation triggers. Monitoring settings are frozen by `20261212230000` in that same statement (not at the first EMR open).
 
 Build: `VITE_SUPABASE_URL=<origin>/p85mon/api VITE_SUPABASE_ANON_KEY=<anon> VITE_EMR_MONITORING_API_URL=<origin>/p85mon/api/monitoring/v1 npx vite build --base /p85mon/`
 (`App.tsx` routes under `import.meta.env.BASE_URL`; the default `/` build is unchanged).
