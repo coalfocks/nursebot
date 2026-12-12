@@ -55,7 +55,9 @@ The suite covers:
 ## Preview files (synthetic only)
 - `demo-chains.sql`: the two demo chains, rooms 36–41 and placeholder variants. Needs `-v school_id=<uuid>`.
 - `preview-reset.sql`: **preview database only**. Wipes linked runs so the demos can be replayed.
-- `gateway.mjs` + `viewer.html`: a minimal private test viewer, started but not finished (see the phase-1 report). Bind it to localhost only. No public or tailnet URL.
+- `gateway.mjs` + `viewer.html`: a minimal private test viewer. It runs the four scripted demos (`POST /viewer/api/demo/{04-learner,04-team,05-ordered,05-held}`) plus manual stage actions as the synthetic super admin. It binds 127.0.0.1 only. No public or tailnet URL in phase 1.
+  Run: `ACCOUNTS=<p85 accounts.json> PORT=55664 REST=<postgrest url> node gateway.mjs`.
+- `evidence/`: captured suite output (114 checks) and the viewer demo run on a disposable p85-schema clone (all four C paths, reload identical, retake = run 2).
 
 ## Teardown
 Teardown only ever touches throwaway containers:

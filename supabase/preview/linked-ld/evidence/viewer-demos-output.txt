@@ -1,0 +1,61 @@
+reset {"ok":true}
+{
+ "04-learner": {
+  "C_variant": "c-learner-order",
+  "C_orders": [
+   "learner-A-1:learner:pending:doses0"
+  ],
+  "C_mar": [],
+  "handoff": "[Placeholder wording] Handoff to C: the learner placed the key order in Stage A.",
+  "credit": [
+   "learner-A-1"
+  ],
+  "failed_steps": [],
+  "reload_identical": true,
+  "run_no": 1
+ },
+ "04-team": {
+  "C_variant": "c-team-order",
+  "C_orders": [
+   "team-A-1:team:pending:doses0"
+  ],
+  "C_mar": [],
+  "handoff": "[Placeholder wording] Handoff to C: the team placed the key order in Stage A.",
+  "credit": [],
+  "failed_steps": [],
+  "reload_identical": true,
+  "run_no": 1
+ },
+ "05-ordered": {
+  "C_variant": "c-ordered-only",
+  "C_orders": [
+   "learner-A-1:learner:pending:doses0"
+  ],
+  "C_mar": [],
+  "handoff": "[Placeholder wording] Handoff to C: the key order is still pending, never started, no dose given.",
+  "credit": [
+   "learner-A-1"
+  ],
+  "failed_steps": [],
+  "reload_identical": true,
+  "run_no": 1
+ },
+ "05-held": {
+  "C_variant": "c-held-after-start",
+  "C_orders": [
+   "learner-A-1:learner:held:doses0"
+  ],
+  "C_mar": [
+   "B started",
+   "B held"
+  ],
+  "handoff": "[Placeholder wording] Handoff to C: the key order was started in Stage B and then held.",
+  "credit": [
+   "learner-A-1"
+  ],
+  "failed_steps": [],
+  "reload_identical": true,
+  "run_no": 1
+ }
+}
+retake 04-learner run_no 2 variant c-learner-order
