@@ -43,3 +43,7 @@ revoke all on function public.get_manual_mar_readiness() from public, anon;
 revoke all on function public.create_test_user_assignment_with_manual_snapshot(uuid, integer, text, timestamptz, timestamptz, timestamptz) from public, anon;
 grant execute on function public.get_mar_eligible_case_version(integer), public.get_manual_mar_readiness(),
   public.create_test_user_assignment_with_manual_snapshot(uuid, integer, text, timestamptz, timestamptz, timestamptz) to authenticated;
+
+-- Tables the learner gate reads that the generated preview schema predates (empty: no mandatory course, so the gate allows).
+create table if not exists public.walkthrough_courses (id uuid primary key default gen_random_uuid(), version integer not null default 1, status text, is_mandatory boolean default false, audience text, updated_at timestamptz default now());
+create table if not exists public.walkthrough_enrollments (id uuid primary key default gen_random_uuid(), user_id uuid, course_id uuid, course_version integer, completed_at timestamptz);
