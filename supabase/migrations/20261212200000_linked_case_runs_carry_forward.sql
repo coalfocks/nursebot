@@ -29,6 +29,16 @@
 --   * Dedupe by EVENT ID, never by order name: same event id = idempotent replay (or conflict if content differs); a new event id
 --     with the same order name (a deliberate repeat CBC) is a distinct order with its own status.
 --   * Team care is explicit (origin = team) and never earns learner credit; credit evidence = learner-origin rows only.
+--   * Concurrency-safe run transitions (two tabs / sessions). LOCK ORDER, the same in every function, so no pair can deadlock:
+--       1. pg_advisory_xact_lock(linked__run_key(chain, learner))   serialises start / open / record / complete / abandon per learner+chain
+--       2. linked_case_runs row FOR UPDATE                          then the run status is RE-CHECKED under the lock
+--       3. linked_case_stage_attempts row FOR UPDATE                then the attempt status is re-checked under the lock
+--     (student_room_assignments / ledger rows are only touched after 3.) A function never takes a lock that is earlier in this
+--     list than one it already holds. Transitions: run active -> completed (complete of stage C) | active -> abandoned (abandon);
+--     a closed run never changes again (guarded UPDATE ... WHERE status = 'active' + row count, and the linked__run_guard trigger).
+--     A complete that waited behind an abandon sees the abandoned run and writes nothing; an abandon that waited behind the final
+--     complete sees the completed run and changes nothing; a start never returns a closing/closed run and never hits the
+--     one-active-run unique index (a second concurrent start returns the run the first one created).
 --
 -- Real-table mapping (later): ledger.source_ref points at the originating record (medical_orders / mar_administration_events /
 -- clinical_notes / lab_results ids). This preview keeps the ledger self-contained so the rules can be tested without them.
@@ -167,6 +177,20 @@ begin
 end $$;
 drop trigger if exists linked_attempt_guard on public.linked_case_stage_attempts;
 create trigger linked_attempt_guard before update or delete on public.linked_case_stage_attempts for each row execute function public.linked__attempt_guard();
+
+-- A run's binding never changes, and a closed run (completed / abandoned) never changes at all. Defence in depth for the guarded
+-- status UPDATEs below: even a stale writer that skipped the lock cannot flip an abandoned run to completed or back.
+create or replace function public.linked__run_guard() returns trigger language plpgsql as $$
+begin
+  if new.id is distinct from old.id or new.chain_id is distinct from old.chain_id or new.learner_id is distinct from old.learner_id
+     or new.school_id is distinct from old.school_id or new.patient_id is distinct from old.patient_id or new.run_no is distinct from old.run_no then
+    raise exception 'a linked run''s binding never changes';
+  end if;
+  if old.status <> 'active' then raise exception 'linked run % is % and can no longer change', old.id, old.status using errcode = 'LD410'; end if;
+  return new;
+end $$;
+drop trigger if exists linked_run_guard on public.linked_case_runs;
+create trigger linked_run_guard before update on public.linked_case_runs for each row execute function public.linked__run_guard();
 
 -- ---------------------------------------------------------------- RLS: read-only for owners/admins; all writes via the functions below
 alter table public.linked_case_chains enable row level security;
@@ -426,12 +450,29 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------- run / stage lifecycle
+-- Lock step 1 key: one advisory lock per learner + chain (collisions only add serialisation, never wrong results).
+create or replace function public.linked__run_key(p_chain uuid, p_learner uuid) returns bigint language sql immutable as $$
+  select hashtextextended('linked_case_run:' || p_chain::text || ':' || p_learner::text, 0)
+$$;
+
+-- Lock steps 1 + 2 for an existing run: advisory(learner, chain) then the run row FOR UPDATE. Returns the run as it is NOW
+-- (committed state after any wait), or a row of nulls if there is no such run. chain_id / learner_id never change (linked__run_guard),
+-- so reading them before taking the lock is safe.
+create or replace function public.linked__lock_run(p_run uuid) returns public.linked_case_runs language plpgsql set search_path = public, pg_temp as $$
+declare r public.linked_case_runs%rowtype;
+begin
+  select * into r from public.linked_case_runs where id = p_run;
+  if not found then return r; end if;
+  perform pg_advisory_xact_lock(public.linked__run_key(r.chain_id, r.learner_id));
+  select * into r from public.linked_case_runs where id = p_run for update;
+  return r;
+end $$;
 create or replace function public.linked__open_stage(p_run uuid, p_stage smallint) returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 declare run public.linked_case_runs%rowtype; a public.linked_case_stage_attempts%rowtype; v public.linked_case_variants%rowtype; room bigint; asg uuid; states jsonb;
         vkey text; snap jsonb := '{}'::jsonb; hist jsonb; hist_sha text;
 begin
-  select * into run from public.linked_case_runs where id = p_run for update;
-  if not found or run.status <> 'active' then return jsonb_build_object('opened', false, 'reason', 'run_not_active'); end if;
+  run := public.linked__lock_run(p_run);   -- lock steps 1 + 2, then re-check under the lock
+  if run.id is null or run.status <> 'active' then return jsonb_build_object('opened', false, 'reason', 'run_not_active'); end if;
   select * into a from public.linked_case_stage_attempts where run_id = p_run and stage_index = p_stage;
   if found then return jsonb_build_object('opened', true, 'created', false, 'attempt_id', a.id, 'stage', public.linked__stage_label(p_stage), 'status', a.status, 'variant_key', a.variant_key); end if;
   if p_stage > 1 and not exists (select 1 from public.linked_case_stage_attempts where run_id = p_run and stage_index = p_stage - 1 and status = 'completed') then
@@ -463,7 +504,12 @@ begin
   if not found then return jsonb_build_object('started', false, 'reason', 'chain_not_available'); end if;
   select id, school_id, role into prof from public.profiles where id = uid;
   if prof.school_id is null or (c.school_id is not null and c.school_id <> prof.school_id) then return jsonb_build_object('started', false, 'reason', 'school_scope'); end if;
-  select * into run from public.linked_case_runs where chain_id = p_chain and learner_id = uid and status = 'active';
+  -- Lock step 1 BEFORE the lookup: a concurrent start for the same learner + chain waits here, then sees the run the first one
+  -- created (fresh statement snapshot after the wait) instead of racing it into the one-active-run unique index.
+  perform pg_advisory_xact_lock(public.linked__run_key(p_chain, uid));
+  -- Lock step 2: if an active run exists, lock it. A run that is being completed/abandoned holds this row lock; after it commits
+  -- the row no longer matches status = 'active' and is skipped, so a closing or closed run is never returned (a retake is created).
+  select * into run from public.linked_case_runs where chain_id = p_chain and learner_id = uid and status = 'active' for update;
   if found then return jsonb_build_object('started', true, 'created', false, 'run_id', run.id, 'run_no', run.run_no); end if;
   select coalesce(max(run_no), 0) + 1 into n from public.linked_case_runs where chain_id = p_chain and learner_id = uid;
   insert into public.linked_case_runs (chain_id, learner_id, school_id, patient_id, run_no) values (p_chain, uid, prof.school_id, c.patient_id, n) returning * into run;
@@ -480,29 +526,60 @@ begin
 end $$;
 
 -- Completion freezes this stage's verified actions ONCE. A second call changes nothing and returns the same hash.
+-- Concurrency: lock order advisory -> run -> attempt, and the run status is re-checked UNDER the run lock before anything is frozen
+-- or finalised. A complete that waited behind an abandon writes nothing (no freeze, no assignment change, no run change).
 create or replace function public.linked_complete_stage(p_attempt uuid) returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
-declare uid uuid := (public.linked__actor() ->> 'uid')::uuid; a public.linked_case_stage_attempts%rowtype; fz jsonb; sha text;
+declare uid uuid := (public.linked__actor() ->> 'uid')::uuid; a public.linked_case_stage_attempts%rowtype; run public.linked_case_runs%rowtype;
+        rid uuid; fz jsonb; sha text; n int;
 begin
-  select a2.* into a from public.linked_case_stage_attempts a2 join public.linked_case_runs r on r.id = a2.run_id where a2.id = p_attempt and r.learner_id = uid for update of a2;
+  -- unlocked lookup of the attempt's run (an attempt's run_id never changes: linked__attempt_guard)
+  select a2.run_id into rid from public.linked_case_stage_attempts a2 join public.linked_case_runs r on r.id = a2.run_id where a2.id = p_attempt and r.learner_id = uid;
   if not found then return jsonb_build_object('completed', false, 'reason', 'not_your_attempt'); end if;
+  run := public.linked__lock_run(rid);                                                         -- lock steps 1 + 2
+  select * into a from public.linked_case_stage_attempts where id = p_attempt for update;      -- lock step 3
+  -- retry of an already-completed stage: same hash, nothing changes (whatever happened to the run since)
   if a.status = 'completed' then return jsonb_build_object('completed', true, 'changed', false, 'frozen_sha', a.frozen_sha, 'frozen_rows', jsonb_array_length(a.frozen)); end if;
-  if (select status from public.linked_case_runs where id = a.run_id) <> 'active' then return jsonb_build_object('completed', false, 'reason', 'run_not_active'); end if;
+  -- RE-CHECK under the run lock: still active, and still this attempt's run
+  if run.id is null or run.id <> a.run_id or run.status <> 'active' then
+    return jsonb_build_object('completed', false, 'reason', 'run_not_active', 'run_status', run.status);
+  end if;
   select coalesce(jsonb_agg(jsonb_build_object('event_id', l.event_id, 'parent_event_id', l.parent_event_id, 'subject_key', l.subject_key, 'kind', l.kind, 'event', l.event,
            'origin', l.origin, 'payload', l.payload, 'elapsed_sec', l.elapsed_sec, 'credit_eligible', l.credit_eligible) order by l.id), '[]'::jsonb)
     into fz from public.linked_case_ledger l where l.attempt_id = a.id;
   sha := encode(sha256(convert_to(fz::text, 'UTF8')), 'hex');
-  update public.linked_case_stage_attempts set status = 'completed', completed_at = now(), frozen = fz, frozen_sha = sha where id = a.id;
-  update public.student_room_assignments set status = 'completed', completed_at = now() where id = a.assignment_id;
-  if a.stage_index = 3 then update public.linked_case_runs set status = 'completed', finished_at = now() where id = a.run_id; end if;
+  begin   -- all or nothing: the freeze, the assignment and (stage C) the run transition commit together or not at all
+    update public.linked_case_stage_attempts set status = 'completed', completed_at = now(), frozen = fz, frozen_sha = sha where id = a.id;
+    update public.student_room_assignments set status = 'completed', completed_at = now() where id = a.assignment_id;
+    if a.stage_index = 3 then
+      -- GUARDED transition: only an ACTIVE run becomes completed; anything else undoes this block.
+      update public.linked_case_runs set status = 'completed', finished_at = now() where id = a.run_id and status = 'active';
+      get diagnostics n = row_count;
+      if n <> 1 then raise exception 'linked run % is no longer active', a.run_id using errcode = 'LD409'; end if;
+    end if;
+  exception when sqlstate 'LD409' then
+    return jsonb_build_object('completed', false, 'reason', 'run_not_active', 'run_status', (select status from public.linked_case_runs where id = a.run_id));
+  end;
   return jsonb_build_object('completed', true, 'changed', true, 'frozen_sha', sha, 'frozen_rows', jsonb_array_length(fz), 'run_completed', a.stage_index = 3);
 end $$;
 
+-- Abandon: lock order advisory -> run, re-check under the lock. Idempotent and mutually exclusive with completing stage C:
+--   active          -> abandoned   {abandoned: true,  changed: true}
+--   abandoned       -> (no change) {abandoned: true,  changed: false}                         (retry / second tab)
+--   completed       -> (no change) {abandoned: false, changed: false, reason: run_completed}  (stage C won the race)
+-- Completed stages keep their frozen rows; the open stage stays open and its assignment is NOT finalised (it is simply read-only
+-- because the run is no longer active).
 create or replace function public.linked_abandon_run(p_run uuid) returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
-declare uid uuid := (public.linked__actor() ->> 'uid')::uuid; n int;
+declare uid uuid := (public.linked__actor() ->> 'uid')::uuid; run public.linked_case_runs%rowtype; n int;
 begin
-  update public.linked_case_runs set status = 'abandoned', finished_at = now() where id = p_run and learner_id = uid and status = 'active';
+  if uid is null or not exists (select 1 from public.linked_case_runs where id = p_run and learner_id = uid) then
+    return jsonb_build_object('abandoned', false, 'changed', false, 'reason', 'not_your_run');
+  end if;
+  run := public.linked__lock_run(p_run);   -- lock steps 1 + 2
+  if run.status = 'abandoned' then return jsonb_build_object('abandoned', true, 'changed', false, 'run_status', run.status); end if;
+  if run.status <> 'active' then return jsonb_build_object('abandoned', false, 'changed', false, 'reason', 'run_completed', 'run_status', run.status); end if;
+  update public.linked_case_runs set status = 'abandoned', finished_at = now() where id = p_run and status = 'active';
   get diagnostics n = row_count;
-  return jsonb_build_object('abandoned', n = 1);
+  return jsonb_build_object('abandoned', n = 1, 'changed', n = 1, 'run_status', 'abandoned');
 end $$;
 
 -- ---------------------------------------------------------------- recording verified actions
@@ -511,9 +588,10 @@ returns jsonb language plpgsql security definer set search_path = public, pg_tem
 declare a public.linked_case_stage_attempts%rowtype; run public.linked_case_runs%rowtype; existing public.linked_case_ledger%rowtype; parent public.linked_case_ledger%rowtype;
         cur text; nxt text; new_id bigint; el int; label text; subj text; sha text;
 begin
-  select * into a from public.linked_case_stage_attempts where id = p_attempt for update;
+  select * into a from public.linked_case_stage_attempts where id = p_attempt;   -- unlocked lookup (run_id never changes)
   if not found then return jsonb_build_object('recorded', false, 'reason', 'no_such_attempt'); end if;
-  select * into run from public.linked_case_runs where id = a.run_id for update;
+  run := public.linked__lock_run(a.run_id);                                        -- lock steps 1 + 2
+  select * into a from public.linked_case_stage_attempts where id = p_attempt for update;   -- lock step 3, re-read under the locks
   if p_event_id is null or p_event_id !~ '^[A-Za-z0-9_.:-]{1,80}$' then return jsonb_build_object('recorded', false, 'reason', 'event_id_required'); end if;
   if p_payload is null or jsonb_typeof(p_payload) <> 'object' or pg_column_size(p_payload) > 8192 then return jsonb_build_object('recorded', false, 'reason', 'bad_payload'); end if;
 
@@ -691,6 +769,7 @@ end $$;
 -- ---------------------------------------------------------------- grants
 revoke all on function public.linked__record(uuid, text, text, text, text, text, text, jsonb, text) from public, anon, authenticated;
 revoke all on function public.linked__open_stage(uuid, smallint) from public, anon, authenticated;
+revoke all on function public.linked__lock_run(uuid) from public, anon, authenticated;
 revoke all on function public.linked_validate_chain(uuid) from public, anon;
 grant execute on function public.linked_validate_chain(uuid) to authenticated, service_role;
 revoke all on function public.linked_start_run(uuid), public.linked_open_stage(uuid, int), public.linked_complete_stage(uuid), public.linked_abandon_run(uuid),
