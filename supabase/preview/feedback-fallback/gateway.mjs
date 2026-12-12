@@ -1,11 +1,15 @@
 // ISOLATED PREVIEW GATEWAY for the feedback-status fallback fixtures. Synthetic data only.
 //  - /auth/v1/*  password login for the synthetic accounts (same accounts file as the p85 preview)
-//  - /rest/v1/*  passthrough to PostgREST; there is deliberately NO realtime endpoint, so the app's realtime never delivers
+//  - /rest/v1/*  passthrough to PostgREST
+//  - /realtime/v1/websocket  a minimal Realtime server that is silent unless a late/other/retry example is sent from /harness
 //  - a scheduler that SAVES a fixture's result after its delay (the only writer; the app under test never writes)
 //  - /harness    a small page to see fixture state and re-arm a fixture
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
+// `ws` is only used for the synthetic late-event example; resolve it from any app checkout's node_modules.
+const { WebSocketServer } = createRequire(process.env.WS_FROM ?? '/home/skribert/clawd/worktrees/nursebot-feedback-poll/package.json')('ws');
 const cfg = JSON.parse(fs.readFileSync(process.env.ACCOUNTS ?? new URL('./accounts.json', import.meta.url)));
 const PORT = Number(process.env.PORT ?? 55494), REST = process.env.REST ?? 'http://127.0.0.1:55492';
 const b64 = (b) => Buffer.from(b).toString('base64url');
@@ -52,16 +56,65 @@ async function rearm(id) {
   return true;
 }
 
+// ---- minimal Realtime (Phoenix v1 JSON) so a "late event" can be delivered on demand. It NEVER emits on its own. ----
+const wss = new WebSocketServer({ noServer: true });
+const subs = new Map(); // topic -> Set of { ws, serverId }
+let nextBindingId = 1000;
+wss.on('connection', (ws) => {
+  const mine = new Set();
+  ws.on('message', (raw) => {
+    let m; try { m = JSON.parse(raw.toString()); } catch { return; }
+    const reply = (payload) => ws.send(JSON.stringify({ topic: m.topic, event: 'phx_reply', payload, ref: m.ref, join_ref: m.join_ref }));
+    if (m.event === 'heartbeat') return reply({ status: 'ok', response: {} });
+    if (m.event === 'phx_join') {
+      const bindings = (m.payload?.config?.postgres_changes ?? []).map((b) => ({ ...b, id: ++nextBindingId }));
+      (subs.get(m.topic) ?? subs.set(m.topic, new Set()).get(m.topic)).add({ ws, ids: bindings.map((b) => b.id) }); mine.add(m.topic);
+      reply({ status: 'ok', response: { postgres_changes: bindings } });
+      ws.send(JSON.stringify({ topic: m.topic, event: 'system', payload: { message: 'Subscribed to PostgreSQL', status: 'ok', extension: 'postgres_changes', channel: m.topic.replace(/^realtime:/, '') }, ref: null }));
+      return;
+    }
+    if (m.event === 'phx_leave') { for (const e of subs.get(m.topic) ?? []) if (e.ws === ws) subs.get(m.topic).delete(e); return reply({ status: 'ok', response: {} }); }
+  });
+  ws.on('close', () => { for (const t of mine) for (const e of subs.get(t) ?? []) if (e.ws === ws) subs.get(t).delete(e); });
+});
+function pushChange(assignmentId, record) {
+  let n = 0;
+  for (const e of subs.get(`realtime:assignment:${assignmentId}`) ?? []) {
+    e.ws.send(JSON.stringify({ topic: `realtime:assignment:${assignmentId}`, event: 'postgres_changes', payload: { ids: e.ids, data: { schema: 'public', table: 'student_room_assignments', commit_timestamp: record.updated_at, type: 'UPDATE', record, old_record: { id: record.id }, columns: [], errors: null } }, ref: null }));
+    n++;
+  }
+  return n;
+}
+// Synthetic late / mismatched / retry events, built from the row as it is saved right now.
+async function sendExample(id, kind) {
+  const row = (await db(`/student_room_assignments?id=eq.${id}&select=*`)).data?.[0]; if (!row) return { ok: false, message: 'not found' };
+  const base = Date.parse(row.updated_at ?? '') || Date.now();
+  const at = (secs) => new Date(base + secs * 1000).toISOString();
+  const working = { ...row, feedback_status: 'processing', communication_score: null, mdm_score: null };
+  if (kind === 'late') return { ok: true, delivered: pushChange(id, { ...working, updated_at: at(-10) }), message: 'Sent a processing update dated 10s BEFORE the saved result (a delayed message).' };
+  if (kind === 'other-attempt') return { ok: true, delivered: pushChange(id, { ...working, id: '00000000-0000-4000-8000-0000000000aa', updated_at: at(+30) }), message: 'Sent a processing update for a different attempt on this channel.' };
+  if (kind === 'other-owner') return { ok: true, delivered: pushChange(id, { ...working, student_id: acc2(), updated_at: at(+30) }), message: 'Sent a newer processing update that belongs to a different owner.' };
+  if (kind === 'retry') {
+    const now = new Date().toISOString();
+    await db(`/student_room_assignments?id=eq.${id}`, { method: 'PATCH', body: JSON.stringify({ feedback_status: 'processing', communication_score: null, mdm_score: null, updated_at: now }) });
+    await db(`/preview_feedback_fixtures?assignment_id=eq.${id}`, { method: 'PATCH', body: JSON.stringify({ saved_at: null, save_at: new Date(Date.now() + 15000).toISOString(), delay_sec: 15 }) });
+    return { ok: true, delivered: pushChange(id, { ...working, updated_at: now }), message: 'Started a genuine retry: the row is processing again (newer than the saved result) and will be saved again in 15s.' };
+  }
+  return { ok: false, message: 'unknown kind' };
+}
+const acc2 = () => cfg.users.find((u) => u.email.includes('learner.a2'))?.id;
+
 const harnessPage = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Feedback fallback fixtures</title>
-<style>body{font:14px system-ui;max-width:760px;margin:24px auto;padding:0 12px}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:6px;text-align:left;vertical-align:top}button{padding:4px 8px}code{background:#f3f3f3;padding:1px 4px}</style>
-<h1>Feedback fallback: test fixtures</h1><p>Synthetic data only. Open an assignment as <b>Learner A1</b>: its delay starts when you first load it, and the result is then saved on the server with <b>no realtime</b> available. "Re-arm" puts a fixture back to waiting.</p>
-<div id=login><input id=email placeholder="email" size=34> <input id=pw type=password placeholder="password"> <button onclick=go()>Sign in (Super Admin)</button></div><div id=out></div>
+<style>body{font:14px system-ui;max-width:860px;margin:24px auto;padding:0 12px}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:6px;text-align:left;vertical-align:top}button{padding:4px 8px;margin:2px 2px 2px 0}code{background:#f3f3f3;padding:1px 4px}#msg{margin:8px 0;color:#0a5}</style>
+<h1>Feedback fallback: test fixtures</h1><p>Synthetic data only. Open an assignment as <b>Learner A1</b>: its delay starts when you first load it and the result is then saved on the server. Realtime is connected but silent: it only sends what you press here. "Re-arm" puts a fixture back to waiting.</p>
+<div id=login><input id=email placeholder="email" size=34> <input id=pw type=password placeholder="password"> <button id=go>Sign in (Super Admin)</button></div><div id=msg></div><div id=out></div>
 <script>
-let tok='';const base=location.pathname.replace(/\\/harness.*/,'');
-async function go(){const r=await fetch(base+'/auth/v1/token?grant_type=password',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:email.value,password:pw.value})});const j=await r.json();if(!r.ok){out.textContent='Login failed';return}tok=j.access_token;login.style.display='none';load();setInterval(load,2000)}
-async function load(){const r=await fetch(base+'/harness/api/fixtures',{headers:{authorization:'Bearer '+tok}});if(!r.ok){out.textContent='Not allowed';return}const rows=await r.json();
-out.innerHTML='<table><tr><th>Fixture</th><th>State</th><th></th></tr>'+rows.map(f=>'<tr><td>'+f.label+'<br><code>'+f.assignment_id+'</code></td><td>'+f.feedback_status+(f.armed_at&&!f.saved_at&&f.save_at?'<br>saves in '+Math.max(0,Math.round((new Date(f.save_at)-Date.now())/1000))+'s':'')+(f.saved_at?'<br>saved '+new Date(f.saved_at).toLocaleTimeString():'')+(f.delay_sec!=null&&!f.armed_at?'<br>waiting for you to open it':'')+'</td><td><button onclick="rearm(\\''+f.assignment_id+'\\')">Re-arm</button></td></tr>').join('')+'</table>'}
-async function rearm(id){await fetch(base+'/harness/api/rearm/'+id,{method:'POST',headers:{authorization:'Bearer '+tok}});load()}
+let tok='';const base=location.pathname.replace(/\\/harness.*/,'');const $=(i)=>document.getElementById(i);
+$('go').onclick=async()=>{const r=await fetch(base+'/auth/v1/token?grant_type=password',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:$('email').value,password:$('pw').value})});const j=await r.json();if(!r.ok){$('out').textContent='Login failed';return}tok=j.access_token;$('login').style.display='none';load();setInterval(load,2000)};
+const B=(label,act,id)=>'<button data-act="'+act+'" data-id="'+id+'">'+label+'</button>';
+async function load(){const r=await fetch(base+'/harness/api/fixtures',{headers:{authorization:'Bearer '+tok}});if(!r.ok){$('out').textContent='Not allowed';return}const rows=await r.json();
+$('out').innerHTML='<table><tr><th>Fixture</th><th>State</th><th>Actions</th></tr>'+rows.map(f=>'<tr><td>'+f.label+'<br><code>'+f.assignment_id+'</code></td><td>'+f.feedback_status+(f.armed_at&&!f.saved_at&&f.save_at?'<br>saves in '+Math.max(0,Math.round((new Date(f.save_at)-Date.now())/1000))+'s':'')+(f.saved_at?'<br>saved '+new Date(f.saved_at).toLocaleTimeString():'')+(f.delay_sec!=null&&!f.armed_at?'<br>waiting for you to open it':'')+'</td><td>'+B('Re-arm','rearm',f.assignment_id)+'<br>'+B('Send LATE processing event','late',f.assignment_id)+B('Other attempt event','other-attempt',f.assignment_id)+B('Other owner event','other-owner',f.assignment_id)+B('Genuine retry','retry',f.assignment_id)+'</td></tr>').join('')+'</table>'}
+document.addEventListener('click',async(e)=>{const b=e.target.closest('button[data-act]');if(!b)return;const act=b.dataset.act,id=b.dataset.id;const url=act==='rearm'?base+'/harness/api/rearm/'+id:base+'/harness/api/event/'+id+'/'+act;const r=await fetch(url,{method:'POST',headers:{authorization:'Bearer '+tok}});const j=await r.json().catch(()=>({}));$('msg').textContent=act==='rearm'?'Re-armed.':(j.message||'')+(j.delivered!=null?' Delivered to '+j.delivered+' open page(s).':'');load()});
 </script>`;
 
 http.createServer(async (req, res) => {
@@ -74,6 +127,7 @@ http.createServer(async (req, res) => {
       const c = verify((req.headers.authorization ?? '').replace(/^Bearer /i, '')); const u = c && cfg.users.find((x) => x.id === c.sub);
       if (!u || u.role !== 'super_admin') return send(res, 403, { error: 'forbidden' });
       if (url.pathname === '/harness/api/fixtures') { const f = (await db('/preview_feedback_fixtures?select=assignment_id,label,delay_sec,result_status,armed_at,save_at,saved_at&order=label')).data ?? []; const a = (await db('/student_room_assignments?select=id,feedback_status&id=in.(' + f.map((x) => x.assignment_id).join(',') + ')')).data ?? []; return send(res, 200, f.map((x) => ({ ...x, feedback_status: a.find((y) => y.id === x.assignment_id)?.feedback_status }))); }
+      const ev = url.pathname.match(/^\/harness\/api\/event\/([0-9a-f-]{36})\/(late|other-attempt|other-owner|retry)$/i); if (ev && req.method === 'POST') return send(res, 200, await sendExample(ev[1], ev[2]));
       const m = url.pathname.match(/^\/harness\/api\/rearm\/([0-9a-f-]{36})$/i); if (m && req.method === 'POST') return send(res, (await rearm(m[1])) ? 200 : 404, { ok: true });
       return send(res, 404, { error: 'not_found' });
     }
@@ -99,6 +153,9 @@ http.createServer(async (req, res) => {
       const out = Buffer.from(await upstream.arrayBuffer()); const h = { ...cors }; upstream.headers.forEach((v, k) => { if (!['content-encoding', 'transfer-encoding', 'connection', 'content-length'].includes(k)) h[k] = v; });
       res.writeHead(upstream.status, h); return res.end(out);
     }
-    send(res, 404, { error: 'not_found' }); // includes /realtime/v1: realtime is intentionally unavailable
+    send(res, 404, { error: 'not_found' });
   } catch (e) { console.error('gateway', e?.message); send(res, 500, { error: 'server_error' }); }
+}).on('upgrade', (req, socket, head) => {
+  if (new URL(req.url, 'http://x').pathname === '/realtime/v1/websocket') wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  else socket.destroy();
 }).listen(PORT, '127.0.0.1', () => console.log(`p86 gateway on ${PORT}`));

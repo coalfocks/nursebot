@@ -64,10 +64,9 @@ export default function AssignmentView() {
         (payload) => {
           console.log('Assignment updated:', payload);
           if (payload.new) {
-            // Update assignment state with new data
-            setAssignment((prev) =>
-              prev ? { ...prev, ...(payload.new as Partial<Assignment>) } : prev
-            );
+            // Same freshness / attempt / owner checks as the fallback read: a delayed or mismatched event is ignored,
+            // a genuinely newer one (including a retry) is applied.
+            setAssignment((prev) => mergeFeedbackRow(prev, payload.new as Partial<Assignment> & { id: string }) as Assignment | null);
           }
         }
       )

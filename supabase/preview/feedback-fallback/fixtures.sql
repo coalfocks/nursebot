@@ -21,18 +21,19 @@ alter table public.preview_feedback_fixtures enable row level security;
 
 delete from public.preview_feedback_fixtures;
 delete from public.student_room_assignments where id in (
-  'f0000000-0000-4000-8000-000000000001','f0000000-0000-4000-8000-000000000002','f0000000-0000-4000-8000-000000000003','f0000000-0000-4000-8000-000000000004','f0000000-0000-4000-8000-000000000005');
+  'f0000000-0000-4000-8000-000000000001','f0000000-0000-4000-8000-000000000002','f0000000-0000-4000-8000-000000000003','f0000000-0000-4000-8000-000000000004','f0000000-0000-4000-8000-000000000005','f0000000-0000-4000-8000-000000000006');
 
 with a1 as (select id, school_id from public.profiles where email = 'p85.learner.a1@example.test'),
      sa as (select id from public.profiles where role = 'super_admin' limit 1)
-insert into public.student_room_assignments (id, student_id, room_id, school_id, assigned_by, status, is_sandbox, learner_program, case_started_at, completed_at, feedback_status)
-select v.id::uuid, a1.id, v.room, a1.school_id, sa.id, 'completed', false, 'medical', now() - interval '30 minutes', now() - interval '5 minutes', v.fs
+insert into public.student_room_assignments (id, student_id, room_id, school_id, assigned_by, status, is_sandbox, learner_program, case_started_at, completed_at, feedback_status, updated_at)
+select v.id::uuid, a1.id, v.room, a1.school_id, sa.id, 'completed', false, 'medical', now() - interval '30 minutes', now() - interval '5 minutes', v.fs, now()
 from a1, sa, (values
   ('f0000000-0000-4000-8000-000000000001', 1001, 'pending'),
   ('f0000000-0000-4000-8000-000000000002', 1002, 'processing'),
   ('f0000000-0000-4000-8000-000000000003', 1003, 'processing'),
   ('f0000000-0000-4000-8000-000000000004', 1001, 'completed'),
-  ('f0000000-0000-4000-8000-000000000005', 1002, 'processing')
+  ('f0000000-0000-4000-8000-000000000005', 1002, 'processing'),
+  ('f0000000-0000-4000-8000-000000000006', 1003, 'processing')
 ) as v(id, room, fs);
 
 -- already-saved control: scores present, nothing to wait for
@@ -43,4 +44,5 @@ insert into public.preview_feedback_fixtures (assignment_id, label, delay_sec, r
   ('f0000000-0000-4000-8000-000000000002', 'Processing, saved 100s after you open it (like ED 24: stale ~2 min)', 100, 'completed'),
   ('f0000000-0000-4000-8000-000000000003', 'Processing, ends failed after 25s (terminal failure)', 25, 'failed'),
   ('f0000000-0000-4000-8000-000000000004', 'Control: feedback already saved (no waiting, no polling)', null, 'completed'),
-  ('f0000000-0000-4000-8000-000000000005', 'Control: never saves (polling stays bounded)', null, 'completed');
+  ('f0000000-0000-4000-8000-000000000005', 'Control: never saves (polling stays bounded)', null, 'completed'),
+  ('f0000000-0000-4000-8000-000000000006', 'Late-event example: saved 20s after you open it; then use the harness buttons to send a late / mismatched / retry realtime event', 20, 'completed');

@@ -33,6 +33,29 @@ describe('feedback status fallback helpers', () => {
       expect(mergeFeedbackRow(done, { id: 'a', feedback_status: 'pending', updated_at: '2026-12-12T10:01:00Z' })).toBe(done);
       expect(mergeFeedbackRow(done, { id: 'a', feedback_status: 'pending' })).toBe(done); // no timestamp: do not regress
     });
+    it('ignores a row for another owner, even for the right attempt id', () => {
+      const mine = { id: 'a', student_id: 'u1', feedback_status: 'processing' as const, updated_at: '2026-12-12T10:00:00Z' };
+      expect(mergeFeedbackRow(mine, { id: 'a', student_id: 'u2', feedback_status: 'completed', updated_at: '2026-12-12T10:05:00Z' })).toBe(mine);
+      expect(mergeFeedbackRow(mine, { id: 'a', student_id: 'u1', feedback_status: 'completed', updated_at: '2026-12-12T10:05:00Z' })).toMatchObject({ feedback_status: 'completed' });
+      expect(mergeFeedbackRow(mine, { id: 'a', feedback_status: 'completed', updated_at: '2026-12-12T10:05:00Z' })).toMatchObject({ feedback_status: 'completed' }); // a row without an owner column is judged on id and time
+    });
+    it('the reported case: a completed result read at 13:00:20 is not undone by a processing event dated 13:00:10', () => {
+      const done = { id: 'a', student_id: 'u1', feedback_status: 'completed' as const, updated_at: '2026-12-12T13:00:20Z' };
+      expect(mergeFeedbackRow(done, { id: 'a', student_id: 'u1', feedback_status: 'processing', updated_at: '2026-12-12T13:00:10Z' })).toBe(done);
+      expect(mergeFeedbackRow(done, { id: 'a', student_id: 'u1', feedback_status: 'pending', updated_at: '2026-12-12T13:00:10Z' })).toBe(done);
+    });
+    it('does not flip one saved terminal result to the other at the same instant, but does take a newer one', () => {
+      const done = { id: 'a', feedback_status: 'completed' as const, updated_at: '2026-12-12T13:00:20Z' };
+      expect(mergeFeedbackRow(done, { id: 'a', feedback_status: 'failed', updated_at: '2026-12-12T13:00:20Z' })).toBe(done);
+      expect(mergeFeedbackRow(done, { id: 'a', feedback_status: 'failed', updated_at: '2026-12-12T13:00:30Z' })).toMatchObject({ feedback_status: 'failed' });
+      expect(mergeFeedbackRow(done, { id: 'a', feedback_status: 'completed', updated_at: '2026-12-12T13:00:20Z' })).toMatchObject({ feedback_status: 'completed' }); // a same-time repeat of the same result is harmless
+    });
+    it('treats a missing or unreadable timestamp conservatively once a result is showing', () => {
+      const done = { id: 'a', feedback_status: 'completed' as const, updated_at: '2026-12-12T13:00:20Z' };
+      expect(mergeFeedbackRow(done, { id: 'a', feedback_status: 'processing', updated_at: 'garbage' })).toBe(done);
+      expect(mergeFeedbackRow(done, { id: 'a', feedback_status: 'processing', updated_at: null })).toBe(done);
+      expect(mergeFeedbackRow(done, { id: 'a', feedback_status: 'failed', updated_at: null })).toBe(done);
+    });
     it('does accept a strictly newer restart (e.g. a retry put it back to processing)', () => {
       const done = { ...prev, feedback_status: 'failed' as const, updated_at: '2026-12-12T10:02:00Z' };
       expect(mergeFeedbackRow(done, { id: 'a', feedback_status: 'processing', updated_at: '2026-12-12T10:05:00Z' })).toMatchObject({ feedback_status: 'processing' });

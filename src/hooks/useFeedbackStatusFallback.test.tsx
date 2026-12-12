@@ -98,6 +98,14 @@ describe('useFeedbackStatusFallback', () => {
     expect(onRow).toHaveBeenCalledTimes(1);
     unmount();
   });
+  it('drops a returned row that is for another attempt or another owner', async () => {
+    const onRow = vi.fn();
+    const rows = [row({ id: 'other' }), row({ student_id: 'u2' }), row({ student_id: 'u1', feedback_status: 'completed' })];
+    const read = vi.fn<ReadFeedbackRow>(async () => ({ data: rows.shift() ?? null, error: null }));
+    mount(read, true, onRow);
+    await advance(3000); await advance(6000); expect(onRow).not.toHaveBeenCalled();     // wrong attempt, wrong owner: never reaches the page
+    await advance(12000); expect(onRow).toHaveBeenCalledTimes(1);                      // the right one does
+  });
   it('treats a failed read as a missed check: no burst of retries, the schedule continues', async () => {
     const read = vi.fn<ReadFeedbackRow>().mockResolvedValueOnce({ data: null, error: new Error('network') }).mockRejectedValueOnce(new Error('boom')).mockResolvedValue({ data: row(), error: null });
     const onRow = vi.fn();

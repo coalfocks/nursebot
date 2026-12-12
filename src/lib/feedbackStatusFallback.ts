@@ -23,20 +23,31 @@ export const isFeedbackTerminal = (status: FeedbackStatus): boolean => status ==
 export const isWaitingForFeedback = (a: { status?: string | null; feedback_status?: FeedbackStatus } | null | undefined): boolean =>
   !!a && a.status === 'completed' && (a.feedback_status === 'pending' || a.feedback_status === 'processing');
 
-type RowLike = { id?: string | null; feedback_status?: FeedbackStatus; updated_at?: string | null };
+type RowLike = { id?: string | null; student_id?: string | null; feedback_status?: FeedbackStatus; updated_at?: string | null };
 
 const ms = (v: string | null | undefined): number | null => { if (!v) return null; const t = Date.parse(v); return Number.isNaN(t) ? null : t; };
 
 /**
- * Applies a row we read to what the page already holds, unless the row is stale: another assignment, older than what we
- * have, or an older "still working" snapshot arriving after the result was already shown. Returns the SAME object when
- * nothing should change, so React does not re-render.
+ * Applies a row that arrived by ANY route (the realtime message or our own read) to what the page already holds, unless it
+ * must not count:
+ *   - it is for another assignment (attempt) or another owner;
+ *   - it is older than what the page already has (a delayed message);
+ *   - it is an older-or-same-time "still working" snapshot arriving after a result was already shown;
+ *   - it would flip a saved terminal result to a different terminal result at the same instant.
+ * A strictly newer row is always accepted, so a genuine retry (processing again, later than the saved result) still shows.
+ * Returns the SAME object when nothing should change, so React does not re-render.
  */
 export function mergeFeedbackRow<T extends RowLike>(prev: T | null, row: RowLike | null | undefined): T | null {
   if (!prev || !row || !row.id || row.id !== prev.id) return prev;
+  if (row.student_id != null && prev.student_id != null && row.student_id !== prev.student_id) return prev;
   const rowAt = ms(row.updated_at); const prevAt = ms(prev.updated_at);
-  if (rowAt != null && prevAt != null && rowAt < prevAt) return prev;
-  const regresses = isFeedbackTerminal(prev.feedback_status) && !isFeedbackTerminal(row.feedback_status);
-  if (regresses && !(rowAt != null && prevAt != null && rowAt > prevAt)) return prev;
+  const comparable = rowAt != null && prevAt != null;
+  if (comparable && rowAt < prevAt) return prev;
+  const newer = comparable && rowAt > prevAt;
+  if (!newer) {
+    const regresses = isFeedbackTerminal(prev.feedback_status) && !isFeedbackTerminal(row.feedback_status);
+    const flips = isFeedbackTerminal(prev.feedback_status) && isFeedbackTerminal(row.feedback_status) && row.feedback_status !== prev.feedback_status;
+    if (regresses || flips) return prev;
+  }
   return { ...prev, ...row } as T;
 }

@@ -48,6 +48,8 @@ export function useFeedbackStatusFallback({ assignmentId, ownerId, waiting, onRo
         const { data, error } = await readRef.current(assignmentId, ownerId);
         // A failed read is simply a missed check: the next scheduled one still happens. Nothing is retried in a burst.
         if (cancelled || mine !== latest || error || !data) return;
+        // The returned row must be this attempt and this owner's; anything else is dropped before it reaches the page.
+        if (data.id !== assignmentId || (data.student_id != null && data.student_id !== ownerId)) return;
         onRowRef.current(data);
       } catch { /* a missed check, as above */ } finally { inflight = false; }
     };
