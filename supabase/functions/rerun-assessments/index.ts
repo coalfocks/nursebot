@@ -138,7 +138,7 @@ Deno.serve(async (req) => {
         
         // Call the generate-feedback function for each assignment
         const { data, error: generateError } = await supabaseClient.functions.invoke('generate-feedback', {
-          body: { assignmentId: assignment.id, commentsOnly: comments_only === true, forceRegrade: full_regrade === true }
+          body: { assignmentId: assignment.id, commentsOnly: comments_only === true, forceRegrade: full_regrade === true, adminRerun: true }
         });
 
         if (generateError) {

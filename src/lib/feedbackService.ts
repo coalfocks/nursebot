@@ -37,26 +37,26 @@ export async function readFunctionErrorMessage(error: unknown): Promise<string> 
   return fallback;
 }
 
-export function functionErrorStatus(error: unknown): number | null {
-  const context = (error as { context?: unknown } | null)?.context;
-  return context instanceof Response ? context.status : null;
+// A row that already holds a saved result (scores, or feedback_status = 'completed') must never be
+// flipped to pending/failed by an ordinary request. The condition lives in the UPDATE itself, so it is
+// decided against the CURRENT row, not a read taken before an earlier request finished.
+const SAVED_RESULT_GUARD = 'feedback_status.is.null,feedback_status.neq.completed';
+async function writeUnlessSaved(assignmentId: string, values: { feedback_status: 'pending' | 'failed'; feedback_error: string | null }): Promise<void> {
+  const { error } = await supabase
+    .from('student_room_assignments')
+    .update(values)
+    .eq('id', assignmentId)
+    .or(SAVED_RESULT_GUARD)
+    .is('communication_score', null)
+    .is('mdm_score', null);
+  if (error) throw error;
 }
 
-export interface GenerateFeedbackOptions {
-  /**
-   * Learner Retry button. A row that already holds saved scores is left exactly as saved
-   * while the retry runs: no pending write up front, and no failed write when the function
-   * refuses (409, which it answers without writing anything). Genuine failures are still
-   * reported. Other callers keep the original behavior.
-   */
-  preserveSavedResult?: boolean;
-}
-
-export async function generateFeedback(assignmentId: string, options: GenerateFeedbackOptions = {}): Promise<void> {
+export async function generateFeedback(assignmentId: string): Promise<void> {
   try {
     const { data: assignment, error: assignmentError } = await supabase
       .from('student_room_assignments')
-      .select('status, communication_score, mdm_score')
+      .select('status')
       .eq('id', assignmentId)
       .maybeSingle();
 
@@ -65,52 +65,22 @@ export async function generateFeedback(assignmentId: string, options: GenerateFe
       throw new Error('Cannot generate feedback until the assignment is completed');
     }
 
-    const keepSavedRow = Boolean(options.preserveSavedResult)
-      && (assignment.communication_score != null || assignment.mdm_score != null);
+    // Preserve the prior assessment while a new versioned run is generated. Rows with a saved result are not touched.
+    await writeUnlessSaved(assignmentId, { feedback_status: 'pending', feedback_error: null });
 
-    if (!keepSavedRow) {
-      // Preserve the prior assessment while a new versioned run is generated.
-      const { error: resetError } = await supabase
-        .from('student_room_assignments')
-        .update({ 
-          feedback_status: 'pending',
-          feedback_error: null,
-          // Do not clear the prior feedback: reruns must not erase audit history or leave a blank shell.
-        })
-        .eq('id', assignmentId);
-
-      if (resetError) throw resetError;
-    }
-
-    // Then invoke the Edge Function
     const { data, error } = await supabase.functions.invoke('generate-feedback', {
       body: { assignmentId }
     });
 
     if (error) {
-      // If there's an error, update the status to failed with the server's real message
       const message = await readFunctionErrorMessage(error);
-      // The function refused (409) without writing; a saved row stays exactly as saved.
-      if (keepSavedRow && functionErrorStatus(error) === 409) throw new Error(message);
-      await supabase
-        .from('student_room_assignments')
-        .update({ 
-          feedback_status: 'failed',
-          feedback_error: message
-        })
-        .eq('id', assignmentId);
+      // Reported to the caller either way; only a row without a saved result is marked failed.
+      try { await writeUnlessSaved(assignmentId, { feedback_status: 'failed', feedback_error: message }); } catch (writeError) { console.error('Could not record failed feedback status:', writeError); }
       throw new Error(message);
     }
 
-    if (!data.success) {
-      // If the function returns but wasn't successful, update the status to failed
-      await supabase
-        .from('student_room_assignments')
-        .update({ 
-          feedback_status: 'failed',
-          feedback_error: 'Failed to generate feedback'
-        })
-        .eq('id', assignmentId);
+    if (!data?.success) {
+      try { await writeUnlessSaved(assignmentId, { feedback_status: 'failed', feedback_error: 'Failed to generate feedback' }); } catch (writeError) { console.error('Could not record failed feedback status:', writeError); }
       throw new Error('Failed to generate feedback');
     }
 

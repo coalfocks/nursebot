@@ -65,21 +65,49 @@ const scoredAssignmentUpdate = (
   };
 };
 
+type CommitMode = 'scored' | 'incomplete' | 'comments_only' | 'failed';
+type CommitOutcome = { committed: boolean; reason: string | null; run_id: string | null };
+
+// Every write to a feedback result goes through the commit_feedback_result RPC. It locks the
+// assignment row, re-checks the CURRENT row (not the read taken before the model call), and
+// writes the history run and the assignment result in one transaction.
+const commitFeedback = async (
+  client: { rpc: (fn: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: { message: string } | null }> },
+  assignmentId: string,
+  mode: CommitMode,
+  run: Record<string, unknown> | null,
+  patch: Record<string, unknown>,
+  overwrite = false,
+): Promise<CommitOutcome> => {
+  const { data, error } = await client.rpc('commit_feedback_result', { p_assignment_id: assignmentId, p_mode: mode, p_run: run, p_patch: patch, p_overwrite: overwrite });
+  if (error) throw new Error(error.message);
+  return data as CommitOutcome;
+};
+const keptResult = (outcome: CommitOutcome) => ({ runId: outcome.run_id, promptVersion: null, kept: true, reason: outcome.reason });
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   let assignmentId: string | undefined;
   let commentsOnly = false;
   try {
-    const request = await req.json() as { assignmentId?: string; commentsOnly?: boolean; forceRegrade?: boolean };
+    const request = await req.json() as { assignmentId?: string; commentsOnly?: boolean; forceRegrade?: boolean; adminRerun?: boolean };
     assignmentId = request.assignmentId;
     commentsOnly = request.commentsOnly === true;
     const forceRegrade = request.forceRegrade === true;
+    // Explicit admin work (rerun-assessments, forceRegrade) may replace a saved score. Anything else is an
+    // ordinary request (automatic first grade, learner Retry) and never replaces one.
+    const explicitRerun = forceRegrade || request.adminRerun === true;
     if (!assignmentId) throw new Error('Assignment ID is required');
     const client = createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '');
     const work = (async () => {
       const { data: assignment, error: assignmentError } = await client.from('student_room_assignments').select('*, room:room_id (*)').eq('id', assignmentId).single();
       if (assignmentError) throw assignmentError;
       if (!isFeedbackEligibleStatus(assignment.status)) throw new Error('Cannot generate feedback for incomplete assignment');
+      // An ordinary request on a row that already holds saved scores has nothing to do: skip the model call.
+      // (The RPC re-checks under a row lock, so this early exit is only an optimisation.)
+      if (!commentsOnly && !explicitRerun && (assignment.communication_score != null || assignment.mdm_score != null)) {
+        return { runId: null, promptVersion: null, kept: true, reason: 'saved_scores_kept' };
+      }
       const room = (assignment.room ?? {}) as Record<string, unknown>;
       const { data: canonicalManifest, error: manifestError } = await client.rpc('get_assignment_event_manifest', { p_assignment_id: assignmentId });
       if (manifestError) throw manifestError;
@@ -108,10 +136,12 @@ Deno.serve(async (req) => {
       const provenance = { assignment_id: assignment.id, attempt_id: assignment.id, rubric_version: FEEDBACK_RUBRIC_VERSION, case_key_version: key.version || CASE_KEY_VERSION, assessment_version: ASSESSMENT_VERSION, scoring_start_at: start?.scoring_start_at ?? null, source_event_ids: sourceEventIds };
       if (!start) {
         const result = { technical_incomplete: true, summary: 'This attempt is technically incomplete because no first nurse page was recorded. No learner score was assigned.', formative_notice: formativeNotice };
-        const incompleteRun = await client.from('feedback_assessment_runs').insert({ ...provenance, technical_incomplete: true, result }).select('id').single();
-        if (incompleteRun.error) throw new Error(incompleteRun.error.message);
-        await client.from('student_room_assignments').update({ feedback_status: 'completed', feedback_error: null, scoring_start_at: null, rubric_version: FEEDBACK_RUBRIC_VERSION, assessment_case_key_version: key.version || CASE_KEY_VERSION, assessment_version: ASSESSMENT_VERSION, source_event_ids: [], technical_incomplete: true, safety_result: null, feedback_debrief: result, nurse_feedback: result, communication_score: null, mdm_score: null, grade: null, feedback_generated_at: new Date().toISOString() }).eq('id', assignmentId);
-        return { runId: incompleteRun.data.id, promptVersion: null };
+        const incompleteOutcome = await commitFeedback(client, assignmentId, 'incomplete',
+          { ...provenance, technical_incomplete: true, result },
+          { feedback_status: 'completed', feedback_error: null, scoring_start_at: null, rubric_version: FEEDBACK_RUBRIC_VERSION, assessment_case_key_version: key.version || CASE_KEY_VERSION, assessment_version: ASSESSMENT_VERSION, source_event_ids: [], technical_incomplete: true, safety_result: null, feedback_debrief: result, nurse_feedback: result, communication_score: null, mdm_score: null, grade: null, feedback_generated_at: new Date().toISOString() },
+          explicitRerun);
+        if (!incompleteOutcome.committed) return keptResult(incompleteOutcome);
+        return { runId: incompleteOutcome.run_id, promptVersion: null };
       }
       if (!hasMeaningfulEvidence(sourceEventIds)) throw new Error('Evidence-bearing attempt produced an empty post-page source event manifest');
       // The manifest RPC succeeded, so every source was read. Zero rows here is an
@@ -130,11 +160,12 @@ Deno.serve(async (req) => {
         if (commentsOnly) return { refusal: `${NO_LEARNER_ACTIVITY_SUMMARY} Comments were not generated; the prior saved result was kept.` };
         if (assignment.communication_score != null || assignment.mdm_score != null) return { refusal: 'No learner activity was found in the timeline but saved scores exist; the prior saved result was kept.' };
         const noActivity = { technical_incomplete: true, reason: NO_LEARNER_ACTIVITY_REASON, summary: NO_LEARNER_ACTIVITY_SUMMARY, formative_notice: formativeNotice };
-        const noActivityRun = await client.from('feedback_assessment_runs').insert({ ...provenance, source_event_ids: [], technical_incomplete: true, result: noActivity }).select('id').single();
-        if (noActivityRun.error) throw new Error(noActivityRun.error.message);
-        const { error: noActivityError } = await client.from('student_room_assignments').update({ feedback_status: 'completed', feedback_error: null, scoring_start_at: start.scoring_start_at, rubric_version: FEEDBACK_RUBRIC_VERSION, assessment_case_key_version: key.version || CASE_KEY_VERSION, assessment_version: ASSESSMENT_VERSION, source_event_ids: [], technical_incomplete: true, safety_result: null, feedback_debrief: noActivity, nurse_feedback: noActivity, communication_score: null, mdm_score: null, grade: null, feedback_generated_at: new Date().toISOString() }).eq('id', assignmentId);
-        if (noActivityError) throw noActivityError;
-        return { runId: noActivityRun.data.id, promptVersion: null, noLearnerActivity: true };
+        const noActivityOutcome = await commitFeedback(client, assignmentId, 'incomplete',
+          { ...provenance, source_event_ids: [], technical_incomplete: true, result: noActivity },
+          { feedback_status: 'completed', feedback_error: null, scoring_start_at: start.scoring_start_at, rubric_version: FEEDBACK_RUBRIC_VERSION, assessment_case_key_version: key.version || CASE_KEY_VERSION, assessment_version: ASSESSMENT_VERSION, source_event_ids: [], technical_incomplete: true, safety_result: null, feedback_debrief: noActivity, nurse_feedback: noActivity, communication_score: null, mdm_score: null, grade: null, feedback_generated_at: new Date().toISOString() });
+        if (noActivityOutcome.reason === 'already_recorded') return { runId: noActivityOutcome.run_id, promptVersion: null, noLearnerActivity: true };
+        if (!noActivityOutcome.committed) return keptResult(noActivityOutcome);
+        return { runId: noActivityOutcome.run_id, promptVersion: null, noLearnerActivity: true };
       }
       // Bedside and hint capture covers the whole attempt (activation through completion), so bedside-first
       // events before the first nurse page are still known to the reconciliation check. Scoring stays on the post-page packet.
@@ -173,10 +204,10 @@ Deno.serve(async (req) => {
         });
         if (reusable) {
           const saved = reusable.result as { evaluation: ReturnType<typeof canonicalizeEvaluation>; debrief: Record<string, unknown>; comment_prompt_version?: string | null };
-          const { error: reuseError } = await client.from('student_room_assignments')
-            .update(scoredAssignmentUpdate(saved.evaluation, { ...saved.debrief, reused_from_run_id: reusable.id, input_fingerprint: inputFingerprint }, key, start.scoring_start_at, sourceEventIds))
-            .eq('id', assignmentId);
-          if (reuseError) throw reuseError;
+          const reuseOutcome = await commitFeedback(client, assignmentId, 'scored', null,
+            scoredAssignmentUpdate(saved.evaluation, { ...saved.debrief, reused_from_run_id: reusable.id, input_fingerprint: inputFingerprint }, key, start.scoring_start_at, sourceEventIds),
+            explicitRerun);
+          if (!reuseOutcome.committed) return keptResult(reuseOutcome);
           return { runId: reusable.id, promptVersion: saved.comment_prompt_version ?? null, reused: true };
         }
       }
@@ -225,13 +256,13 @@ Deno.serve(async (req) => {
         // Comments-only reruns are checked against the same packet as a full run.
         const commentErrors = reconcileEvidence({ packet, bedsideEventIds: attemptBedsideEventIds, texts: [...commentary.comments.strengths, ...commentary.comments.improvements].map((comment) => comment.text), componentEvidenceIds: [], commentEvidenceIds: [...commentary.comments.strengths, ...commentary.comments.improvements].flatMap((comment) => comment.evidence_event_ids) });
         if (commentErrors.length) throw new Error(`Evidence reconciliation failed; prior feedback was preserved (${commentErrors.join('; ')})`);
-        const priorDebrief = assignment.feedback_debrief && typeof assignment.feedback_debrief === 'object' && !Array.isArray(assignment.feedback_debrief) ? assignment.feedback_debrief as Record<string, unknown> : {};
-        const debrief = { ...priorDebrief, strengths: commentary.comments.strengths, improvements: commentary.comments.improvements, comment_generation_status: commentary.status, comment_prompt_version: commentary.prompt_version, comment_evidence_event_ids: [...new Set([...commentary.comments.strengths, ...commentary.comments.improvements].flatMap((comment) => comment.evidence_event_ids))] };
-        const run = await client.from('feedback_assessment_runs').insert({ assignment_id: assignment.id, attempt_id: assignment.id, rubric_version: assignment.rubric_version, case_key_version: assignment.assessment_case_key_version ?? key.version ?? CASE_KEY_VERSION, assessment_version: assignment.assessment_version, scoring_start_at: assignment.scoring_start_at, source_event_ids: assignment.source_event_ids ?? sourceEventIds, technical_incomplete: Boolean(assignment.technical_incomplete), result: { mode: 'comments_only', debrief, comment_prompt_version: commentary.prompt_version } }).select('id').single();
-        if (run.error) throw run.error;
-        const { error: updateError } = await client.from('student_room_assignments').update({ feedback_status: 'completed', feedback_error: null, feedback_generated_at: new Date().toISOString(), feedback_debrief: debrief }).eq('id', assignmentId);
-        if (updateError) throw updateError;
-        return { runId: run.data.id, promptVersion: commentary.prompt_version };
+        // The comment fields are merged into the CURRENT saved debrief inside the commit (under the row lock),
+        // so a result saved while this request was running is never replaced by a stale copy.
+        const debriefFields = { strengths: commentary.comments.strengths, improvements: commentary.comments.improvements, comment_generation_status: commentary.status, comment_prompt_version: commentary.prompt_version, comment_evidence_event_ids: [...new Set([...commentary.comments.strengths, ...commentary.comments.improvements].flatMap((comment) => comment.evidence_event_ids))] };
+        const commentsOutcome = await commitFeedback(client, assignmentId, 'comments_only',
+          { assignment_id: assignment.id, attempt_id: assignment.id, rubric_version: assignment.rubric_version, case_key_version: assignment.assessment_case_key_version ?? key.version ?? CASE_KEY_VERSION, assessment_version: assignment.assessment_version, scoring_start_at: assignment.scoring_start_at, source_event_ids: assignment.source_event_ids ?? sourceEventIds, technical_incomplete: Boolean(assignment.technical_incomplete), result: { mode: 'comments_only', debrief: debriefFields, comment_prompt_version: commentary.prompt_version } },
+          { debrief_fields: debriefFields, feedback_generated_at: new Date().toISOString() });
+        return { runId: commentsOutcome.run_id, promptVersion: commentary.prompt_version };
       }
       const prompt = `SCORING VERSION: ${FEEDBACK_RUBRIC_VERSION} (${ALTHEA_SCORING_PROMPT_VERSION})\n\nFORMATIVE NOTICE: ${formativeNotice}\n\nCASE-SPECIFIC EVALUATION KEY (${key.version}; guide only, not evidence):\n${JSON.stringify(key, null, 2)}\n\nSCORING BOUNDARY: score only learner actions at or after ${start.scoring_start_at}. Baseline chart context and prior/setup events are excluded.\n\nSCORABLE POST-PAGE EVIDENCE IDS:\n${evidenceManifest}\n\nCURRENT ATTEMPT EVIDENCE (${sourceEventIds.length} timestamped events; actor_role/channel are structured fields):\n${renderTimelineEntriesForEvaluation(scoredEntries)}\n\nEVENTS WITH MISSING OR AMBIGUOUS ORDERING (preserve as uncertainty; do not use to infer in-window action, delay, or omission):\n${uncertainTimestampEvents.map((entry) => JSON.stringify({ id: entry.id, occurred_at: entry.timestamp, sequence: entry.sequence ?? null, ordering_ambiguous: true, kind: entry.kind, title: entry.title, actor_role: entry.actor_role, channel: entry.channel, excerpt: entry.body ?? null })).join('\\n') || 'None.'}\n\nSOURCE COVERAGE (explicit; available_empty = the source was read successfully and returned zero rows, which is a complete empty source; unavailable = could not be read, so dependent components must be not scored):\n${JSON.stringify(coverage, null, 2)}\n\nProgress note: ${assignment.student_progress_note || 'Not observed'}`;
       const requestEvaluationSection = async (sectionInstructions: string, maxCompletionTokens: number) => {
@@ -371,18 +402,24 @@ Deno.serve(async (req) => {
         scoring_start_at: start.scoring_start_at,
       }];
       const debrief = { leniency_multiplier: leniencyMultiplier, prompt_id: NURSE_ALTHEA_SIMULATION_PROMPT_ID, prompt_sha256: NURSE_ALTHEA_SIMULATION_PROMPT_SHA256, evidence_packet: { version: packet.version, learner_communication_event_ids: packet.learnerCommunicationEventIds, closed_loop_event_ids: packet.closedLoopEventIds, request_acknowledgment_pairs: packet.requestAcknowledgmentPairs, learner_order_event_ids: packet.learnerOrderEventIds, observed_order_event_ids: packet.observedOrderEventIds, inferred_order_event_ids: packet.inferredOrderEventIds, unknown_order_event_ids: packet.unknownOrderEventIds, learner_action_event_ids: packet.learnerActionEventIds, consult_event_ids: packet.consultEventIds, bedside_event_ids: attemptBedsideEventIds, hint_event_ids: packet.hintEventIds, baseline_medications_and_orders: packet.baselineMedicationsAndOrders }, case_goals: key.goals, approach_summary: evaluation.learning_objectives, strengths: generatedComments.strengths, improvements: generatedComments.improvements, recommendations: evaluation.recommendations, growth_areas: growthAreas, action_review: actionReviewWithKey, safety_result: evaluation.safety_result, scoring_start_at: start.scoring_start_at, comment_generation_status: commentStatus, comment_prompt_version: commentPromptVersion, comment_error: commentError, section_errors: sectionErrors, source_coverage: coverage, input_fingerprint: inputFingerprint, evaluation_version: FEEDBACK_RUBRIC_VERSION, assessment_version: ASSESSMENT_VERSION, case_key_version: key.version || CASE_KEY_VERSION };
-      const run = await client.from('feedback_assessment_runs').insert({ ...provenance, technical_incomplete: false, input_fingerprint: inputFingerprint, result: { evaluation, debrief, comment_prompt_version: commentPromptVersion, comment_generation_status: commentStatus, comment_error: commentError } }).select('id').single();
-      if (run.error) throw run.error;
-      const { error: updateError } = await client.from('student_room_assignments').update(scoredAssignmentUpdate(evaluation, debrief, key, start.scoring_start_at, sourceEventIds)).eq('id', assignmentId);
-      if (updateError) throw updateError;
-      return { runId: run.data.id, promptVersion: commentPromptVersion, commentError };
+      // History run + assignment result land in one transaction, and an ordinary request never replaces
+      // scores that were saved while the model was running (the row is re-checked under a lock).
+      const scoredOutcome = await commitFeedback(client, assignmentId, 'scored',
+        { ...provenance, technical_incomplete: false, input_fingerprint: inputFingerprint, result: { evaluation, debrief, comment_prompt_version: commentPromptVersion, comment_generation_status: commentStatus, comment_error: commentError } },
+        scoredAssignmentUpdate(evaluation, debrief, key, start.scoring_start_at, sourceEventIds),
+        explicitRerun);
+      if (!scoredOutcome.committed) return keptResult(scoredOutcome);
+      return { runId: scoredOutcome.run_id, promptVersion: commentPromptVersion, commentError };
     })();
-    const result = await Promise.race([work, timeout(90000)]) as { runId?: string | null; promptVersion?: string | null; refusal?: string };
+    const result = await Promise.race([work, timeout(90000)]) as { runId?: string | null; promptVersion?: string | null; refusal?: string; kept?: boolean; reason?: string | null };
     if (result.refusal) return new Response(JSON.stringify({ error: result.refusal }), { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     return new Response(JSON.stringify({ success: true, assignmentId, ...result }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   } catch (error) {
     const message = error instanceof Error ? error.message : (error && typeof error === 'object' && 'message' in error ? String(error.message) : JSON.stringify(error));
-    if (assignmentId && !commentsOnly) { const client = createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''); await client.from('student_room_assignments').update({ feedback_status: 'failed', feedback_error: message }).eq('id', assignmentId); }
+    if (assignmentId && !commentsOnly) {
+      // Guarded: a row that already holds a saved result is never marked failed by a later request.
+      try { await commitFeedback(createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''), assignmentId, 'failed', null, { feedback_error: message }); } catch (failureWriteError) { console.error('Could not record failed status', failureWriteError instanceof Error ? failureWriteError.message : String(failureWriteError)); }
+    }
     return new Response(JSON.stringify({ error: message }), { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   }
 });

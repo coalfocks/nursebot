@@ -1,16 +1,46 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-type Row = { status: string; communication_score: number | null; mdm_score: number | null };
-const state = vi.hoisted(() => ({ row: null as unknown, writes: [] as Array<Record<string, unknown>>, invoke: null as unknown as () => Promise<unknown> }));
+type Row = { status: string; feedback_status: string | null; feedback_error: string | null; communication_score: number | null; mdm_score: number | null };
+type Filter = (row: Row) => boolean;
+
+// A tiny stateful table. The conditions on an UPDATE are evaluated against the CURRENT row at write
+// time, the way PostgREST does, so these tests exercise the real guard rather than a stale read.
+const state = vi.hoisted(() => ({
+  row: null as unknown as Row,
+  attempts: [] as Array<Record<string, unknown>>,
+  afterEligibilityRead: null as null | (() => void),
+  invoke: null as unknown as () => Promise<unknown>,
+}));
 
 vi.mock('./supabase', () => ({
   supabase: {
     from: () => {
-      const q: any = {};
+      const filters: Filter[] = [];
+      let values: Record<string, unknown> | null = null;
+      const q: Record<string, (...args: never[]) => unknown> & { then?: unknown } = {} as never;
+      const get = (r: Row, col: string) => (r as unknown as Record<string, unknown>)[col];
       q.select = () => q;
-      q.eq = () => q;
-      q.maybeSingle = async () => ({ data: state.row, error: null });
-      q.update = (values: Record<string, unknown>) => { state.writes.push(values); return { eq: async () => ({ error: null }) }; };
+      q.eq = (col: string, v: unknown) => { if (col !== 'id') filters.push((r) => get(r, col) === v); return q; };
+      q.is = (col: string, v: unknown) => { filters.push((r) => get(r, col) === v); return q; };
+      q.or = (expr: string) => {
+        // feedback_status.is.null,feedback_status.neq.completed
+        const parts = expr.split(',').map((p) => p.split('.'));
+        filters.push((r) => parts.some(([col, op, v]) => (op === 'is' ? get(r, col) === null : get(r, col) !== v)));
+        return q;
+      };
+      q.maybeSingle = async () => {
+        const snapshot = { status: state.row.status };
+        state.afterEligibilityRead?.();
+        return { data: snapshot, error: null };
+      };
+      q.update = (v: Record<string, unknown>) => { values = v; return q; };
+      q.then = (resolve: (v: unknown) => void) => {
+        if (values) {
+          state.attempts.push(values);
+          if (filters.every((f) => f(state.row))) Object.assign(state.row, values);
+        }
+        resolve({ error: null });
+      };
       return q;
     },
     functions: { invoke: () => state.invoke() },
@@ -19,66 +49,92 @@ vi.mock('./supabase', () => ({
 
 import { generateFeedback } from './feedbackService';
 
-const refusal = (message: string, status = 409) => ({ data: null, error: Object.assign(new Error('Edge Function returned a non-2xx status code'), { context: new Response(JSON.stringify({ error: message }), { status }) }) });
-const scored: Row = { status: 'completed', communication_score: 3, mdm_score: 2 };
-const unscored: Row = { status: 'completed', communication_score: null, mdm_score: null };
+const refusal = (message: string, status: number) => ({ data: null, error: Object.assign(new Error('Edge Function returned a non-2xx status code'), { context: new Response(JSON.stringify({ error: message }), { status }) }) });
+const ok = (extra: Record<string, unknown> = {}) => ({ data: { success: true, ...extra }, error: null });
+const savedScored = (): Row => ({ status: 'completed', feedback_status: 'completed', feedback_error: null, communication_score: 3, mdm_score: 2 });
+const savedNoActivity = (): Row => ({ status: 'completed', feedback_status: 'completed', feedback_error: null, communication_score: null, mdm_score: null });
+const failedRow = (): Row => ({ status: 'completed', feedback_status: 'failed', feedback_error: 'old', communication_score: null, mdm_score: null });
+const pendingRow = (): Row => ({ status: 'completed', feedback_status: 'pending', feedback_error: null, communication_score: null, mdm_score: null });
 
-beforeEach(() => { state.writes = []; vi.spyOn(console, 'error').mockImplementation(() => {}); });
+beforeEach(() => { state.attempts = []; state.afterEligibilityRead = null; vi.spyOn(console, 'error').mockImplementation(() => {}); });
 
-describe('learner Retry feedback generation (preserveSavedResult)', () => {
-  it('saved 3/5 + 2/5 row: the function refuses with 409 and the client makes ZERO writes', async () => {
-    state.row = scored;
-    state.invoke = async () => refusal('No learner activity was found in the timeline but saved scores exist; the prior saved result was kept.');
-    await expect(generateFeedback('a', { preserveSavedResult: true })).rejects.toThrow('prior saved result was kept');
-    expect(state.writes).toEqual([]);
+describe('ordinary feedback generation never overwrites a saved result', () => {
+  it('saved 3/5 + 2/5: function keeps the saved scores; the row is not set to pending and is left exactly as saved', async () => {
+    state.row = savedScored();
+    state.invoke = async () => ok({ kept: true, reason: 'saved_scores_kept' });
+    await generateFeedback('a');
+    expect(state.row).toEqual(savedScored());
   });
 
-  it('saved row, successful retry: still no pending write, no failure written', async () => {
-    state.row = scored;
-    state.invoke = async () => ({ data: { success: true }, error: null });
-    await generateFeedback('a', { preserveSavedResult: true });
-    expect(state.writes).toEqual([]);
+  it('saved scores + a 409 refusal: reported, but the row is not marked failed', async () => {
+    state.row = savedScored();
+    state.invoke = async () => refusal('No learner activity was found in the timeline but saved scores exist; the prior saved result was kept.', 409);
+    await expect(generateFeedback('a')).rejects.toThrow('prior saved result was kept');
+    expect(state.row).toEqual(savedScored());
   });
 
-  it('saved row, genuine failure (500): still reported and written as failed', async () => {
-    state.row = scored;
+  it('saved scores + a genuine 500 (a failed read): reported, but the saved review is NOT marked failed', async () => {
+    state.row = savedScored();
     state.invoke = async () => refusal('Evidence reconciliation failed', 500);
-    await expect(generateFeedback('a', { preserveSavedResult: true })).rejects.toThrow('Evidence reconciliation failed');
-    expect(state.writes).toEqual([{ feedback_status: 'failed', feedback_error: 'Evidence reconciliation failed' }]);
+    await expect(generateFeedback('a')).rejects.toThrow('Evidence reconciliation failed');
+    expect(state.row).toEqual(savedScored());
   });
 
-  it('opener-only (no scores) retry still marks pending, then the function finishes it', async () => {
-    state.row = unscored;
-    state.invoke = async () => ({ data: { success: true, noLearnerActivity: true }, error: null });
-    await generateFeedback('a', { preserveSavedResult: true });
-    expect(state.writes).toEqual([{ feedback_status: 'pending', feedback_error: null }]);
+  it('saved scores + an unsuccessful 200 body: not marked failed either', async () => {
+    state.row = savedScored();
+    state.invoke = async () => ({ data: { success: false }, error: null });
+    await expect(generateFeedback('a')).rejects.toThrow('Failed to generate feedback');
+    expect(state.row).toEqual(savedScored());
   });
 
-  it('normal scoring (no scores yet) is unchanged: pending, then success', async () => {
-    state.row = unscored;
-    state.invoke = async () => ({ data: { success: true }, error: null });
-    await generateFeedback('a', { preserveSavedResult: true });
-    expect(state.writes).toEqual([{ feedback_status: 'pending', feedback_error: null }]);
-  });
-
-  it('genuine failure on an unscored row is pending then failed with the server message', async () => {
-    state.row = unscored;
+  it('existing saved review without scores (completed, e.g. no learner activity): not flipped to pending or failed', async () => {
+    state.row = savedNoActivity();
     state.invoke = async () => refusal('Model timed out', 500);
-    await expect(generateFeedback('a', { preserveSavedResult: true })).rejects.toThrow('Model timed out');
-    expect(state.writes).toEqual([{ feedback_status: 'pending', feedback_error: null }, { feedback_status: 'failed', feedback_error: 'Model timed out' }]);
+    await expect(generateFeedback('a')).rejects.toThrow('Model timed out');
+    expect(state.row).toEqual(savedNoActivity());
   });
 
-  it('other callers (no option) keep the original behavior even on a saved row', async () => {
-    state.row = scored;
-    state.invoke = async () => refusal('refused', 409);
-    await expect(generateFeedback('a')).rejects.toThrow('refused');
-    expect(state.writes).toEqual([{ feedback_status: 'pending', feedback_error: null }, { feedback_status: 'failed', feedback_error: 'refused' }]);
+  it('two overlapping requests: a result saved while the retry runs survives the retry failing', async () => {
+    state.row = pendingRow();
+    state.invoke = async () => {
+      // The other request commits its scores while this one is still waiting on the function.
+      Object.assign(state.row, { feedback_status: 'completed', communication_score: 3, mdm_score: 2 });
+      return refusal('Evaluation scoring timed out', 500);
+    };
+    await expect(generateFeedback('a')).rejects.toThrow('Evaluation scoring timed out');
+    expect(state.row).toEqual(savedScored());
+  });
+
+  it('a result saved between the eligibility read and the pending write is not overwritten (stale read)', async () => {
+    state.row = failedRow();
+    state.afterEligibilityRead = () => Object.assign(state.row, { feedback_status: 'completed', feedback_error: null, communication_score: 3, mdm_score: 2 });
+    state.invoke = async () => ok({ kept: true });
+    await generateFeedback('a');
+    expect(state.row).toEqual(savedScored());
+  });
+});
+
+describe('unsaved rows keep the original behavior', () => {
+  it('a failed row goes pending, then the function finishes it', async () => {
+    state.row = failedRow();
+    state.invoke = async () => ok();
+    await generateFeedback('a');
+    expect(state.attempts).toEqual([{ feedback_status: 'pending', feedback_error: null }]);
+    expect(state.row.feedback_status).toBe('pending');
+  });
+
+  it('a pending row with a genuine failure is marked failed with the server message', async () => {
+    state.row = pendingRow();
+    state.invoke = async () => refusal('Model timed out', 500);
+    await expect(generateFeedback('a')).rejects.toThrow('Model timed out');
+    expect(state.row.feedback_status).toBe('failed');
+    expect(state.row.feedback_error).toBe('Model timed out');
   });
 
   it('an ineligible status still throws before any write', async () => {
-    state.row = { status: 'in_progress', communication_score: null, mdm_score: null };
-    state.invoke = async () => ({ data: { success: true }, error: null });
-    await expect(generateFeedback('a', { preserveSavedResult: true })).rejects.toThrow('Cannot generate feedback until the assignment is completed');
-    expect(state.writes).toEqual([]);
+    state.row = { ...pendingRow(), status: 'in_progress' };
+    state.invoke = async () => ok();
+    await expect(generateFeedback('a')).rejects.toThrow('Cannot generate feedback until the assignment is completed');
+    expect(state.attempts).toEqual([]);
   });
 });

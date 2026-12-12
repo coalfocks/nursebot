@@ -140,7 +140,7 @@ export default function AssignmentView() {
     if (!assignmentId || retryingFeedback) return;
     setRetryingFeedback(true);
     try {
-      await generateFeedback(assignmentId, { preserveSavedResult: true });
+      await generateFeedback(assignmentId);
       await fetchAssignment();
     } catch (error) {
       console.error('Feedback retry failed', error);

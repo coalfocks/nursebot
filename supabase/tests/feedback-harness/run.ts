@@ -1,10 +1,10 @@
 // Runs a generate-feedback source tree against an in-process stub of PostgREST + the
 // OpenAI chat API, then prints what the function did. No network to Supabase/OpenAI.
-//   deno run -A supabase/tests/feedback-harness/run.ts <functions-dir> <opener|control|opener-comments|opener-scored>
+//   deno run -A supabase/tests/feedback-harness/run.ts <functions-dir> <opener|control|opener-comments|opener-scored|opener-scored-force>
 import { ASSIGNMENT_ID, CONTROL, OPENER_ONLY, assignmentRow } from './fixtures.ts';
 
 const [dir, which] = Deno.args;
-if (!dir || !['opener', 'control', 'opener-comments', 'opener-scored'].includes(which)) { console.error('usage: run.ts <functions-dir> <opener|control|opener-comments|opener-scored>'); Deno.exit(2); }
+if (!dir || !['opener', 'control', 'opener-comments', 'opener-scored', 'opener-scored-force'].includes(which)) { console.error('usage: run.ts <functions-dir> <opener|control|opener-comments|opener-scored|opener-scored-force>'); Deno.exit(2); }
 const manifest = which.startsWith('opener') ? OPENER_ONLY : CONTROL;
 const note = which.startsWith('opener') ? '' : 'Hypoglycemia (glucose 54). Treated with D50, recheck in 15 minutes.';
 const log: { writes: Array<{ method: string; path: string; body: unknown }>; modelCalls: number; modelSections: string[] } = { writes: [], modelCalls: 0, modelSections: [] };
@@ -48,7 +48,10 @@ const server = Deno.serve({ port: 0, onListen: () => {} }, async (req) => {
   const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
   if (url.pathname.endsWith('/chat/completions')) return json(modelReply(JSON.stringify(handleModel(body))));
   if (url.pathname === '/rest/v1/rpc/get_assignment_event_manifest') return json(manifest);
-  if (url.pathname === '/rest/v1/student_room_assignments' && req.method === 'GET') return json(wantsObject ? assignmentRow(note, which === 'opener-scored') : [assignmentRow(note, which === 'opener-scored')]);
+  // The guarded commit RPC (history run + assignment result in one transaction). The stub always accepts;
+  // the real lock/guard logic is exercised against a real Postgres in ./real-db.
+  if (url.pathname === '/rest/v1/rpc/commit_feedback_result') { log.writes.push({ method: req.method, path: 'rpc/commit_feedback_result', body }); return json({ committed: true, reason: null, run_id: `run-${log.writes.length}` }); }
+  if (url.pathname === '/rest/v1/student_room_assignments' && req.method === 'GET') return json(wantsObject ? assignmentRow(note, which.startsWith('opener-scored')) : [assignmentRow(note, which.startsWith('opener-scored'))]);
   if (url.pathname === '/rest/v1/feedback_assessment_runs' && req.method === 'GET') return json(wantsObject ? null : []);
   if (req.method === 'POST' || req.method === 'PATCH') {
     log.writes.push({ method: req.method, path: url.pathname.replace('/rest/v1/', ''), body });
@@ -62,11 +65,12 @@ Deno.env.set('SUPABASE_URL', base); Deno.env.set('SUPABASE_SERVICE_ROLE_KEY', 's
 Deno.env.set('DENO_SERVE_ADDRESS', 'tcp:127.0.0.1:8137');
 await import(new URL(`${dir.replace(/\/$/, '')}/generate-feedback/index.ts`, `file://${Deno.cwd()}/`).href);
 await new Promise((r) => setTimeout(r, 300));
-const res = await fetch('http://127.0.0.1:8137/', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ assignmentId: ASSIGNMENT_ID, commentsOnly: which === 'opener-comments' }) });
+const res = await fetch('http://127.0.0.1:8137/', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ assignmentId: ASSIGNMENT_ID, commentsOnly: which === 'opener-comments', forceRegrade: which === 'opener-scored-force' }) });
 const out = await res.json();
 const summarize = (w: { method: string; path: string; body: any }) => {
-  const b = w.body ?? {};
-  return { op: `${w.method} ${w.path}`, technical_incomplete: b.technical_incomplete, feedback_status: b.feedback_status, feedback_error: b.feedback_error && String(b.feedback_error).slice(0, 260), scores: b.communication_score != null ? { communication: b.communication_score, mdm: b.mdm_score } : undefined, reason: b.feedback_debrief?.reason ?? b.result?.reason, run_result_keys: b.result ? Object.keys(b.result).slice(0, 6) : undefined };
+  const raw = w.body as any ?? {};
+  const b = raw.p_patch ? { ...raw.p_patch, result: raw.p_run?.result, technical_incomplete: raw.p_patch.technical_incomplete ?? raw.p_run?.technical_incomplete } : raw;
+  return { mode: raw.p_mode, op: `${w.method} ${w.path}`, technical_incomplete: b.technical_incomplete, feedback_status: b.feedback_status, feedback_error: b.feedback_error && String(b.feedback_error).slice(0, 260), scores: b.communication_score != null ? { communication: b.communication_score, mdm: b.mdm_score } : undefined, reason: b.feedback_debrief?.reason ?? b.result?.reason, run_result_keys: b.result ? Object.keys(b.result).slice(0, 6) : undefined };
 };
 console.log(JSON.stringify({ case: which, http_status: res.status, response: out, model_calls: log.modelCalls, model_sections: log.modelSections, writes: log.writes.map(summarize) }, null, 2));
 Deno.exit(0);

@@ -13,7 +13,9 @@ const bareKey = /(?<![a-z_])case_key_version:/;
 describe('generate-feedback assignment provenance writes', () => {
   it('never writes case_key_version onto student_room_assignments', () => {
     const lines = source.split('\n');
-    const assignmentUpdateLines = lines.filter((line) => line.includes("from('student_room_assignments').update("));
+    // Every assignment write goes through the guarded commit RPC; no direct table update may remain.
+    expect(source).not.toMatch(/from\('student_room_assignments'\)\.update\(/);
+    const assignmentUpdateLines = lines.filter((line) => line.includes("feedback_status: 'completed'") && line.includes('technical_incomplete'));
     expect(assignmentUpdateLines.length).toBeGreaterThan(0);
     for (const line of assignmentUpdateLines) expect(line).not.toMatch(bareKey);
     // the shared scored-result builder
@@ -25,7 +27,7 @@ describe('generate-feedback assignment provenance writes', () => {
 
   it('records grading provenance in assessment_case_key_version', () => {
     expect(source).toMatch(/assessment_case_key_version: key\.version \|\| CASE_KEY_VERSION/);
-    const fullUpdate = source.split('\n').find((line) => line.includes("from('student_room_assignments').update(") && line.includes('technical_incomplete: true'));
+    const fullUpdate = source.split('\n').find((line) => line.includes("feedback_status: 'completed'") && line.includes('technical_incomplete: true'));
     expect(fullUpdate).toMatch(/assessment_case_key_version: key\.version \|\| CASE_KEY_VERSION/);
   });
 

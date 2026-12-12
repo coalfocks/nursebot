@@ -131,7 +131,7 @@ describe('a failed validation preserves the prior saved result', () => {
   const source = readFileSync(resolve(__dirname, '../generate-feedback/index.ts'), 'utf8');
   it('throws on any validation error before the scored run is inserted or the assignment is updated', () => {
     const gate = source.indexOf("if (allValidationErrors.length) throw new Error(`Evidence reconciliation failed; the prior saved result was kept");
-    const insert = source.indexOf("insert({ ...provenance, technical_incomplete: false", gate);
+    const insert = source.indexOf("commitFeedback(client, assignmentId, 'scored'", gate);
     const update = source.indexOf('scoredAssignmentUpdate(evaluation', gate);
     expect(gate).toBeGreaterThan(-1);
     expect(insert).toBeGreaterThan(gate);
@@ -139,7 +139,7 @@ describe('a failed validation preserves the prior saved result', () => {
   });
   it('comments-only reruns validate and throw before any insert or update', () => {
     const gate = source.indexOf('Evidence reconciliation failed; prior feedback was preserved');
-    const insert = source.indexOf("from('feedback_assessment_runs').insert", gate);
+    const insert = source.indexOf("commitFeedback(client, assignmentId, 'comments_only'", gate);
     expect(gate).toBeGreaterThan(-1);
     expect(insert).toBeGreaterThan(gate);
   });
