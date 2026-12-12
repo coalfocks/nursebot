@@ -65,10 +65,17 @@ const handler = async (req: Request): Promise<Response> => {
 const server = Deno.serve({ hostname: '127.0.0.1', port: PORT, onListen: () => console.log(`lab on http://127.0.0.1:${PORT}`) }, handler);
 const base = `http://127.0.0.1:${(server.addr as Deno.NetAddr).port}`;
 Deno.env.set('SUPABASE_URL', base); Deno.env.set('SUPABASE_SERVICE_ROLE_KEY', serviceJwt); Deno.env.set('OPENAI_API_KEY', 'stub'); Deno.env.set('OPENAI_BASE_URL', `${base}/v1`);
-const load = async (dir: string, fnPort: number) => { Deno.env.set('DENO_SERVE_ADDRESS', `tcp:127.0.0.1:${fnPort}`); await import(new URL(`${dir.replace(/\/$/, '')}/generate-feedback/index.ts`, `file://${Deno.cwd()}/`).href); };
-await load(afterDir, 8141);
-await load(beforeDir, 8142);
-await new Promise((r) => setTimeout(r, 300));
+// Load each function build in-process and keep its request handler (no extra ports are opened).
+type Handler = (req: Request) => Response | Promise<Response>;
+const realServe = Deno.serve;
+const load = async (dir: string): Promise<Handler> => {
+  let captured: Handler | null = null;
+  (Deno as unknown as { serve: unknown }).serve = (...args: unknown[]) => { captured = args.find((a) => typeof a === 'function') as Handler; return { addr: { port: 0 }, finished: Promise.resolve(), shutdown: () => Promise.resolve() }; };
+  try { await import(new URL(`${dir.replace(/\/$/, '')}/generate-feedback/index.ts`, `file://${Deno.cwd()}/`).href); } finally { (Deno as unknown as { serve: unknown }).serve = realServe; }
+  if (!captured) throw new Error(`no handler registered by ${dir}`);
+  return captured;
+};
+const handlers = { fixed: await load(afterDir), before: await load(beforeDir) };
 
 type Params = { which: 'fixed' | 'before'; start: 'saved' | 'unscored' | 'failed' | 'no_activity'; attempt: 'activity' | 'opener'; request: 'ordinary' | 'admin_regrade' | 'admin_comments'; midflight: 'none' | 'other_result' | 'second_request'; model: 'ok' | 'fails' };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -84,9 +91,8 @@ async function runScenario(p: Params) {
   if (p.start === 'no_activity') await psql(`insert into feedback_assessment_runs (assignment_id, attempt_id, rubric_version, case_key_version, assessment_version, technical_incomplete, result) values ('${id}','${id}','v','v','v',true,'{"reason":"no_learner_activity"}');`);
   const snap = async () => JSON.parse(await psql(`select row_to_json(t) from (select feedback_status as status, feedback_error as error, communication_score::float as communication, mdm_score::float as mdm, technical_incomplete, feedback_debrief->>'reason' as reason, (select count(*)::int from feedback_assessment_runs r where r.assignment_id = a.id) as history_runs from student_room_assignments a where id = '${id}') t;`));
   const before = await snap();
-  const port = p.which === 'fixed' ? 8141 : 8142;
   const body = { assignmentId: id, ...(p.request === 'admin_regrade' ? { forceRegrade: true, adminRerun: true } : {}), ...(p.request === 'admin_comments' ? { commentsOnly: true, adminRerun: true } : {}) };
-  const send = () => fetch(`http://127.0.0.1:${port}/`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(async (r) => ({ http: r.status, body: await r.json() }));
+  const send = () => Promise.resolve(handlers[p.which](new Request('http://function.local/', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))).then(async (r) => ({ http: r.status, body: await r.json() }));
   const reqs: Promise<{ http: number; body: Record<string, unknown> }>[] = [send()];
   let midNote = 'none';
   if (p.midflight === 'second_request') { reqs.push(send()); midNote = 'a second identical request started at the same moment'; }
