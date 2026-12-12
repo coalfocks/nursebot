@@ -35,3 +35,22 @@ export const LAB_ATTEMPTS: Record<string, unknown> = {
 export { OPENER };
 
 export const LAB_COMPLETION_NOTE = (assignmentId: string) => withEvents(completion, assignmentNote(assignmentId, COMPLETED, 'Final note at completion.'));
+
+/**
+ * Mixed attempt for the whole-attempt bedside list: one bedside event before activation (out), one before the first page but
+ * after activation (pre-page context, kept in the review list only), one in window, one at exactly the completion instant
+ * (microseconds), one 1 microsecond after it (out of scoring AND out of the review list), plus two valid learner messages.
+ */
+export const BEDSIDE_COMPLETION = '2026-11-16T04:12:00.482511+00:00';
+export const bedsideMixed = () => withEvents(
+  ev('assignment-activated', 'assignment_activated', 'system', '2026-11-16T04:10:01.300000+00:00', { status: 'in_progress' }, 'assignment'),
+  ev('action:pre-activation', 'bedside_action', 'student', '2026-11-16T04:10:01.100000+00:00', { text: 'before activation' }, 'bedside'),
+  ev('action:prepage', 'bedside_action', 'student', '2026-11-16T04:10:03.000000+00:00', { text: 'bedside visit before the first page' }, 'bedside'),
+  msg('chat:s1', IN, 'What are his latest vitals and glucose?'),
+  ev('action:in-window', 'bedside_action', 'student', '2026-11-16T04:11:00.000000+00:00', { text: 'bedside visit in window' }, 'bedside'),
+  msg('chat:s2', '2026-11-16T04:11:20+00:00', 'Give 25 g dextrose IV now and recheck glucose in 15 minutes.'),
+  completionAt(BEDSIDE_COMPLETION),
+  ev('action:exact', 'bedside_action', 'student', BEDSIDE_COMPLETION, { text: 'bedside visit at the completion instant' }, 'bedside'),
+  ev('action:plus1us', 'bedside_action', 'student', '2026-11-16T04:12:00.482512+00:00', { text: 'bedside visit 1 microsecond after completion' }, 'bedside'),
+);
+LAB_ATTEMPTS.bedside_mixed = bedsideMixed();

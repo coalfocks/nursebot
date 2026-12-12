@@ -34,6 +34,7 @@
  <label><input type=radio name=attempt value=completion_note> Empty opener + the learner's own note submitted at completion (assignment row)</label>
  <label><input type=radio name=attempt value=exact_us> Learner message at exactly the completion instant (.482511)</label>
  <label><input type=radio name=attempt value=plus_one_us> Learner message 1 microsecond after completion (.482512 vs .482511)</label>
+ <label><input type=radio name=attempt value=bedside_mixed> Mixed bedside: pre-activation, pre-page, in-window, exact completion instant and +1 microsecond bedside events + valid learner messages</label>
  <label><input type=radio name=attempt value=mixed> Mixed: staff note + two in-window learner messages + one late message</label>
  <label><input type=checkbox id=transferred> Learner transferred to school B after this attempt (assignment stays in school A; "School admin, same school" is school A)</label></fieldset>
 </div><div>
@@ -71,7 +72,7 @@ function render(r, title) {
   return `<h3>${title}</h3><p>While running: ${r.midflight}. Model calls: ${r.model_calls}. Columns: c = communication score, m = MDM score, ti = technical incomplete, runs = history rows.</p>
   <table><tr><th></th><th>Before request</th><th>After request</th></tr>${rows.map(k => `<tr><td>${k}</td><td>${cell(r.before[k])}</td><td>${cell(r.after[k])}</td></tr>`).join('')}</table>
   <p class="${bad ? 'bad' : 'ok'}">${r.verdict.join(' ')}</p>
-  <details><summary>Scoring evidence saved (event ids)</summary><pre>${JSON.stringify(r.scoring_evidence_ids || [], null, 1)}</pre></details><details><summary>Response(s)</summary><pre>${JSON.stringify(r.responses, null, 2).replace(/</g,'&lt;')}</pre></details>`;
+  <details open><summary>Bedside ids listed in the saved debrief</summary><pre>${JSON.stringify(r.debrief_bedside_ids || [], null, 1)}</pre></details><details><summary>Scoring evidence saved (event ids)</summary><pre>${JSON.stringify(r.scoring_evidence_ids || [], null, 1)}</pre></details><details><summary>Response(s)</summary><pre>${JSON.stringify(r.responses, null, 2).replace(/</g,'&lt;')}</pre></details>`;
 }
 async function run(which) {
   const p = { start: val('start'), attempt: val('attempt'), caller: val('caller'), request: val('request'), midflight: val('midflight'), model: val('model'), transferred: document.getElementById('transferred').checked };

@@ -3,6 +3,7 @@
 // Synthetic data only. No Supabase project, no OpenAI.
 //   deno run -A supabase/tests/feedback-harness/real-db/run.ts <functions-dir> [--json out.json]
 import { ACTIVITY, OPENER, SCHOOL, model, moveLearner, newLearner, psql, seed, snap, startHarness } from './harness.ts';
+import { bedsideMixed } from './manifests.ts';
 
 const [dir] = Deno.args;
 if (!dir) { console.error('usage: run.ts <functions-dir> [--json out.json]'); Deno.exit(2); }
@@ -404,6 +405,19 @@ await scenario('13f. verified backend jobs keep working: rerun-assessments (serv
   const id = await seed({ manifest: ACTIVITY });
   const r = await rerun({ assignment_ids: [id] }, 'super'); const s = await snap(id);
   check('super admin via rerun-assessments: graded 4/3', r.http === 200 && s.c === 4 && s.m === 3, { r, s });
+});
+
+// ---- whole-attempt bedside list uses the same exact cut-off as scoring ----------------------------------------------
+await scenario('14. bedside review list: exact completion instant kept, +1 microsecond out, pre-page context kept', async () => {
+  const id = await seed({ manifest: bedsideMixed() });
+  const r = await call(id); const s = await snap(id);
+  const bedside: string[] = s.debrief?.evidence_packet?.bedside_event_ids ?? [];
+  const sources: string[] = JSON.parse(await psql(`select source_event_ids from student_room_assignments where id='${id}';`));
+  check('graded normally (valid learner messages in window)', r.http === 200 && s.c === 4 && s.m === 3, { r, s: { c: s.c, m: s.m } });
+  check('saved debrief bedside ids = pre-page, in-window and the exact-instant event, in that order', JSON.stringify(bedside) === JSON.stringify(['action:prepage', 'action:in-window', 'action:exact']), bedside);
+  check('the +1 microsecond bedside id is in neither the debrief list nor the scoring evidence', !bedside.includes('action:plus1us') && !sources.includes('action:plus1us'), { bedside, sources });
+  check('scoring evidence keeps the in-window and exact-instant bedside ids but not the pre-page or pre-activation ones', sources.includes('action:in-window') && sources.includes('action:exact') && !sources.includes('action:prepage') && !sources.includes('action:pre-activation'), sources);
+  check('a bedside event before activation is out of the review list', !bedside.includes('action:pre-activation'), bedside);
 });
 
 // ---- atomicity --------------------------------------------------------------------------------

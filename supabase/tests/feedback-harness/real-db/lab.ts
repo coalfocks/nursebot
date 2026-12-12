@@ -25,7 +25,7 @@ const html = await Deno.readTextFile(new URL('./lab.html', import.meta.url));
 const lock = { busy: false };
 const jobs = new Map<string, { status: string; result?: unknown; error?: string }>();
 
-type Params = { which: 'fixed' | 'before'; start: 'saved' | 'unscored' | 'failed' | 'no_activity' | 'grade_only' | 'grade_zero' | 'debrief_only'; attempt: 'activity' | 'opener' | 'staff_note' | 'late_message' | 'late_all' | 'same_name_staff_note' | 'completion_note' | 'exact_us' | 'plus_one_us' | 'mixed'; caller: Who; request: 'ordinary' | 'force_regrade' | 'comments_only' | 'rerun_assessments'; midflight: 'none' | 'other_result' | 'second_request'; model: 'ok' | 'fails' | 'stalls'; transferred?: boolean };
+type Params = { which: 'fixed' | 'before'; start: 'saved' | 'unscored' | 'failed' | 'no_activity' | 'grade_only' | 'grade_zero' | 'debrief_only'; attempt: 'activity' | 'opener' | 'staff_note' | 'late_message' | 'late_all' | 'same_name_staff_note' | 'completion_note' | 'exact_us' | 'plus_one_us' | 'bedside_mixed' | 'mixed'; caller: Who; request: 'ordinary' | 'force_regrade' | 'comments_only' | 'rerun_assessments'; midflight: 'none' | 'other_result' | 'second_request'; model: 'ok' | 'fails' | 'stalls'; transferred?: boolean };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const h = await startHarness({
@@ -85,6 +85,7 @@ async function runScenario(p: Params) {
   const responses = await Promise.all(reqs);
   const after = await snap(id);
   const evidence: string[] = JSON.parse(await psql(`select coalesce(source_event_ids, '[]'::jsonb) from student_room_assignments where id = '${id}';`));
+  const debriefBedside: string[] = JSON.parse((await psql(`select coalesce(feedback_debrief->'evidence_packet'->'bedside_event_ids', '[]'::jsonb) from student_room_assignments where id = '${id}';`)) || '[]');
   const fields = (r: any) => JSON.stringify([r.status, r.c, r.m, r.grade, r.debrief, r.nurse_feedback, r.error]);
   const hadSaved = before.c != null || before.m != null || before.grade != null || before.status === 'completed' || before.debrief != null || before.nurse_feedback != null || p.midflight === 'other_result';
   const refused = responses.every((r) => r.http === 401 || r.http === 403);
@@ -97,5 +98,5 @@ async function runScenario(p: Params) {
   } else if (p.request !== 'ordinary') verdict.push('Verified administrator: the intentional rerun is allowed to replace the saved result.');
   else verdict.push('Nothing saved yet, so the request is allowed to write the first result.');
   if (before.c == null && before.m == null && !refused && p.request === 'ordinary' && p.attempt !== 'activity') verdict.push(after.c != null || after.m != null ? `Graded ${after.c}/${after.m} (scorer calls: ${model.calls}).` : after.ti ? `No grade: recorded as no learner activity (scorer calls: ${model.calls}).` : `No grade saved, status ${after.status} (scorer calls: ${model.calls}).`);
-  return { id, which: p.which, midflight: midNote, before, after, responses: responses.map((r) => ({ http: r.http, body: r.body })), model_calls: model.calls, scoring_evidence_ids: evidence, verdict };
+  return { id, which: p.which, midflight: midNote, before, after, responses: responses.map((r) => ({ http: r.http, body: r.body })), model_calls: model.calls, scoring_evidence_ids: evidence, debrief_bedside_ids: debriefBedside, verdict };
 }
