@@ -1,0 +1,169 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { MonitoringChart, VIEW_WINDOW_SEC } from './MonitoringChart';
+import { formatElapsed, loadMarks, loadTestOrders, saveMarks, saveTestOrders, type KeyValueStorage } from './clock';
+import { OxygenTimeline } from './OxygenTimeline';
+import { FETAL_CHANGED_EVENT } from './fetalConnection';
+import { supportLabel } from './oximetry';
+import type { AttemptClock, LearnerMark, LearnerMeta, LearnerMonitoringSource, LearnerWindow, OxygenTimelineEntry, SupportDevice, SupportState } from './types';
+
+export interface EmrMonitoringTabProps {
+  attemptId: string;
+  source: LearnerMonitoringSource;
+  clock: AttemptClock;
+  storage: KeyValueStorage;
+  /** Test hook: how often the live view re-reads the clock. */
+  tickMs?: number;
+  /** Preview only: shows a form that places a synthetic oxygen order, to demonstrate that an order alone changes nothing. */
+  allowTestOrders?: boolean;
+}
+
+const PAGE_SEC = 60;
+
+/**
+ * Learner view. It only knows the attempt clock and a LearnerMonitoringSource, so it has no way to read
+ * future samples, scheduled events, baselines or author settings, and it imports nothing from the authoring side.
+ */
+export default function EmrMonitoringTab({ attemptId, source, clock, storage, tickMs = 1000, allowTestOrders = false }: EmrMonitoringTabProps) {
+  const [meta, setMeta] = useState<LearnerMeta | null>(null);
+  const [error, setError] = useState('');
+  const [nowSec, setNowSec] = useState(() => Math.floor(clock.elapsedSec()));
+  const [reviewEnd, setReviewEnd] = useState<number | null>(null); // null = live
+  const [win, setWin] = useState<LearnerWindow | null>(null);
+  // Set once the source reports the clock has passed the end of the stage. The clock keeps running; the trace does not.
+  const [endedAt, setEndedAt] = useState<number | null>(null);
+  const [hoverSec, setHoverSec] = useState<number | null>(null);
+  const [marks, setMarks] = useState<LearnerMark[]>(() => loadMarks(attemptId, storage));
+  const [markLabel, setMarkLabel] = useState('');
+  const [testOrders, setTestOrders] = useState<OxygenTimelineEntry[]>(() => (allowTestOrders ? loadTestOrders(attemptId, storage) : []));
+  const request = useRef(0);
+  const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => { let alive = true; source.getMeta().then((m) => alive && setMeta(m)).catch((e) => alive && setError(String(e?.message ?? e))); return () => { alive = false; }; }, [source]);
+
+  // Wall-clock based: re-read on every tick and whenever the tab becomes visible again.
+  useEffect(() => {
+    const sync = () => setNowSec(Math.floor(clock.elapsedSec()));
+    const id = setInterval(sync, tickMs);
+    document.addEventListener('visibilitychange', sync);
+    window.addEventListener('focus', sync);
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', sync); window.removeEventListener('focus', sync); };
+  }, [clock, tickMs]);
+
+  const liveEnd = endedAt ?? nowSec; // newest sample the learner can look at
+  const ended = endedAt != null;
+  const completedCase = ended && win?.endReason === 'completed';
+  // The fetal strip can start mid-attempt (a synthetic event in the test harness); refetch when that happens.
+  useEffect(() => {
+    const bump = () => setRefresh((n) => n + 1);
+    window.addEventListener(FETAL_CHANGED_EVENT, bump);
+    return () => window.removeEventListener(FETAL_CHANGED_EVENT, bump);
+  }, []);
+
+  const reviewing = reviewEnd != null && reviewEnd < liveEnd;
+  const viewEnd = reviewing ? (reviewEnd as number) : liveEnd;
+  const viewStart = viewEnd - VIEW_WINDOW_SEC;
+
+  useEffect(() => {
+    if (!meta?.enabled) return;
+    const id = ++request.current;
+    source.getWindow({ fromSec: Math.max(0, viewStart), toSec: viewEnd })
+      .then((w) => { if (id === request.current) { setWin(w); setError(''); if (w.traceEndedAtSec != null) setEndedAt(w.traceEndedAtSec); } })
+      .catch((e) => { if (id === request.current) setError(String(e?.message ?? e)); });
+  }, [source, meta?.enabled, viewStart, viewEnd, refresh]);
+
+  const goLive = useCallback(() => setReviewEnd(null), []);
+  const scrollBy = (delta: number) => setReviewEnd(() => Math.min(liveEnd, Math.max(Math.min(VIEW_WINDOW_SEC, liveEnd), viewEnd + delta)));
+  const addMark = () => {
+    const next = [...marks, { id: `m-${Date.now()}-${marks.length}`, atSec: nowSec, label: markLabel.trim() || `Mark ${marks.length + 1}` }];
+    setMarks(next); saveMarks(attemptId, storage, next); setMarkLabel('');
+  };
+  const placeTestOrder = (o: { device: SupportDevice; flowLpm: number | null; fio2Pct: number | null }) => {
+    const entry: OxygenTimelineEntry = { id: `t-${Date.now()}-${testOrders.length}`, atSec: nowSec, kind: 'ordered', support: { kind: 'device', ...o } };
+    const next = [...testOrders, entry];
+    setTestOrders(next); saveTestOrders(attemptId, storage, next);
+  };
+  const removeMark = (id: string) => { const next = marks.filter((m) => m.id !== id); setMarks(next); saveMarks(attemptId, storage, next); };
+  const jumpToMark = (m: LearnerMark) => setReviewEnd(Math.min(liveEnd, Math.max(Math.min(VIEW_WINDOW_SEC, liveEnd), m.atSec + 60)));
+
+  if (!meta) return <p className="text-sm text-slate-600" role="status">{error || 'Loading monitoring…'}</p>;
+  if (!meta.enabled) return <p className="rounded border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">Monitoring is not used in this room.</p>;
+  // Never draw an empty strip labeled Live while the first answer is in flight, or while the clock is ahead of a trace that has ended.
+  if (!win) return <p className="text-sm text-slate-600" role="status">{error || 'Loading monitoring…'}</p>;
+
+  const idx = hoverSec != null && win ? hoverSec - win.fromSec : -1;
+  const at = (arr: (number | null)[]) => (idx >= 0 && idx < arr.length ? arr[idx] : undefined);
+  const show = (v: number | null | undefined, unit: string) => (v === undefined ? '' : v === null ? 'signal lost' : `${v} ${unit}`);
+  // Support in place at the hovered point, or at the right edge of the view. Taken only from applied segments, never from orders.
+  const probeSec = hoverSec ?? viewEnd;
+  const probeIdx = win.spo2.length ? probeSec - win.fromSec : -1;
+  const spo2Here = probeIdx >= 0 && probeIdx < win.spo2.length ? win.spo2[probeIdx] : undefined;
+  const supportHere: SupportState | undefined = [...win.supportSegments].reverse().find((s) => s.startSec <= probeSec)?.support;
+  const timeline = [...win.oxygenTimeline, ...testOrders.filter((o) => o.atSec <= nowSec)]
+    .sort((a, b) => a.atSec - b.atSec || (a.kind === b.kind ? 0 : a.kind === 'ordered' ? -1 : 1));
+  // Fetal channels are active only from the moment the source says the monitor was connected (never from settings alone).
+  const fetalConnectedAt = win.fetalConnectedAtSec;
+  const fetalActive = fetalConnectedAt != null;
+  const activeChannels = [...(fetalActive ? ['Fetal heart rate', 'External TOCO'] : []), 'Maternal pulse', ...(meta.oximetryEnabled ? ['SpO₂ with oxygen support'] : [])];
+  const sliderMin = Math.min(VIEW_WINDOW_SEC, liveEnd);
+
+  return (
+    <section className="space-y-3" aria-label="Monitoring">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-3">
+          <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${reviewing ? 'bg-amber-100 text-amber-900' : ended ? 'bg-slate-200 text-slate-800' : 'bg-green-100 text-green-800'}`} data-testid="live-badge">
+            <span className={`h-2 w-2 rounded-full ${reviewing ? 'bg-amber-500' : ended ? 'bg-slate-500' : 'animate-pulse bg-green-600'}`} />{reviewing ? 'Reviewing history' : completedCase ? 'Case completed' : ended ? 'Trace ended' : 'Live'}
+          </span>
+          <span className="text-sm text-slate-700" data-testid="attempt-clock">Attempt time <strong className="tabular-nums">{formatElapsed(nowSec)}</strong></span>
+        </div>
+        {reviewing && (
+          <button type="button" onClick={goLive} className="rounded-md bg-green-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-green-700">{ended ? 'Return to end of trace' : 'Return to live'}</button>
+        )}
+      </div>
+      {reviewing && <p role="status" className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">Showing the tracing up to {formatElapsed(viewEnd)}. {ended ? `The trace ended at ${formatElapsed(liveEnd)}.` : `Live is at ${formatElapsed(liveEnd)}.`}</p>}
+      {ended && <p role="status" data-testid="trace-ended" className="rounded border border-slate-300 bg-slate-50 p-2 text-sm text-slate-800">{completedCase ? `The case was completed at ${formatElapsed(liveEnd)}. Monitoring stopped there and nothing was recorded after it.` : `Trace ended at ${formatElapsed(liveEnd)}. The monitor recorded nothing after that.`} You can still scroll back through the tracing.</p>}
+      <p className="text-sm text-slate-600" data-testid="active-channels">
+        Active channels: {activeChannels.join(', ')}.{!fetalActive && ' Fetal monitoring is not connected.'}
+      </p>
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      <MonitoringChart window={win} viewStartSec={viewStart} viewEndSec={viewEnd} fetal={fetalActive} fetalConnectedAtSec={fetalConnectedAt} oximetry={meta.oximetryEnabled} marks={marks} hoverSec={hoverSec} onHover={setHoverSec} reviewing={reviewing} endedAtSec={endedAt} />
+      <p className="min-h-[1.25rem] text-xs tabular-nums text-slate-600" data-testid="hover-readout">
+        {hoverSec != null && win && (<>At {formatElapsed(hoverSec)}{fetalActive && (hoverSec < (fetalConnectedAt as number) ? <> · Fetal monitor not connected</> : <> · FHR {show(at(win.fhr), 'bpm')} · TOCO {show(at(win.toco), 'relative')}</>)} · Maternal pulse {show(at(win.maternal), 'bpm')}</>)}
+      </p>
+      {meta.oximetryEnabled && (
+        <p className="rounded border border-sky-200 bg-sky-50 px-2 py-1.5 text-sm text-sky-950" data-testid="oximetry-readout">
+          At <strong className="tabular-nums">{formatElapsed(probeSec)}</strong>{hoverSec == null ? ' (right edge of the view)' : ''}
+          {' · '}SpO₂ <strong>{spo2Here === undefined ? '' : spo2Here === null ? 'signal lost' : `${spo2Here}%`}</strong>
+          {' · '}Support: <strong>{supportHere ? supportLabel(supportHere) : ''}</strong>
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-2" aria-label="Review history">
+        <button type="button" onClick={() => scrollBy(-PAGE_SEC * 5)} disabled={viewEnd <= sliderMin} className="rounded border border-slate-300 px-2 py-1 text-sm disabled:opacity-40">&laquo; 5 min</button>
+        <button type="button" onClick={() => scrollBy(-PAGE_SEC)} disabled={viewEnd <= sliderMin} className="rounded border border-slate-300 px-2 py-1 text-sm disabled:opacity-40">&lsaquo; 1 min</button>
+        <input type="range" aria-label="Scroll tracing" min={sliderMin} max={Math.max(sliderMin, liveEnd)} value={viewEnd} disabled={liveEnd <= sliderMin}
+          onChange={(e) => { const v = Number(e.target.value); setReviewEnd(v >= liveEnd ? null : v); }} className="min-w-[10rem] flex-1" />
+        <button type="button" onClick={() => scrollBy(PAGE_SEC)} disabled={!reviewing} className="rounded border border-slate-300 px-2 py-1 text-sm disabled:opacity-40">1 min &rsaquo;</button>
+        <button type="button" onClick={() => scrollBy(PAGE_SEC * 5)} disabled={!reviewing} className="rounded border border-slate-300 px-2 py-1 text-sm disabled:opacity-40">5 min &raquo;</button>
+      </div>
+      <div className="rounded-md border border-slate-200 p-3">
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="min-w-[12rem] flex-1">
+            <label htmlFor="mark-label" className="block text-xs font-medium text-slate-600">Time mark (optional note)</label>
+            <input id="mark-label" value={markLabel} maxLength={60} onChange={(e) => setMarkLabel(e.target.value)} className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm" placeholder="e.g. Called provider" />
+          </div>
+          <button type="button" onClick={addMark} className="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700">Mark current time ({formatElapsed(nowSec)})</button>
+        </div>
+        {marks.length > 0 && (
+          <ul className="mt-3 divide-y divide-slate-100 text-sm" aria-label="Time marks">
+            {marks.map((m) => (
+              <li key={m.id} className="flex items-center justify-between gap-2 py-1">
+                <span><strong className="tabular-nums">{formatElapsed(m.atSec)}</strong> · {m.label}</span>
+                <span className="flex gap-3"><button type="button" onClick={() => jumpToMark(m)} className="text-blue-700 underline">View</button><button type="button" onClick={() => removeMark(m.id)} className="text-slate-500 underline">Remove</button></span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {meta.oximetryEnabled && <OxygenTimeline entries={timeline} onPlaceTestOrder={allowTestOrders ? placeTestOrder : undefined} />}
+    </section>
+  );
+}

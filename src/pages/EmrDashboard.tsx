@@ -28,6 +28,9 @@ import { hasAdminAccess, isSuperAdmin, isTestUser } from '../lib/roles';
 import { supabase } from '../lib/supabase';
 import { fetchSpecialtiesForRoom, hasObgynSpecialty } from '../lib/roomHelpers';
 import { useRequestIdentity } from '../hooks/useRequestIdentity';
+import EmrMonitoringTab from '../features/emr/monitoring/EmrMonitoringTab';
+import { useEmrMonitoring } from '../features/emr/monitoring/useEmrMonitoring';
+import { resolveEmrTab } from '../features/emr/lib/emrTabs';
 import { datetimeLocalToUtc } from '../features/emr/lib/labDisplayTime';
 import { normalizeTemperatureC } from '../features/emr/lib/temperature';
 import { testUserAssignmentRpcArgs, type AssignmentCreateRow } from '../lib/assignmentCreation';
@@ -57,7 +60,8 @@ export default function EmrDashboard() {
   const [overviewVitals, setOverviewVitals] = useState<VitalSigns | null>(null);
   const [showVitalsModal, setShowVitalsModal] = useState(false);
   const [vitalsForm, setVitalsForm] = useState<Partial<VitalSigns>>({});
-  const [activeTab, setActiveTab] = useState(() => searchParams.get('tab') === 'mar' ? 'mar' : 'overview');
+  // The tab the learner clicked (null until they click). What actually shows is resolved below, once Monitoring's availability is known.
+  const [userTab, setActiveTab] = useState<string | null>(null);
   const [derivedAssignmentId, setDerivedAssignmentId] = useState<string | undefined>(undefined);
   const [derivedAssignmentRoomId, setDerivedAssignmentRoomId] = useState<number | null>(null);
   const [assignmentStatus, setAssignmentStatus] = useState<string | null>(null);
@@ -71,6 +75,14 @@ export default function EmrDashboard() {
     ? undefined
     : assignmentId ?? (selectedPatient?.roomId === derivedAssignmentRoomId ? derivedAssignmentId : undefined);
   const educatorAccess = hasAdminAccess(profile);
+  // Server-backed Monitoring: only for a learner's own assignment, only when the server says this room uses it.
+  const monitoring = useEmrMonitoring(forceBaseline ? undefined : effectiveAssignmentId);
+  const monitoringTab = monitoring.status === 'enabled';
+  const activeTab = resolveEmrTab({
+    userTab,
+    requestedTab: searchParams.get('tab'),
+    monitoring: monitoringTab ? 'available' : monitoring.status === 'loading' ? 'loading' : 'unavailable',
+  });
   const writableAssignmentStatuses = new Set(['assigned', 'in_progress', 'bedside']);
   const studentEmrReadOnly = !educatorAccess && (
     !effectiveAssignmentId || assignmentStatusKey !== effectiveAssignmentId || !assignmentStatus || !writableAssignmentStatuses.has(assignmentStatus)
@@ -662,7 +674,7 @@ export default function EmrDashboard() {
           <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
             <TabsList
               aria-label="Chart sections"
-              className={showAdminLayout ? 'grid w-full grid-cols-7' : 'flex h-auto w-full justify-start overflow-x-auto border border-border bg-muted md:grid md:grid-cols-7 [&>button]:shrink-0'}
+              className={showAdminLayout ? (monitoringTab ? 'grid w-full grid-cols-8' : 'grid w-full grid-cols-7') : `flex h-auto w-full justify-start overflow-x-auto border border-border bg-muted md:grid ${monitoringTab ? 'md:grid-cols-8' : 'md:grid-cols-7'} [&>button]:shrink-0`}
             >
               <TabsTrigger value="overview" className="flex items-center gap-2">
                 <Activity className="h-4 w-4" />
@@ -692,6 +704,12 @@ export default function EmrDashboard() {
                 <Pill className="h-4 w-4" />
                 MAR
               </TabsTrigger>
+              {monitoringTab && (
+                <TabsTrigger value="monitoring" className="flex items-center gap-2">
+                  <Activity className="h-4 w-4" />
+                  Monitoring
+                </TabsTrigger>
+              )}
             </TabsList>
 
             <TabsContent value="overview" className="mt-6">
@@ -1270,6 +1288,12 @@ export default function EmrDashboard() {
                 readOnly={studentEmrReadOnly}
               />
             </TabsContent>
+
+            {monitoring.status === 'enabled' && (
+              <TabsContent value="monitoring" className="mt-6">
+                <EmrMonitoringTab attemptId={monitoring.attemptId} source={monitoring.source} clock={monitoring.clock} storage={window.localStorage} />
+              </TabsContent>
+            )}
 
             {isEditingCustomSections && (
               <div className="mt-6 space-y-4">
