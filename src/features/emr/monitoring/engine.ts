@@ -1,13 +1,14 @@
 import type {
-  AuthorConfig, LearnerMonitoringSource, LearnerWindow, MonitoringChannel, MonitoringEvent, AttemptClock,
+  AuthorConfig, LearnerMonitoringSource, LearnerWindow, MonitoringChannel, MonitoringEvent, AttemptClock, StageSamples, OximetryConfig,
 } from './types';
 import { VARIABILITY_AMPLITUDE_BPM } from './types';
+import { buildOxygenTimeline, supportSegments } from './oximetry';
 
 export const MAX_WINDOW_SEC = 1800;
 export const LATE_DECEL_LAG_SEC = 20;
 
 /* ---------- deterministic noise (same seed + time => same value, in any window order) ---------- */
-const CHANNEL_SALT: Record<MonitoringChannel, number> = { fhr: 0x9e3779b1, toco: 0x85ebca6b, maternal: 0xc2b2ae35 };
+const CHANNEL_SALT: Record<MonitoringChannel, number> = { fhr: 0x9e3779b1, toco: 0x85ebca6b, maternal: 0xc2b2ae35, spo2: 0x27d4eb2f };
 
 function hash01(seed: number, salt: number, i: number): number {
   let h = (seed ^ salt) >>> 0;
@@ -111,8 +112,22 @@ function inGap(config: AuthorConfig, channel: MonitoringChannel, t: number): boo
   return config.gaps.some((g) => (g.channel === 'all' || g.channel === channel) && t >= g.startSec && t < g.startSec + g.durationSec);
 }
 
+/** Interpolates the authored SpO2 anchors. Display jitter fades to zero at each anchor, so authored values read exactly. */
+function makeSpo2Sampler(config: AuthorConfig, o: OximetryConfig): (t: number) => number {
+  const anchors = [{ atSec: 0, spo2: o.startSpo2 }, ...[...o.points].sort((a, b) => a.atSec - b.atSec)];
+  return (t) => {
+    let prev = anchors[0];
+    let next: (typeof anchors)[number] | null = null;
+    for (const a of anchors) { if (a.atSec <= t) prev = a; else { next = a; break; } }
+    const base = next ? prev.spo2 + ((next.spo2 - prev.spo2) * (t - prev.atSec)) / (next.atSec - prev.atSec) : prev.spo2;
+    const dist = Math.min(t - prev.atSec, next ? next.atSec - t : Number.POSITIVE_INFINITY);
+    const jitter = 0.9 * fractalNoise(config.seed, 'spo2', t, [[6, 0.6], [2, 0.4]]) * Math.min(1, dist / 15);
+    return Math.round(clamp(base + jitter, 50, 100));
+  };
+}
+
 /** Full-fidelity samples for authors and tests. Learners only ever reach this through buildLearnerWindow. */
-export function sampleStage(config: AuthorConfig, fromSec: number, toSec: number, stepSec = 1): LearnerWindow {
+export function sampleStage(config: AuthorConfig, fromSec: number, toSec: number, stepSec = 1): StageSamples {
   const from = Math.floor(fromSec);
   const to = Math.floor(toSec);
   const n = to >= from ? Math.floor((to - from) / stepSec) + 1 : 0;
@@ -123,8 +138,12 @@ export function sampleStage(config: AuthorConfig, fromSec: number, toSec: number
   const fhr: (number | null)[] = [];
   const toco: (number | null)[] = [];
   const maternal: (number | null)[] = [];
+  const spo2: (number | null)[] = [];
+  const o = config.oximetry ?? null;
+  const spo2At = o ? makeSpo2Sampler(config, o) : null;
   for (let k = 0; k < n; k++) {
     const t = from + k * stepSec;
+    if (spo2At) spo2.push(inGap(config, 'spo2', t) ? null : spo2At(t));
     if (fetal) {
       if (inGap(config, 'fhr', t)) fhr.push(null);
       else {
@@ -148,7 +167,8 @@ export function sampleStage(config: AuthorConfig, fromSec: number, toSec: number
       maternal.push(Math.round(clamp(v, 30, 200)));
     }
   }
-  return { fromSec: from, toSec: from + (n > 0 ? (n - 1) * stepSec : 0), stepSec, fhr, toco, maternal };
+  const end = from + (n > 0 ? (n - 1) * stepSec : 0);
+  return { fromSec: from, toSec: end, stepSec, fhr, toco, maternal, spo2, supportSegments: o && n > 0 ? supportSegments(o, from, end) : [] };
 }
 
 /**
@@ -161,13 +181,15 @@ export function buildLearnerWindow(config: AuthorConfig, nowSec: number, request
   const from = Math.max(0, Math.floor(request.fromSec), to - MAX_WINDOW_SEC);
   // Only revealed once it has happened: before the end nothing tells a learner how long the stage is.
   const ended = now >= config.stageDurationSec ? { traceEndedAtSec: config.stageDurationSec } : {};
-  if (!config.enabled || to < from) return { fromSec: from, toSec: from, stepSec: 1, fhr: [], toco: [], maternal: [], ...ended };
-  return { ...sampleStage(config, from, to, 1), ...ended };
+  // The timeline follows the attempt clock, not the scrolled view: what was ordered or applied so far is always listed.
+  const oxygenTimeline = config.enabled && config.oximetry ? buildOxygenTimeline(config.oximetry, Math.min(now, config.stageDurationSec)) : [];
+  if (!config.enabled || to < from) return { fromSec: from, toSec: from, stepSec: 1, fhr: [], toco: [], maternal: [], spo2: [], supportSegments: [], oxygenTimeline, ...ended };
+  return { ...sampleStage(config, from, to, 1), oxygenTimeline, ...ended };
 }
 
 export function createLocalLearnerSource(getConfig: () => AuthorConfig, clock: AttemptClock): LearnerMonitoringSource {
   return {
-    async getMeta() { const c = getConfig(); return { enabled: c.enabled, fetalChannelsEnabled: c.enabled && c.fetalChannelsEnabled }; },
+    async getMeta() { const c = getConfig(); return { enabled: c.enabled, fetalChannelsEnabled: c.enabled && c.fetalChannelsEnabled, oximetryEnabled: c.enabled && !!c.oximetry }; },
     async getWindow(request) { return buildLearnerWindow(getConfig(), clock.elapsedSec(), request); },
   };
 }

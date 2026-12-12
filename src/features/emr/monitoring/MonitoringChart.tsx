@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
-import type { LearnerMark, LearnerWindow } from './types';
+import type { LearnerMark, StageSamples, SupportState } from './types';
 import { formatElapsed } from './clock';
+import { supportLabel, supportShortLabel } from './oximetry';
 
 export const VIEW_WINDOW_SEC = 600;
 const W = 1000, GUTTER = 56, RIGHT = 12, PLOT_W = W - GUTTER - RIGHT;
@@ -8,15 +9,18 @@ const PANELS = {
   fhr: { h: 240, min: 60, max: 210, step: 30, unit: 'bpm', label: 'Fetal heart rate', color: '#0f172a' },
   toco: { h: 120, min: 0, max: 100, step: 25, unit: 'relative activity', label: 'Contractions (external TOCO)', color: '#7c3aed' },
   maternal: { h: 90, min: 40, max: 160, step: 40, unit: 'bpm', label: 'Maternal pulse', color: '#be123c' },
+  spo2: { h: 110, min: 70, max: 100, step: 10, unit: '%', label: 'SpO₂ (pulse oximetry)', color: '#0369a1' },
 } as const;
 type PanelKey = keyof typeof PANELS;
-const GAP = 14, AXIS_H = 30;
+const GAP = 14, AXIS_H = 30, SUPPORT_H = 28;
 
 export interface ChartProps {
-  window: LearnerWindow | null;
+  window: StageSamples | null;
   viewStartSec: number;
   viewEndSec: number;
   fetal: boolean;
+  /** Show the SpO₂ strip and the applied-support strip under it. Works with or without the fetal channels. */
+  oximetry?: boolean;
   marks: LearnerMark[];
   hoverSec: number | null;
   onHover: (sec: number | null) => void;
@@ -41,18 +45,26 @@ function pathFor(values: (number | null)[], fromSec: number, start: number, end:
   return d;
 }
 
-export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, marks, hoverSec, onHover, reviewing, endedAtSec = null }: ChartProps) {
-  const panels = (fetal ? ['fhr', 'toco', 'maternal'] : ['maternal']) as PanelKey[];
+function supportStyle(s: SupportState): { fill: string; stroke: string; dash?: string } {
+  if (s.kind === 'room_air') return { fill: '#f1f5f9', stroke: '#94a3b8' };
+  if (s.kind === 'unknown') return { fill: '#fffbeb', stroke: '#b45309', dash: '4 3' };
+  return { fill: '#dbeafe', stroke: '#2563eb' };
+}
+
+export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, oximetry = false, marks, hoverSec, onHover, reviewing, endedAtSec = null }: ChartProps) {
+  const panels = [...(fetal ? ['fhr', 'toco', 'maternal'] : ['maternal']), ...(oximetry ? ['spo2'] : [])] as PanelKey[];
   const layout = useMemo(() => {
     let y = 4;
     return panels.map((key) => { const top = y; y += PANELS[key].h + GAP; return { key, top }; });
-  }, [fetal]); // eslint-disable-line react-hooks/exhaustive-deps
-  const totalH = (layout.length ? layout[layout.length - 1].top + PANELS[layout[layout.length - 1].key].h : 0) + AXIS_H;
+  }, [fetal, oximetry]); // eslint-disable-line react-hooks/exhaustive-deps
+  const panelsBottom = layout.length ? layout[layout.length - 1].top + PANELS[layout[layout.length - 1].key].h : 0;
+  const supportTop = panelsBottom + 6;
+  const bottom = oximetry ? supportTop + SUPPORT_H : panelsBottom;
+  const totalH = bottom + AXIS_H;
   const axisTop = totalH - AXIS_H;
   const firstMinute = Math.ceil(Math.max(0, viewStartSec) / 60) * 60;
   const ticks: number[] = [];
   for (let s = firstMinute; s <= viewEndSec; s += 60) ticks.push(s);
-  const bottom = layout.length ? layout[layout.length - 1].top + PANELS[layout[layout.length - 1].key].h : 0;
   const zeroX = xFor(0, viewStartSec, viewEndSec);
 
   return (
@@ -93,6 +105,28 @@ export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, 
           </g>
         );
       })}
+      {oximetry && (
+        <g data-testid="support-strip">
+          <text x={GUTTER - 6} y={supportTop + 11} fontSize={9} textAnchor="end" fill="#475569">Applied</text>
+          <text x={GUTTER - 6} y={supportTop + 22} fontSize={9} textAnchor="end" fill="#475569">support</text>
+          <rect x={GUTTER} y={supportTop} width={PLOT_W} height={SUPPORT_H} fill="#f8fafc" stroke="#cbd5e1" />
+          {(win?.supportSegments ?? []).map((seg, i) => {
+            const s0 = Math.max(seg.startSec, viewStartSec, 0);
+            const s1 = Math.min(seg.endSec, viewEndSec);
+            if (s1 <= s0) return null;
+            const x1 = xFor(s0, viewStartSec, viewEndSec);
+            const w = xFor(s1, viewStartSec, viewEndSec) - x1;
+            const style = supportStyle(seg.support);
+            return (
+              <svg key={`${seg.startSec}-${i}`} x={x1} y={supportTop} width={w} height={SUPPORT_H} overflow="hidden" data-testid="support-segment" data-support={supportLabel(seg.support)}>
+                <title>{supportLabel(seg.support)}</title>
+                <rect x={0} y={0} width={w} height={SUPPORT_H} fill={style.fill} stroke={style.stroke} strokeDasharray={style.dash} />
+                <text x={5} y={17} fontSize={10.5} fontWeight={600} fill="#1e293b">{supportShortLabel(seg.support)}</text>
+              </svg>
+            );
+          })}
+        </g>
+      )}
       {marks.filter((m) => m.atSec >= viewStartSec && m.atSec <= viewEndSec).map((m) => {
         const x = xFor(m.atSec, viewStartSec, viewEndSec);
         return (

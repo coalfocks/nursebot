@@ -1,5 +1,6 @@
 import type { AuthorConfig, MonitoringEvent, MonitoringEventKind, SignalGap } from './types';
 import { listContractions, resolveEventStart } from './engine';
+import { validateOximetry } from './oximetry';
 
 export const EVENT_KIND_LABELS: Record<MonitoringEventKind, string> = {
   acceleration: 'Acceleration',
@@ -27,6 +28,7 @@ export const defaultConfig = (overrides: Partial<AuthorConfig> = {}): AuthorConf
   fhr: { baselineBpm: 140, variability: 'moderate' },
   maternal: { baselineBpm: 84, variabilityBpm: 6 },
   contractions: { firstStartSec: 90, intervalSec: 240, durationSec: 90, peakActivity: 60, restingActivity: 10, count: null },
+  oximetry: null,
   events: [],
   gaps: [],
   ...overrides,
@@ -34,7 +36,7 @@ export const defaultConfig = (overrides: Partial<AuthorConfig> = {}): AuthorConf
 
 const inRange = (v: unknown, lo: number, hi: number) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
 const VARIABILITIES = ['absent', 'minimal', 'moderate', 'marked'];
-const GAP_CHANNELS = ['fhr', 'toco', 'maternal', 'all'];
+const GAP_CHANNELS = ['fhr', 'toco', 'maternal', 'spo2', 'all'];
 
 /** Returns a list of problems; empty means the config can be saved. */
 export function validateConfig(config: AuthorConfig): string[] {
@@ -50,6 +52,7 @@ export function validateConfig(config: AuthorConfig): string[] {
     if (!inRange(g.durationSec, 5, 900)) errors.push(`${label}: length must be 5 to 900 seconds.`);
     if (!inRange(g.startSec, 0, config.stageDurationSec) || g.startSec + g.durationSec > config.stageDurationSec) errors.push(`${label}: must fit inside the stage.`);
   });
+  errors.push(...validateOximetry(config));
   if (!config.fetalChannelsEnabled) return errors; // fetal settings are ignored (and not generated) when the channels are off
   if (!inRange(config.fhr?.baselineBpm, 60, 200)) errors.push('Fetal baseline must be 60 to 200 bpm.');
   if (!VARIABILITIES.includes(config.fhr?.variability)) errors.push('Choose a variability level.');

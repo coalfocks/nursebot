@@ -19,7 +19,21 @@ export const FIXTURE_CONFIGS: Record<string, AuthorConfig> = {
       { id: 's1-late2', kind: 'late_decel', startSec: 0, durationSec: 100, amplitudeBpm: 40, contractionIndex: 5 },
       { id: 's1-late3', kind: 'late_decel', startSec: 0, durationSec: 110, amplitudeBpm: 50, contractionIndex: 6 },
     ],
-    gaps: [{ id: 's1-gap', channel: 'toco', startSec: 1500, durationSec: 40 }],
+    // Generic synthetic oximetry. The order at 16:00 changes nothing; support starts only at the applied change at 18:00,
+    // and the saturation only recovers after that. The 4 L/min order at 25:00 is never applied in this stage.
+    oximetry: {
+      startSpo2: 98, startSupport: { kind: 'room_air' },
+      points: [
+        { id: 's1-p1', atSec: 600, spo2: 97 }, { id: 's1-p2', atSec: 900, spo2: 93 }, { id: 's1-p3', atSec: 1080, spo2: 92 },
+        { id: 's1-p4', atSec: 1320, spo2: 96 }, { id: 's1-p5', atSec: 2000, spo2: 97 },
+      ],
+      supportChanges: [{ id: 's1-a1', atSec: 1080, support: { kind: 'device', device: 'nasal_cannula', flowLpm: 2, fio2Pct: null } }],
+      orders: [
+        { id: 's1-o1', atSec: 960, support: { kind: 'device', device: 'nasal_cannula', flowLpm: 2, fio2Pct: null } },
+        { id: 's1-o2', atSec: 1500, support: { kind: 'device', device: 'nasal_cannula', flowLpm: 4, fio2Pct: null } },
+      ],
+    },
+    gaps: [{ id: 's1-gap', channel: 'toco', startSec: 1500, durationSec: 40 }, { id: 's1-spo2-gap', channel: 'spo2', startSec: 1700, durationSec: 35 }],
   }),
   'stage-2': defaultConfig({
     seed: 2202, stageDurationSec: 1800,
@@ -31,11 +45,28 @@ export const FIXTURE_CONFIGS: Record<string, AuthorConfig> = {
       { id: 's2-var2', kind: 'variable_decel', startSec: 0, durationSec: 75, amplitudeBpm: 70, contractionIndex: 4 },
       { id: 's2-prolonged', kind: 'prolonged_decel', startSec: 900, durationSec: 240, amplitudeBpm: 60 },
     ],
-    gaps: [{ id: 's2-gap', channel: 'fhr', startSec: 600, durationSec: 25 }],
+    // Starts with support not documented, then room air is documented, then a face mask with flow and FiO2 both documented.
+    oximetry: {
+      startSpo2: 96, startSupport: { kind: 'unknown' },
+      points: [{ id: 's2-p1', atSec: 400, spo2: 96 }, { id: 's2-p2', atSec: 800, spo2: 91 }, { id: 's2-p3', atSec: 1000, spo2: 95 }, { id: 's2-p4', atSec: 1500, spo2: 97 }],
+      supportChanges: [
+        { id: 's2-a1', atSec: 300, support: { kind: 'room_air' } },
+        { id: 's2-a2', atSec: 840, support: { kind: 'device', device: 'simple_mask', flowLpm: 8, fio2Pct: 40 } },
+        { id: 's2-a3', atSec: 1400, support: { kind: 'device', device: 'simple_mask', flowLpm: 6, fio2Pct: null } },
+      ],
+      orders: [{ id: 's2-o1', atSec: 780, support: { kind: 'device', device: 'simple_mask', flowLpm: 8, fio2Pct: 40 } }],
+    },
+    gaps: [{ id: 's2-gap', channel: 'fhr', startSec: 600, durationSec: 25 }, { id: 's2-spo2-gap', channel: 'spo2', startSec: 1100, durationSec: 30 }],
   }),
   'stage-3': defaultConfig({
     seed: 3303, stageDurationSec: 1800, fetalChannelsEnabled: false, contractions: null,
     maternal: { baselineBpm: 92, variabilityBpm: 10 }, events: [],
-    gaps: [{ id: 's3-gap', channel: 'maternal', startSec: 420, durationSec: 20 }],
+    oximetry: {
+      startSpo2: 99, startSupport: { kind: 'room_air' },
+      points: [{ id: 's3-p1', atSec: 600, spo2: 98 }, { id: 's3-p2', atSec: 1000, spo2: 94 }, { id: 's3-p3', atSec: 1300, spo2: 97 }],
+      supportChanges: [{ id: 's3-a1', atSec: 1150, support: { kind: 'device', device: 'nasal_cannula', flowLpm: 3, fio2Pct: null } }],
+      orders: [{ id: 's3-o1', atSec: 1100, support: { kind: 'device', device: 'nasal_cannula', flowLpm: 3, fio2Pct: null } }],
+    },
+    gaps: [{ id: 's3-gap', channel: 'maternal', startSec: 420, durationSec: 20 }, { id: 's3-spo2-gap', channel: 'spo2', startSec: 1500, durationSec: 25 }],
   }),
 };

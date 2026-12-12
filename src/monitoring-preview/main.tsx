@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState, StrictMode }
 import { createRoot } from 'react-dom/client';
 import '../index.css';
 import EmrMonitoringTab from '../features/emr/monitoring/EmrMonitoringTab';
-import { createAttemptClock } from '../features/emr/monitoring/clock';
+import { createAttemptClock, testOrdersKey } from '../features/emr/monitoring/clock';
 import { createLocalLearnerSource } from '../features/emr/monitoring/engine';
 import { validateConfig } from '../features/emr/monitoring/config';
 import type { AuthorConfig } from '../features/emr/monitoring/types';
@@ -78,12 +78,12 @@ function App() {
               <button key={s.id} type="button" onClick={() => setStage(s.id)} aria-pressed={stage === s.id} className={`rounded-md border px-3 py-1.5 text-sm ${stage === s.id ? 'border-blue-600 bg-blue-50 font-semibold' : 'border-slate-300'}`}>{s.label}</button>
             ))}
           </div>
-          <EmrMonitoringTab key={attemptId + version} attemptId={attemptId} source={source} clock={clock} storage={localStorage} />
+          <EmrMonitoringTab key={attemptId + version} attemptId={attemptId} source={source} clock={clock} storage={localStorage} allowTestOrders />
           <div className="rounded border border-dashed border-slate-300 p-3 text-xs text-slate-600">
             <strong>Preview tools (not part of the learner tab):</strong>{' '}
             <button type="button" className="underline" onClick={() => { clock.shift(300); setVersion((v) => v + 1); }}>Skip ahead 5 min</button>{' · '}
             <button type="button" className="underline" onClick={() => { clock.shift(1800); setVersion((v) => v + 1); }}>Skip ahead 30 min</button>{' · '}
-            <button type="button" className="underline" onClick={() => { clock.restart(); localStorage.removeItem(`emr-monitoring:marks:${attemptId}`); setVersion((v) => v + 1); }}>Restart this attempt clock</button>{' · '}
+            <button type="button" className="underline" onClick={() => { clock.restart(); localStorage.removeItem(`emr-monitoring:marks:${attemptId}`); localStorage.removeItem(testOrdersKey(attemptId)); setVersion((v) => v + 1); }}>Restart this attempt clock</button>{' · '}
             <button type="button" className="underline" onClick={() => { Object.keys(localStorage).filter((k) => k.startsWith('emr-monitoring')).forEach((k) => localStorage.removeItem(k)); setVersion((v) => v + 1); }}>Reset all preview data</button>
             <p className="mt-1">The clock is stored per attempt, so switching tabs or reloading keeps your place. In production the learner never receives future samples; in this preview the fixture data is bundled, so a determined tester could find it in devtools.</p>
           </div>

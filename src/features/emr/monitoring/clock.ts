@@ -1,4 +1,4 @@
-import type { AttemptClock, LearnerMark } from './types';
+import type { AttemptClock, LearnerMark, OxygenTimelineEntry } from './types';
 
 export interface KeyValueStorage {
   getItem(key: string): string | null;
@@ -7,6 +7,7 @@ export interface KeyValueStorage {
 
 const clockKey = (attemptId: string) => `emr-monitoring:clock:${attemptId}`;
 const marksKey = (attemptId: string) => `emr-monitoring:marks:${attemptId}`;
+export const testOrdersKey = (attemptId: string) => `emr-monitoring:orders:${attemptId}`;
 
 /**
  * Elapsed time is always `now - startedAt`, so hidden tabs (throttled timers), tab switches and reloads
@@ -51,6 +52,18 @@ export function loadMarks(attemptId: string, storage: KeyValueStorage): LearnerM
 
 export function saveMarks(attemptId: string, storage: KeyValueStorage, marks: LearnerMark[]): void {
   storage.setItem(marksKey(attemptId), JSON.stringify(marks));
+}
+
+/** Preview-only synthetic orders placed from the test form, kept per attempt like marks. */
+export function loadTestOrders(attemptId: string, storage: KeyValueStorage): OxygenTimelineEntry[] {
+  try {
+    const parsed = JSON.parse(storage.getItem(testOrdersKey(attemptId)) ?? '[]');
+    return Array.isArray(parsed) ? parsed.filter((o): o is OxygenTimelineEntry => o && o.kind === 'ordered' && typeof o.id === 'string' && Number.isFinite(o.atSec) && o.support) : [];
+  } catch { return []; }
+}
+
+export function saveTestOrders(attemptId: string, storage: KeyValueStorage, orders: OxygenTimelineEntry[]): void {
+  storage.setItem(testOrdersKey(attemptId), JSON.stringify(orders));
 }
 
 export function formatElapsed(sec: number): string {

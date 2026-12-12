@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { defaultOximetry, supportAt, supportLabel } from './oximetry';
 import { buildLearnerWindow, createLocalLearnerSource, listContractions, resolveEventStart, sampleStage } from './engine';
 import { defaultConfig, validateConfig } from './config';
 import { createAttemptClock, formatElapsed, loadMarks, saveMarks } from './clock';
@@ -81,10 +82,10 @@ describe('learner boundary', () => {
   });
   it('contains no config, events or schedule fields', () => {
     const w = buildLearnerWindow(config, 1200, { fromSec: 800, toSec: 1200 });
-    expect(Object.keys(w).sort()).toEqual(['fhr', 'fromSec', 'maternal', 'stepSec', 'toSec', 'toco']);
+    expect(Object.keys(w).sort()).toEqual(['fhr', 'fromSec', 'maternal', 'oxygenTimeline', 'spo2', 'stepSec', 'supportSegments', 'toSec', 'toco']);
     expect(JSON.stringify(w)).not.toMatch(/prolonged|amplitude|baseline|seed/);
     const meta = createLocalLearnerSource(() => config, { attemptId: 'a', elapsedSec: () => 10 }).getMeta();
-    return expect(meta).resolves.toEqual({ enabled: true, fetalChannelsEnabled: true });
+    return expect(meta).resolves.toEqual({ enabled: true, fetalChannelsEnabled: true, oximetryEnabled: false });
   });
   it('only says the trace ended once the clock has passed the end of the stage', () => {
     const c = defaultConfig({ stageDurationSec: 1800 });
@@ -151,5 +152,92 @@ describe('config validation', () => {
     const e = { id: 'e', kind: 'early_decel' as const, startSec: 0, durationSec: 80, amplitudeBpm: 20, contractionIndex: 1 };
     const peak = listContractions(c)[1].peakSec;
     expect(resolveEventStart(e, c)).toBe(peak - 40);
+  });
+});
+
+describe('pulse oximetry and oxygen support', () => {
+  const nc = (flowLpm: number | null, fio2Pct: number | null = null) => ({ kind: 'device' as const, device: 'nasal_cannula' as const, flowLpm, fio2Pct });
+  const base = () => defaultConfig({
+    fetalChannelsEnabled: false, contractions: null, stageDurationSec: 1800,
+    oximetry: {
+      ...defaultOximetry(), startSpo2: 98,
+      points: [{ id: 'p1', atSec: 300, spo2: 92 }, { id: 'p2', atSec: 600, spo2: 96 }],
+      supportChanges: [{ id: 'a1', atSec: 400, support: nc(2) }],
+      orders: [{ id: 'o1', atSec: 200, support: nc(2) }, { id: 'o2', atSec: 900, support: nc(4, 36) }],
+    },
+  });
+
+  it('draws SpO2 through the authored samples exactly, on the same clock, including postpartum', () => {
+    const w = sampleStage(base(), 0, 700);
+    expect(w.fhr).toEqual([]); expect(w.toco).toEqual([]); // postpartum: fetal off
+    expect(w.spo2).toHaveLength(701);
+    expect(w.spo2[0]).toBe(98); expect(w.spo2[300]).toBe(92); expect(w.spo2[600]).toBe(96);
+    expect(w.spo2[150]).toBeGreaterThanOrEqual(93); expect(w.spo2[150]).toBeLessThanOrEqual(98);
+    expect(sampleStage(base(), 0, 700).spo2).toEqual(w.spo2); // same tracing every time
+    expect(sampleStage(base(), 300, 320).spo2).toEqual(w.spo2.slice(300, 321)); // independent of window
+  });
+  it('signal gaps blank SpO2 only on the chosen channel; "all" blanks it too', () => {
+    const c = base(); c.gaps = [{ id: 'g', channel: 'spo2', startSec: 100, durationSec: 30 }];
+    const w = sampleStage(c, 90, 140);
+    expect(w.spo2[9]).not.toBeNull(); expect(w.spo2[10]).toBeNull(); expect(w.spo2[39]).toBeNull(); expect(w.spo2[40]).not.toBeNull();
+    expect(w.maternal[15]).not.toBeNull();
+    c.gaps = [{ id: 'g', channel: 'maternal', startSec: 100, durationSec: 30 }];
+    expect(sampleStage(c, 100, 110).spo2.every((v) => v != null)).toBe(true);
+    c.gaps = [{ id: 'g', channel: 'all', startSec: 100, durationSec: 30 }];
+    expect(sampleStage(c, 100, 110).spo2.every((v) => v === null)).toBe(true);
+  });
+  it('support comes only from applied changes: room air, unknown, or the applied device with documented values', () => {
+    const o = base().oximetry!;
+    expect(supportAt(o, 399)).toEqual({ kind: 'room_air' });
+    expect(supportAt(o, 400)).toEqual(nc(2));
+    expect(supportLabel({ kind: 'room_air' })).toBe('Room air');
+    expect(supportLabel({ kind: 'unknown' })).toBe('Support not documented');
+    expect(supportLabel(nc(2))).toBe('Nasal cannula · 2 L/min'); // no FiO2 shown or invented when not documented
+    expect(supportLabel(nc(4, 36))).toBe('Nasal cannula · 4 L/min · FiO₂ 36%');
+    expect(supportLabel(nc(null))).toBe('Nasal cannula · flow not documented');
+    expect(supportLabel({ kind: 'device', device: 'simple_mask', flowLpm: null, fio2Pct: 40 })).toBe('Simple face mask · flow not documented · FiO₂ 40%');
+    const w = buildLearnerWindow(base(), 700, { fromSec: 0, toSec: 700 });
+    expect(w.supportSegments.map((s) => [s.startSec, s.endSec, supportLabel(s.support)])).toEqual([[0, 400, 'Room air'], [400, 700, 'Nasal cannula · 2 L/min']]);
+    const unknownStart = base(); unknownStart.oximetry!.startSupport = { kind: 'unknown' };
+    expect(buildLearnerWindow(unknownStart, 100, { fromSec: 0, toSec: 100 }).supportSegments).toEqual([{ startSec: 0, endSec: 100, support: { kind: 'unknown' } }]);
+  });
+  it('an order never changes support or the saturation, and is listed as Ordered next to what was applied', () => {
+    const without = base(); without.oximetry!.orders = [];
+    const withOrders = base();
+    const a = buildLearnerWindow(without, 1000, { fromSec: 0, toSec: 1000 });
+    const b = buildLearnerWindow(withOrders, 1000, { fromSec: 0, toSec: 1000 });
+    expect(b.spo2).toEqual(a.spo2);
+    expect(b.supportSegments).toEqual(a.supportSegments);
+    expect(a.oxygenTimeline.map((e) => [e.atSec, e.kind])).toEqual([[0, 'applied'], [400, 'applied']]);
+    expect(b.oxygenTimeline.map((e) => [e.atSec, e.kind])).toEqual([[0, 'applied'], [200, 'ordered'], [400, 'applied'], [900, 'ordered']]);
+    // an order with a much stronger device still leaves support at what was applied
+    const stronger = base(); stronger.oximetry!.orders.push({ id: 'o3', atSec: 450, support: nc(15, 90) });
+    expect(buildLearnerWindow(stronger, 800, { fromSec: 0, toSec: 800 }).supportSegments.at(-1)?.support).toEqual(nc(2));
+    expect(buildLearnerWindow(stronger, 800, { fromSec: 0, toSec: 800 }).spo2).toEqual(buildLearnerWindow(without, 800, { fromSec: 0, toSec: 800 }).spo2);
+  });
+  it('a learner never receives future orders, support changes or samples', () => {
+    const w = buildLearnerWindow(base(), 350, { fromSec: 0, toSec: 5000 });
+    expect(w.oxygenTimeline.map((e) => e.id)).toEqual(['start', 'o1']);
+    expect(w.supportSegments).toEqual([{ startSec: 0, endSec: 350, support: { kind: 'room_air' } }]);
+    expect(w.spo2).toHaveLength(351);
+    expect(JSON.stringify(w)).not.toMatch(/"o2"|"p2"|"a1"|"fio2Pct":36/);
+  });
+  it('reports oximetry in the learner meta only when configured', async () => {
+    const clock = { attemptId: 'a', elapsedSec: () => 10 };
+    expect((await createLocalLearnerSource(() => base(), clock).getMeta()).oximetryEnabled).toBe(true);
+    expect((await createLocalLearnerSource(() => defaultConfig(), clock).getMeta()).oximetryEnabled).toBe(false);
+    expect(buildLearnerWindow(defaultConfig(), 100, { fromSec: 0, toSec: 100 }).spo2).toEqual([]);
+  });
+  it('validates the oximetry section', () => {
+    const errs = (mut: (o: NonNullable<AuthorConfig['oximetry']>) => void) => { const c = base(); mut(c.oximetry!); return validateConfig(c).join(' | '); };
+    expect(validateConfig(base())).toEqual([]);
+    expect(errs((o) => { o.startSpo2 = 20; })).toMatch(/Starting SpO₂/);
+    expect(errs((o) => { o.points[0].spo2 = 101; })).toMatch(/SpO₂ sample 1/);
+    expect(errs((o) => { o.points[1].atSec = 300; })).toMatch(/two entries/);
+    expect(errs((o) => { o.supportChanges[0].atSec = 5000; })).toMatch(/Support change 1: time/);
+    expect(errs((o) => { o.supportChanges[0].support = nc(100); })).toMatch(/flow must be/);
+    expect(errs((o) => { o.supportChanges[0].support = nc(2, 10); })).toMatch(/FiO₂ must be/);
+    expect(errs((o) => { o.orders[0].support = { kind: 'unknown' }; })).toMatch(/cannot be "unknown"/);
+    expect(errs((o) => { o.supportChanges[0].support = nc(null, null); })).toBe(''); // flow and FiO2 may be left undocumented
   });
 });

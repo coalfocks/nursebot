@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { MonitoringChart } from './MonitoringChart';
+import OximetryAuthoring from './OximetryAuthoring';
 import { sampleStage } from './engine';
 import { EVENT_KIND_LABELS, EVENT_LIMITS, newId, validateConfig } from './config';
 import { VARIABILITY_AMPLITUDE_BPM, type AuthorConfig, type GapChannel, type MonitoringEvent, type MonitoringEventKind, type SignalGap, type Variability } from './types';
@@ -129,6 +130,8 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
             </>
           )}
 
+          <OximetryAuthoring draft={draft} set={set} />
+
           <fieldset className="rounded-md border border-slate-200 p-4">
             <legend className="px-1 text-sm font-semibold text-slate-800">Signal gaps</legend>
             {draft.gaps.length === 0 && <p className="text-sm text-slate-500">No signal loss.</p>}
@@ -138,7 +141,7 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
                   <Field label={`Gap ${i + 1} channel`}>
                     <select className={inputCls} value={g.channel} onChange={(e) => setGap(g.id, { channel: e.target.value as GapChannel })}>
                       {draft.fetalChannelsEnabled && <><option value="fhr">Fetal heart rate</option><option value="toco">Contractions (external TOCO)</option></>}
-                      <option value="maternal">Maternal pulse</option>{draft.fetalChannelsEnabled && <option value="all">All channels</option>}
+                      <option value="maternal">Maternal pulse</option>{draft.oximetry && <option value="spo2">SpO₂ (pulse oximetry)</option>}{(draft.fetalChannelsEnabled || draft.oximetry) && <option value="all">All channels</option>}
                     </select>
                   </Field>
                   <NumberInput label="Start (s)" value={g.startSec} onChange={(n) => setGap(g.id, { startSec: n })} />
@@ -163,7 +166,7 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
 
           <div className="rounded-md border-2 border-dashed border-amber-400 p-3">
             <p className="mb-2 text-sm font-semibold text-amber-900">Author preview: the whole stage, including events learners have not reached. Learners never see this.</p>
-            {preview ? <MonitoringChart window={preview} viewStartSec={0} viewEndSec={draft.stageDurationSec} fetal={draft.fetalChannelsEnabled} marks={[]} hoverSec={null} onHover={() => {}} reviewing={false} /> : <p className="text-sm text-slate-500">Fix the problems above to see the tracing.</p>}
+            {preview ? <MonitoringChart window={preview} viewStartSec={0} viewEndSec={draft.stageDurationSec} fetal={draft.fetalChannelsEnabled} oximetry={!!draft.oximetry} marks={[]} hoverSec={null} onHover={() => {}} reviewing={false} /> : <p className="text-sm text-slate-500">Fix the problems above to see the tracing.</p>}
           </div>
         </>
       )}

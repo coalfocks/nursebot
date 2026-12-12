@@ -1,7 +1,7 @@
 // EMR Monitoring (fetal heart rate / TOCO / maternal pulse). All values here are synthetic
 // authoring inputs; the learner view never receives AuthorConfig, only a LearnerWindow.
 
-export type MonitoringChannel = 'fhr' | 'toco' | 'maternal';
+export type MonitoringChannel = 'fhr' | 'toco' | 'maternal' | 'spo2';
 export type GapChannel = MonitoringChannel | 'all';
 
 export type Variability = 'absent' | 'minimal' | 'moderate' | 'marked';
@@ -44,6 +44,35 @@ export interface SignalGap {
   durationSec: number;
 }
 
+/* ---------- pulse oximetry and oxygen support ---------- */
+export type SupportDevice = 'nasal_cannula' | 'simple_mask' | 'non_rebreather' | 'venturi_mask' | 'high_flow' | 'other';
+
+/**
+ * What the patient is actually receiving at a point in time. Flow and FiO2 are only ever what was documented:
+ * null means "not documented", and nothing is inferred from the device or from the other number.
+ */
+export type SupportState =
+  | { kind: 'room_air' }
+  | { kind: 'unknown' }
+  | { kind: 'device'; device: SupportDevice; flowLpm: number | null; fio2Pct: number | null };
+
+/** A trend anchor: the saturation the monitor reads at this time. Values between anchors are interpolated. */
+export interface Spo2Point { id: string; atSec: number; spo2: number }
+
+/** APPLIED: support actually in place from this time. The only thing that changes support in the learner view. */
+export interface SupportChange { id: string; atSec: number; support: SupportState }
+
+/** ORDERED: a request placed at this time. It never changes support or SpO2 and implies no response. */
+export interface OxygenOrder { id: string; atSec: number; support: SupportState }
+
+export interface OximetryConfig {
+  startSpo2: number;
+  startSupport: SupportState;
+  points: Spo2Point[];
+  supportChanges: SupportChange[];
+  orders: OxygenOrder[];
+}
+
 export interface AuthorConfig {
   version: 1;
   enabled: boolean;
@@ -55,6 +84,8 @@ export interface AuthorConfig {
   fhr: { baselineBpm: number; variability: Variability };
   maternal: { baselineBpm: number; variabilityBpm: number };
   contractions: ContractionPattern | null;
+  /** Pulse oximetry and oxygen support. Independent of the fetal channels, so postpartum rooms can use it. Absent/null = not used. */
+  oximetry?: OximetryConfig | null;
   events: MonitoringEvent[];
   gaps: SignalGap[];
 }
@@ -63,9 +94,24 @@ export interface AuthorConfig {
 export interface LearnerMeta {
   enabled: boolean;
   fetalChannelsEnabled: boolean;
+  oximetryEnabled: boolean;
 }
 
-export interface LearnerWindow {
+/** Support in place over [startSec, endSec], as documented as applied. Clipped to the returned window. */
+export interface SupportSegment { startSec: number; endSec: number; support: SupportState }
+
+/** One row of the vitals timeline. 'ordered' and 'applied' are different facts and are never merged. */
+export interface OxygenTimelineEntry {
+  id: string;
+  atSec: number;
+  kind: 'ordered' | 'applied';
+  support: SupportState;
+  /** True for the state the attempt started in (an applied row at 0:00). */
+  isStart?: boolean;
+}
+
+/** Samples only (what the chart draws). Authors get this for the whole stage; learners get it clamped by the clock. */
+export interface StageSamples {
   /** Window actually returned, clamped to [0, nowSec]. */
   fromSec: number;
   toSec: number;
@@ -76,6 +122,15 @@ export interface LearnerWindow {
   fhr: (number | null)[];
   toco: (number | null)[];
   maternal: (number | null)[];
+  /** Oxygen saturation %, one per step; null = signal loss. Empty when oximetry is not used. */
+  spo2: (number | null)[];
+  /** Applied support across the window. Empty when oximetry is not used. */
+  supportSegments: SupportSegment[];
+}
+
+export interface LearnerWindow extends StageSamples {
+  /** Orders and applied support changes that have already happened (up to the attempt clock). */
+  oxygenTimeline: OxygenTimelineEntry[];
 }
 
 /** The only door the learner component uses. Production implements this with a server call that clamps to the attempt clock. */

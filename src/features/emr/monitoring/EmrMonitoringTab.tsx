@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MonitoringChart, VIEW_WINDOW_SEC } from './MonitoringChart';
-import { formatElapsed, loadMarks, saveMarks, type KeyValueStorage } from './clock';
-import type { AttemptClock, LearnerMark, LearnerMeta, LearnerMonitoringSource, LearnerWindow } from './types';
+import { formatElapsed, loadMarks, loadTestOrders, saveMarks, saveTestOrders, type KeyValueStorage } from './clock';
+import { OxygenTimeline } from './OxygenTimeline';
+import { supportLabel } from './oximetry';
+import type { AttemptClock, LearnerMark, LearnerMeta, LearnerMonitoringSource, LearnerWindow, OxygenTimelineEntry, SupportDevice, SupportState } from './types';
 
 export interface EmrMonitoringTabProps {
   attemptId: string;
@@ -10,6 +12,8 @@ export interface EmrMonitoringTabProps {
   storage: KeyValueStorage;
   /** Test hook: how often the live view re-reads the clock. */
   tickMs?: number;
+  /** Preview only: shows a form that places a synthetic oxygen order, to demonstrate that an order alone changes nothing. */
+  allowTestOrders?: boolean;
 }
 
 const PAGE_SEC = 60;
@@ -18,7 +22,7 @@ const PAGE_SEC = 60;
  * Learner view. It only knows the attempt clock and a LearnerMonitoringSource, so it has no way to read
  * future samples, scheduled events, baselines or author settings, and it imports nothing from the authoring side.
  */
-export default function EmrMonitoringTab({ attemptId, source, clock, storage, tickMs = 1000 }: EmrMonitoringTabProps) {
+export default function EmrMonitoringTab({ attemptId, source, clock, storage, tickMs = 1000, allowTestOrders = false }: EmrMonitoringTabProps) {
   const [meta, setMeta] = useState<LearnerMeta | null>(null);
   const [error, setError] = useState('');
   const [nowSec, setNowSec] = useState(() => Math.floor(clock.elapsedSec()));
@@ -29,6 +33,7 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
   const [hoverSec, setHoverSec] = useState<number | null>(null);
   const [marks, setMarks] = useState<LearnerMark[]>(() => loadMarks(attemptId, storage));
   const [markLabel, setMarkLabel] = useState('');
+  const [testOrders, setTestOrders] = useState<OxygenTimelineEntry[]>(() => (allowTestOrders ? loadTestOrders(attemptId, storage) : []));
   const request = useRef(0);
 
   useEffect(() => { let alive = true; source.getMeta().then((m) => alive && setMeta(m)).catch((e) => alive && setError(String(e?.message ?? e))); return () => { alive = false; }; }, [source]);
@@ -62,6 +67,11 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
     const next = [...marks, { id: `m-${Date.now()}-${marks.length}`, atSec: nowSec, label: markLabel.trim() || `Mark ${marks.length + 1}` }];
     setMarks(next); saveMarks(attemptId, storage, next); setMarkLabel('');
   };
+  const placeTestOrder = (o: { device: SupportDevice; flowLpm: number | null; fio2Pct: number | null }) => {
+    const entry: OxygenTimelineEntry = { id: `t-${Date.now()}-${testOrders.length}`, atSec: nowSec, kind: 'ordered', support: { kind: 'device', ...o } };
+    const next = [...testOrders, entry];
+    setTestOrders(next); saveTestOrders(attemptId, storage, next);
+  };
   const removeMark = (id: string) => { const next = marks.filter((m) => m.id !== id); setMarks(next); saveMarks(attemptId, storage, next); };
   const jumpToMark = (m: LearnerMark) => setReviewEnd(Math.min(liveEnd, Math.max(Math.min(VIEW_WINDOW_SEC, liveEnd), m.atSec + 60)));
 
@@ -73,6 +83,13 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
   const idx = hoverSec != null && win ? hoverSec - win.fromSec : -1;
   const at = (arr: (number | null)[]) => (idx >= 0 && idx < arr.length ? arr[idx] : undefined);
   const show = (v: number | null | undefined, unit: string) => (v === undefined ? '' : v === null ? 'signal lost' : `${v} ${unit}`);
+  // Support in place at the hovered point, or at the right edge of the view. Taken only from applied segments, never from orders.
+  const probeSec = hoverSec ?? viewEnd;
+  const probeIdx = win.spo2.length ? probeSec - win.fromSec : -1;
+  const spo2Here = probeIdx >= 0 && probeIdx < win.spo2.length ? win.spo2[probeIdx] : undefined;
+  const supportHere: SupportState | undefined = [...win.supportSegments].reverse().find((s) => s.startSec <= probeSec)?.support;
+  const timeline = [...win.oxygenTimeline, ...testOrders.filter((o) => o.atSec <= nowSec)]
+    .sort((a, b) => a.atSec - b.atSec || (a.kind === b.kind ? 0 : a.kind === 'ordered' ? -1 : 1));
   const sliderMin = Math.min(VIEW_WINDOW_SEC, liveEnd);
 
   return (
@@ -92,10 +109,17 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
       {ended && <p role="status" data-testid="trace-ended" className="rounded border border-slate-300 bg-slate-50 p-2 text-sm text-slate-800">Trace ended at {formatElapsed(liveEnd)}. The monitor recorded nothing after that. You can still scroll back through the tracing.</p>}
       {!meta.fetalChannelsEnabled && <p className="text-sm text-slate-600">Fetal monitoring is not used in this room. Maternal pulse only.</p>}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-      <MonitoringChart window={win} viewStartSec={viewStart} viewEndSec={viewEnd} fetal={meta.fetalChannelsEnabled} marks={marks} hoverSec={hoverSec} onHover={setHoverSec} reviewing={reviewing} endedAtSec={endedAt} />
+      <MonitoringChart window={win} viewStartSec={viewStart} viewEndSec={viewEnd} fetal={meta.fetalChannelsEnabled} oximetry={meta.oximetryEnabled} marks={marks} hoverSec={hoverSec} onHover={setHoverSec} reviewing={reviewing} endedAtSec={endedAt} />
       <p className="min-h-[1.25rem] text-xs tabular-nums text-slate-600" data-testid="hover-readout">
         {hoverSec != null && win && (<>At {formatElapsed(hoverSec)}{meta.fetalChannelsEnabled && <> · FHR {show(at(win.fhr), 'bpm')} · TOCO {show(at(win.toco), 'relative')}</>} · Maternal pulse {show(at(win.maternal), 'bpm')}</>)}
       </p>
+      {meta.oximetryEnabled && (
+        <p className="rounded border border-sky-200 bg-sky-50 px-2 py-1.5 text-sm text-sky-950" data-testid="oximetry-readout">
+          At <strong className="tabular-nums">{formatElapsed(probeSec)}</strong>{hoverSec == null ? ' (right edge of the view)' : ''}
+          {' · '}SpO₂ <strong>{spo2Here === undefined ? '' : spo2Here === null ? 'signal lost' : `${spo2Here}%`}</strong>
+          {' · '}Support: <strong>{supportHere ? supportLabel(supportHere) : ''}</strong>
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-2" aria-label="Review history">
         <button type="button" onClick={() => scrollBy(-PAGE_SEC * 5)} disabled={viewEnd <= sliderMin} className="rounded border border-slate-300 px-2 py-1 text-sm disabled:opacity-40">&laquo; 5 min</button>
         <button type="button" onClick={() => scrollBy(-PAGE_SEC)} disabled={viewEnd <= sliderMin} className="rounded border border-slate-300 px-2 py-1 text-sm disabled:opacity-40">&lsaquo; 1 min</button>
@@ -123,6 +147,7 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
           </ul>
         )}
       </div>
+      {meta.oximetryEnabled && <OxygenTimeline entries={timeline} onPlaceTestOrder={allowTestOrders ? placeTestOrder : undefined} />}
     </section>
   );
 }

@@ -5,6 +5,7 @@ import MonitoringAuthoring from './MonitoringAuthoring';
 import { createLocalLearnerSource } from './engine';
 import { createAttemptClock, loadMarks } from './clock';
 import { defaultConfig } from './config';
+import { defaultOximetry } from './oximetry';
 import type { AuthorConfig, LearnerMonitoringSource } from './types';
 import type { Profile } from '../../../lib/roles';
 
@@ -42,7 +43,7 @@ describe('EmrMonitoringTab (learner)', () => {
     const { storage, clock, advance } = setup(defaultConfig(), 100);
     advance(3600); // hour in a background tab
     const reloaded = createAttemptClock('att', storage, () => 10_000_000 + 3600 * 1000);
-    const source: LearnerMonitoringSource = { getMeta: async () => ({ enabled: true, fetalChannelsEnabled: true }), getWindow: async (r) => ({ fromSec: r.fromSec, toSec: r.toSec, stepSec: 1, fhr: [], toco: [], maternal: [] }) };
+    const source: LearnerMonitoringSource = { getMeta: async () => ({ enabled: true, fetalChannelsEnabled: true, oximetryEnabled: false }), getWindow: async (r) => ({ fromSec: r.fromSec, toSec: r.toSec, stepSec: 1, fhr: [], toco: [], maternal: [], spo2: [], supportSegments: [], oxygenTimeline: [] }) };
     render(<EmrMonitoringTab attemptId="att" source={source} clock={reloaded} storage={storage} tickMs={50} />);
     expect((await screen.findByTestId('attempt-clock')).textContent).toMatch(/1:01:40/);
     void clock;
@@ -128,6 +129,79 @@ describe('trace end', () => {
   });
 });
 
+describe('oximetry and oxygen support (learner)', () => {
+  const nc = (flowLpm: number | null, fio2Pct: number | null = null) => ({ kind: 'device' as const, device: 'nasal_cannula' as const, flowLpm, fio2Pct });
+  const oxConfig = (fetal: boolean) => defaultConfig({
+    fetalChannelsEnabled: fetal, contractions: fetal ? defaultConfig().contractions : null,
+    oximetry: {
+      startSpo2: 98, startSupport: { kind: 'room_air' },
+      points: [{ id: 'p1', atSec: 300, spo2: 92 }, { id: 'p2', atSec: 700, spo2: 96 }],
+      supportChanges: [{ id: 'a1', atSec: 400, support: nc(2) }, { id: 'a-future', atSec: 1500, support: { kind: 'device', device: 'non_rebreather', flowLpm: 12, fio2Pct: 80 } }],
+      orders: [{ id: 'o1', atSec: 200, support: nc(2) }, { id: 'o-future', atSec: 1400, support: nc(6) }],
+    },
+  });
+  it('shows SpO2, the support strip and an Ordered/Applied timeline on the same clock', async () => {
+    const { storage, clock, source } = setup(oxConfig(true), 500);
+    const { container } = render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} />);
+    await waitFor(() => expect(screen.getByTestId('trace-spo2').getAttribute('d')).toMatch(/^M/));
+    expect(screen.getByTestId('panel-spo2')).toBeTruthy();
+    expect(screen.getAllByTestId('support-segment').map((e) => e.getAttribute('data-support'))).toEqual(['Room air', 'Nasal cannula · 2 L/min']);
+    const readout = screen.getByTestId('oximetry-readout').textContent ?? '';
+    expect(readout).toMatch(/SpO₂ \d+%/); expect(readout).toMatch(/Support: Nasal cannula · 2 L\/min/);
+    expect(screen.getAllByTestId('timeline-applied')).toHaveLength(2);
+    expect(screen.getAllByTestId('timeline-ordered')).toHaveLength(1);
+    expect(screen.getByTestId('timeline-ordered').textContent).toMatch(/Ordered/);
+    // nothing from the future, and no author controls
+    expect(container.textContent).not.toMatch(/Non-rebreather|12 L\/min|80%|Add SpO₂ sample|Starting SpO₂|Save stage/);
+  });
+  it('postpartum rooms show SpO2 and support with the fetal strips off', async () => {
+    const { storage, clock, source } = setup(oxConfig(false), 500);
+    render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} />);
+    await waitFor(() => expect(screen.getByTestId('trace-spo2').getAttribute('d')).toMatch(/^M/));
+    expect(screen.queryByTestId('panel-fhr')).toBeNull(); expect(screen.queryByTestId('panel-toco')).toBeNull();
+    expect(screen.getByTestId('panel-maternal')).toBeTruthy(); expect(screen.getByTestId('support-strip')).toBeTruthy();
+  });
+  it('shows the support at the hovered point, and says unknown when support is not documented', async () => {
+    const config = oxConfig(false); config.oximetry!.startSupport = { kind: 'unknown' };
+    const { storage, clock, source } = setup(config, 500);
+    render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} />);
+    await waitFor(() => expect(screen.getByTestId('trace-spo2').getAttribute('d')).toMatch(/^M/));
+    expect(screen.getAllByTestId('support-segment').map((e) => e.getAttribute('data-support'))[0]).toBe('Support not documented');
+    const svg = screen.getByTestId('monitoring-chart');
+    svg.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 300, right: 1000, bottom: 300, x: 0, y: 0, toJSON() {} }) as DOMRect;
+    // the view is -100..500 s across x=56..988, so x=367 is second 100 (before the applied nasal cannula at 400)
+    fireEvent.mouseMove(svg, { clientX: 367, clientY: 50 });
+    await waitFor(() => expect(screen.getByTestId('oximetry-readout').textContent).toMatch(/Support: Support not documented/));
+  });
+  it('placing a new order adds an Ordered row only: support strip and SpO2 trace are unchanged', async () => {
+    const { storage, clock, source } = setup(oxConfig(true), 500);
+    render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} allowTestOrders />);
+    await waitFor(() => expect(screen.getByTestId('trace-spo2').getAttribute('d')).toMatch(/^M/));
+    const segments = () => screen.getAllByTestId('support-segment').map((e) => e.getAttribute('data-support'));
+    const trace = () => screen.getByTestId('trace-spo2').getAttribute('d');
+    const beforeSegments = segments(); const beforeTrace = trace(); const beforeApplied = screen.getAllByTestId('timeline-applied').length;
+    fireEvent.change(screen.getByLabelText(/^Device/), { target: { value: 'non_rebreather' } });
+    fireEvent.change(screen.getByLabelText(/Flow/), { target: { value: '15' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Place order' }));
+    await waitFor(() => expect(screen.getAllByTestId('timeline-ordered')).toHaveLength(2));
+    expect(screen.getAllByTestId('timeline-ordered')[1].textContent).toMatch(/Ordered.*Non-rebreather mask · 15 L\/min/);
+    expect(screen.getAllByTestId('timeline-applied')).toHaveLength(beforeApplied);
+    expect(segments()).toEqual(beforeSegments); expect(trace()).toBe(beforeTrace);
+    expect(screen.getByTestId('oximetry-readout').textContent).toMatch(/Support: Nasal cannula · 2 L\/min/);
+  });
+  it('does not show the test-order form to learners by default, or any oximetry when the stage has none', async () => {
+    const withOx = setup(oxConfig(true), 500);
+    const { unmount } = render(<EmrMonitoringTab attemptId="att" source={withOx.source} clock={withOx.clock} storage={withOx.storage} tickMs={50} />);
+    await screen.findByTestId('oxygen-timeline');
+    expect(screen.queryByRole('button', { name: 'Place order' })).toBeNull();
+    unmount();
+    const without = setup(defaultConfig(), 500);
+    render(<EmrMonitoringTab attemptId="att" source={without.source} clock={without.clock} storage={without.storage} tickMs={50} />);
+    await screen.findByTestId('monitoring-chart');
+    expect(screen.queryByTestId('panel-spo2')).toBeNull(); expect(screen.queryByTestId('oxygen-timeline')).toBeNull(); expect(screen.queryByTestId('support-strip')).toBeNull();
+  });
+});
+
 describe('MonitoringAuthoring (Super Admin)', () => {
   const as = (role: string) => ({ id: 'u', role } as unknown as Profile);
   const stages = [{ id: 'a', label: 'Stage A' }, { id: 'b', label: 'Stage B' }];
@@ -136,6 +210,34 @@ describe('MonitoringAuthoring (Super Admin)', () => {
     expect(await screen.findByLabelText(/Peak above rest \(relative activity\)/)).toBeTruthy();
     expect(screen.getByLabelText(/Resting level \(relative activity\)/)).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/mmHg/);
+  });
+  it('lets a Super Admin set the starting state, samples, applied changes, orders and SpO2 gaps per stage, and save', async () => {
+    const configs: Record<string, AuthorConfig> = { a: defaultConfig({ fetalChannelsEnabled: false, contractions: null }), b: defaultConfig() };
+    const save = vi.fn(async (id: string, c: AuthorConfig) => { configs[id] = c; });
+    render(<MonitoringAuthoring profile={as('super_admin')} stages={stages} loadConfig={async (id) => structuredClone(configs[id])} saveConfig={save} />);
+    fireEvent.click(await screen.findByLabelText(/Show SpO₂ and oxygen support in this stage/)); // available even though fetal channels are off
+    fireEvent.change(screen.getByLabelText('Starting SpO₂ (%)'), { target: { value: '97' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add SpO₂ sample' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add applied change' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add order' }));
+    expect(screen.getAllByTestId('spo2-row')).toHaveLength(1); expect(screen.getAllByTestId('support-change-row')).toHaveLength(1); expect(screen.getAllByTestId('order-row')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Add signal gap' }));
+    const gapChannel = screen.getByLabelText(/Gap 1 channel/) as HTMLSelectElement;
+    expect(Array.from(gapChannel.options).map((o) => o.value)).toContain('spo2');
+    fireEvent.change(gapChannel, { target: { value: 'spo2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save stage' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    const saved = save.mock.calls[0][1];
+    expect(saved.oximetry?.startSpo2).toBe(97); expect(saved.oximetry?.points).toHaveLength(1); expect(saved.oximetry?.supportChanges).toHaveLength(1); expect(saved.oximetry?.orders).toHaveLength(1);
+    expect(saved.gaps[0].channel).toBe('spo2');
+    // the author preview draws the oximetry strips
+    expect(screen.getByTestId('panel-spo2')).toBeTruthy();
+  });
+  it('blocks saving an oximetry value that is out of range, and never shows the section to non-admins', async () => {
+    render(<MonitoringAuthoring profile={as('super_admin')} stages={stages} loadConfig={async () => defaultConfig({ oximetry: defaultOximetry() })} saveConfig={vi.fn()} />);
+    fireEvent.change(await screen.findByLabelText('Starting SpO₂ (%)'), { target: { value: '30' } });
+    expect(screen.getByRole('alert').textContent).toMatch(/Starting SpO₂/);
+    expect((screen.getByRole('button', { name: 'Save stage' }) as HTMLButtonElement).disabled).toBe(true);
   });
   it('refuses everyone except Super Admins and never loads a config for them', () => {
     for (const role of ['student', 'school_admin', 'test_user']) {
