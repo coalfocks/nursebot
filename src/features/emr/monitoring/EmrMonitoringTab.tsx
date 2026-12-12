@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { MonitoringChart, VIEW_WINDOW_SEC } from './MonitoringChart';
 import { formatElapsed, loadMarks, loadTestOrders, saveMarks, saveTestOrders, type KeyValueStorage } from './clock';
 import { OxygenTimeline } from './OxygenTimeline';
+import { FETAL_CHANGED_EVENT } from './fetalConnection';
 import { supportLabel } from './oximetry';
 import type { AttemptClock, LearnerMark, LearnerMeta, LearnerMonitoringSource, LearnerWindow, OxygenTimelineEntry, SupportDevice, SupportState } from './types';
 
@@ -35,6 +36,7 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
   const [markLabel, setMarkLabel] = useState('');
   const [testOrders, setTestOrders] = useState<OxygenTimelineEntry[]>(() => (allowTestOrders ? loadTestOrders(attemptId, storage) : []));
   const request = useRef(0);
+  const [refresh, setRefresh] = useState(0);
 
   useEffect(() => { let alive = true; source.getMeta().then((m) => alive && setMeta(m)).catch((e) => alive && setError(String(e?.message ?? e))); return () => { alive = false; }; }, [source]);
 
@@ -49,6 +51,13 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
 
   const liveEnd = endedAt ?? nowSec; // newest sample the learner can look at
   const ended = endedAt != null;
+  // The fetal strip can start mid-attempt (a synthetic event in the test harness); refetch when that happens.
+  useEffect(() => {
+    const bump = () => setRefresh((n) => n + 1);
+    window.addEventListener(FETAL_CHANGED_EVENT, bump);
+    return () => window.removeEventListener(FETAL_CHANGED_EVENT, bump);
+  }, []);
+
   const reviewing = reviewEnd != null && reviewEnd < liveEnd;
   const viewEnd = reviewing ? (reviewEnd as number) : liveEnd;
   const viewStart = viewEnd - VIEW_WINDOW_SEC;
@@ -59,7 +68,7 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
     source.getWindow({ fromSec: Math.max(0, viewStart), toSec: viewEnd })
       .then((w) => { if (id === request.current) { setWin(w); setError(''); if (w.traceEndedAtSec != null) setEndedAt(w.traceEndedAtSec); } })
       .catch((e) => { if (id === request.current) setError(String(e?.message ?? e)); });
-  }, [source, meta?.enabled, viewStart, viewEnd]);
+  }, [source, meta?.enabled, viewStart, viewEnd, refresh]);
 
   const goLive = useCallback(() => setReviewEnd(null), []);
   const scrollBy = (delta: number) => setReviewEnd(() => Math.min(liveEnd, Math.max(Math.min(VIEW_WINDOW_SEC, liveEnd), viewEnd + delta)));
@@ -90,7 +99,10 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
   const supportHere: SupportState | undefined = [...win.supportSegments].reverse().find((s) => s.startSec <= probeSec)?.support;
   const timeline = [...win.oxygenTimeline, ...testOrders.filter((o) => o.atSec <= nowSec)]
     .sort((a, b) => a.atSec - b.atSec || (a.kind === b.kind ? 0 : a.kind === 'ordered' ? -1 : 1));
-  const activeChannels = [...(meta.fetalChannelsEnabled ? ['Fetal heart rate', 'External TOCO'] : []), 'Maternal pulse', ...(meta.oximetryEnabled ? ['SpO₂ with oxygen support'] : [])];
+  // Fetal channels are active only from the moment the source says the monitor was connected (never from settings alone).
+  const fetalConnectedAt = win.fetalConnectedAtSec;
+  const fetalActive = fetalConnectedAt != null;
+  const activeChannels = [...(fetalActive ? ['Fetal heart rate', 'External TOCO'] : []), 'Maternal pulse', ...(meta.oximetryEnabled ? ['SpO₂ with oxygen support'] : [])];
   const sliderMin = Math.min(VIEW_WINDOW_SEC, liveEnd);
 
   return (
@@ -109,12 +121,12 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
       {reviewing && <p role="status" className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">Showing the tracing up to {formatElapsed(viewEnd)}. {ended ? `The trace ended at ${formatElapsed(liveEnd)}.` : `Live is at ${formatElapsed(liveEnd)}.`}</p>}
       {ended && <p role="status" data-testid="trace-ended" className="rounded border border-slate-300 bg-slate-50 p-2 text-sm text-slate-800">Trace ended at {formatElapsed(liveEnd)}. The monitor recorded nothing after that. You can still scroll back through the tracing.</p>}
       <p className="text-sm text-slate-600" data-testid="active-channels">
-        Active channels: {activeChannels.join(', ')}.{!meta.fetalChannelsEnabled && ' Fetal monitoring is not used in this room.'}
+        Active channels: {activeChannels.join(', ')}.{!fetalActive && ' Fetal monitoring is not connected.'}
       </p>
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-      <MonitoringChart window={win} viewStartSec={viewStart} viewEndSec={viewEnd} fetal={meta.fetalChannelsEnabled} oximetry={meta.oximetryEnabled} marks={marks} hoverSec={hoverSec} onHover={setHoverSec} reviewing={reviewing} endedAtSec={endedAt} />
+      <MonitoringChart window={win} viewStartSec={viewStart} viewEndSec={viewEnd} fetal={fetalActive} fetalConnectedAtSec={fetalConnectedAt} oximetry={meta.oximetryEnabled} marks={marks} hoverSec={hoverSec} onHover={setHoverSec} reviewing={reviewing} endedAtSec={endedAt} />
       <p className="min-h-[1.25rem] text-xs tabular-nums text-slate-600" data-testid="hover-readout">
-        {hoverSec != null && win && (<>At {formatElapsed(hoverSec)}{meta.fetalChannelsEnabled && <> · FHR {show(at(win.fhr), 'bpm')} · TOCO {show(at(win.toco), 'relative')}</>} · Maternal pulse {show(at(win.maternal), 'bpm')}</>)}
+        {hoverSec != null && win && (<>At {formatElapsed(hoverSec)}{fetalActive && (hoverSec < (fetalConnectedAt as number) ? <> · Fetal monitor not connected</> : <> · FHR {show(at(win.fhr), 'bpm')} · TOCO {show(at(win.toco), 'relative')}</>)} · Maternal pulse {show(at(win.maternal), 'bpm')}</>)}
       </p>
       {meta.oximetryEnabled && (
         <p className="rounded border border-sky-200 bg-sky-50 px-2 py-1.5 text-sm text-sky-950" data-testid="oximetry-readout">

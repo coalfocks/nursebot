@@ -6,6 +6,8 @@ export const PREVIEW_STAGES = [
   { id: 'stage-1', label: 'Stage 1 · Active labor' },
   { id: 'stage-2', label: 'Stage 2 · Pushing' },
   { id: 'stage-3', label: 'Stage 3 · Postpartum (fetal channels off)' },
+  { id: 'stage-4', label: 'Stage 4 · Test: fetal strip after order + connection' },
+  { id: 'stage-5', label: 'Stage 5 · Test: fetal strip after prerequisite + order + connection' },
 ];
 
 export const FIXTURE_CONFIGS: Record<string, AuthorConfig> = {
@@ -68,5 +70,20 @@ export const FIXTURE_CONFIGS: Record<string, AuthorConfig> = {
       orders: [{ id: 's3-o1', atSec: 1100, support: { kind: 'device', device: 'nasal_cannula', flowLpm: 3, fio2Pct: null } }],
     },
     gaps: [{ id: 's3-gap', channel: 'maternal', startSec: 420, durationSec: 20 }, { id: 's3-spo2-gap', channel: 'spo2', startSec: 1500, durationSec: 25 }],
+  }),
+  // Test stages for the two conditional fetal start modes. Maternal pulse and SpO2 run from 0:00 and never depend on the connection.
+  'stage-4': defaultConfig({
+    seed: 4404, stageDurationSec: 1800, fetalStart: 'order_connection',
+    fhr: { baselineBpm: 142, variability: 'moderate' },
+    contractions: { firstStartSec: 60, intervalSec: 150, durationSec: 75, peakActivity: 70, restingActivity: 10, count: null },
+    events: [{ id: 's4-late', kind: 'late_decel', startSec: 0, durationSec: 100, amplitudeBpm: 35, contractionIndex: 6 }],
+    oximetry: { startSpo2: 98, startSupport: { kind: 'room_air' }, points: [{ id: 's4-p1', atSec: 600, spo2: 97 }, { id: 's4-p2', atSec: 1500, spo2: 96 }], supportChanges: [], orders: [] },
+  }),
+  'stage-5': defaultConfig({
+    seed: 5505, stageDurationSec: 1800, fetalStart: 'prerequisite_order_connection',
+    fhr: { baselineBpm: 148, variability: 'moderate' },
+    contractions: { firstStartSec: 60, intervalSec: 150, durationSec: 75, peakActivity: 70, restingActivity: 10, count: null },
+    events: [{ id: 's5-var', kind: 'variable_decel', startSec: 0, durationSec: 60, amplitudeBpm: 50, contractionIndex: 7 }],
+    oximetry: { startSpo2: 97, startSupport: { kind: 'room_air' }, points: [{ id: 's5-p1', atSec: 900, spo2: 96 }], supportChanges: [], orders: [] },
   }),
 };

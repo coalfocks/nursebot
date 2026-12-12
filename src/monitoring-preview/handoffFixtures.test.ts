@@ -3,6 +3,7 @@ import { HANDOFF_MONITORING_CONFIGS, HANDOFF_PATIENTS } from './handoffFixtures'
 import { validateHandoffPatient } from '../features/emr/handoff/source';
 import { validateConfig } from '../features/emr/monitoring/config';
 import { supportAt } from '../features/emr/monitoring/oximetry';
+import { fetalStartMode } from '../features/emr/monitoring/fetalConnection';
 import { sampleStage } from '../features/emr/monitoring/engine';
 import type { AuthorConfig } from '../features/emr/monitoring/types';
 
@@ -15,6 +16,10 @@ describe('handoff preview fixtures', () => {
     const fetalOn = (pid: string) => HANDOFF_PATIENTS.find((p) => p.id === pid)!.stages.map((s) => HANDOFF_MONITORING_CONFIGS[s.monitoringStageId].fetalChannelsEnabled);
     expect(fetalOn('hp1')).toEqual([false, false, false]);
     expect(fetalOn('hp2')).toEqual([true, true, false]);
+    // the six defaults keep their start timing: off, off, off / connected, connected, off
+    const modes = (pid: string) => HANDOFF_PATIENTS.find((p) => p.id === pid)!.stages.map((s) => fetalStartMode(HANDOFF_MONITORING_CONFIGS[s.monitoringStageId]));
+    expect(modes('hp1')).toEqual(['off', 'off', 'off']);
+    expect(modes('hp2')).toEqual(['connected', 'connected', 'off']);
   });
   it('every monitoring config is valid and every placeholder says so', () => {
     Object.entries(HANDOFF_MONITORING_CONFIGS).forEach(([id, c]) => expect(validateConfig(c), id).toEqual([]));

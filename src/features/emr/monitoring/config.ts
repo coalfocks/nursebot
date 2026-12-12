@@ -52,6 +52,7 @@ export function validateConfig(config: AuthorConfig): string[] {
     if (!inRange(g.durationSec, 5, 900)) errors.push(`${label}: length must be 5 to 900 seconds.`);
     if (!inRange(g.startSec, 0, config.stageDurationSec) || g.startSec + g.durationSec > config.stageDurationSec) errors.push(`${label}: must fit inside the stage.`);
   });
+  if (config.fetalStart !== undefined && !['connected', 'order_connection', 'prerequisite_order_connection'].includes(config.fetalStart)) errors.push('Choose when the fetal strip starts.');
   errors.push(...validateOximetry(config));
   if (!config.fetalChannelsEnabled) return errors; // fetal settings are ignored (and not generated) when the channels are off
   if (!inRange(config.fhr?.baselineBpm, 60, 200)) errors.push('Fetal baseline must be 60 to 200 bpm.');

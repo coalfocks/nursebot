@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defaultOximetry, supportAt, supportLabel } from './oximetry';
+import { applyFetalEvent, emptyFetalState, fetalConnectedAt, fetalStartMode, loadFetalState, saveFetalState, fetalKey } from './fetalConnection';
 import { buildLearnerWindow, createLocalLearnerSource, listContractions, resolveEventStart, sampleStage } from './engine';
 import { defaultConfig, validateConfig } from './config';
 import { createAttemptClock, formatElapsed, loadMarks, saveMarks } from './clock';
@@ -82,7 +83,7 @@ describe('learner boundary', () => {
   });
   it('contains no config, events or schedule fields', () => {
     const w = buildLearnerWindow(config, 1200, { fromSec: 800, toSec: 1200 });
-    expect(Object.keys(w).sort()).toEqual(['fhr', 'fromSec', 'maternal', 'oxygenTimeline', 'spo2', 'stepSec', 'supportSegments', 'toSec', 'toco']);
+    expect(Object.keys(w).sort()).toEqual(['fetalConnectedAtSec', 'fhr', 'fromSec', 'maternal', 'oxygenTimeline', 'spo2', 'stepSec', 'supportSegments', 'toSec', 'toco']);
     expect(JSON.stringify(w)).not.toMatch(/prolonged|amplitude|baseline|seed/);
     const meta = createLocalLearnerSource(() => config, { attemptId: 'a', elapsedSec: () => 10 }).getMeta();
     return expect(meta).resolves.toEqual({ enabled: true, fetalChannelsEnabled: true, oximetryEnabled: false });
@@ -280,5 +281,97 @@ describe('switching oximetry off keeps the authored values', () => {
     expect(validateConfig(off)).toEqual([]);
     off.oximetry!.enabled = true;
     expect(validateConfig(off).join(' ')).toMatch(/Starting SpO₂/);
+  });
+});
+
+describe('fetal strip start timing', () => {
+  const cfg = (fetalStart?: 'connected' | 'order_connection' | 'prerequisite_order_connection', extra: Partial<AuthorConfig> = {}) => defaultConfig({
+    stageDurationSec: 1800, fetalStart,
+    oximetry: { ...defaultOximetry(), startSpo2: 98, points: [{ id: 'p', atSec: 900, spo2: 95 }], supportChanges: [{ id: 'a', atSec: 300, support: { kind: 'room_air' } }] },
+    events: [{ id: 'future-decel', kind: 'prolonged_decel', startSec: 1200, durationSec: 240, amplitudeBpm: 60 }],
+    ...extra,
+  });
+  const store = () => { const m = new Map<string, string>(); return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), raw: m }; };
+  const connectedState = (order: number, connect: number) => ({ prerequisiteAtSec: null, orderAtSec: order, connectedAtSec: connect });
+
+  it('resolves the mode: off wins, otherwise the chosen timing, defaulting to connected', () => {
+    expect(fetalStartMode({ fetalChannelsEnabled: false, fetalStart: 'order_connection' })).toBe('off'); // timing is remembered while off
+    expect(fetalStartMode({ fetalChannelsEnabled: true })).toBe('connected');
+    expect(fetalStartMode({ fetalChannelsEnabled: true, fetalStart: 'prerequisite_order_connection' })).toBe('prerequisite_order_connection');
+    expect(fetalConnectedAt('connected', emptyFetalState())).toBe(0);
+    expect(fetalConnectedAt('off', connectedState(1, 2))).toBeNull();
+    expect(fetalConnectedAt('order_connection', emptyFetalState())).toBeNull();
+  });
+  it('order + connection: connecting without an order is refused, and nothing is remembered', () => {
+    let s = emptyFetalState();
+    const early = applyFetalEvent('order_connection', s, 'connect', 100);
+    expect(early.applied).toBe(false); expect(early.state).toBe(s);
+    s = applyFetalEvent('order_connection', s, 'order', 120).state;
+    expect(s.orderAtSec).toBe(120); expect(s.connectedAtSec).toBeNull();
+    const done = applyFetalEvent('order_connection', s, 'connect', 200);
+    expect(done.applied).toBe(true); expect(done.state).toEqual({ prerequisiteAtSec: null, orderAtSec: 120, connectedAtSec: 200 });
+    expect(applyFetalEvent('order_connection', done.state, 'connect', 900).state).toBe(done.state); // a repeat changes nothing
+    expect(applyFetalEvent('order_connection', done.state, 'order', 900).state).toBe(done.state);
+    expect(applyFetalEvent('order_connection', emptyFetalState(), 'prerequisite', 5).applied).toBe(false); // no prerequisite in this mode
+  });
+  it('prerequisite + order + connection: only in that order; an order that arrives too early is refused, not saved', () => {
+    let s = emptyFetalState();
+    expect(applyFetalEvent('prerequisite_order_connection', s, 'order', 10).applied).toBe(false);
+    expect(applyFetalEvent('prerequisite_order_connection', s, 'connect', 10).applied).toBe(false);
+    s = applyFetalEvent('prerequisite_order_connection', s, 'prerequisite', 20).state;
+    expect(applyFetalEvent('prerequisite_order_connection', s, 'connect', 25).applied).toBe(false); // still no order
+    expect(s.orderAtSec).toBeNull(); // the earlier refused order was not remembered
+    s = applyFetalEvent('prerequisite_order_connection', s, 'order', 30).state;
+    s = applyFetalEvent('prerequisite_order_connection', s, 'connect', 40).state;
+    expect(s).toEqual({ prerequisiteAtSec: 20, orderAtSec: 30, connectedAtSec: 40 });
+  });
+  it('off and connected modes take no events', () => {
+    expect(applyFetalEvent('off', emptyFetalState(), 'connect', 5).applied).toBe(false);
+    expect(applyFetalEvent('connected', emptyFetalState(), 'order', 5).applied).toBe(false);
+  });
+  it('gives a learner no fetal data at all until the monitor is connected', () => {
+    for (const mode of ['order_connection', 'prerequisite_order_connection'] as const) {
+      const w = buildLearnerWindow(cfg(mode), 1500, { fromSec: 0, toSec: 1500 }, { prerequisiteAtSec: 10, orderAtSec: 20, connectedAtSec: null });
+      expect(w.fetalConnectedAtSec).toBeNull(); expect(w.fhr).toEqual([]); expect(w.toco).toEqual([]);
+      expect(w.maternal).toHaveLength(1501); expect(w.spo2).toHaveLength(1501); // the other channels run from 0:00
+    }
+    expect(buildLearnerWindow(cfg('order_connection'), 1500, { fromSec: 0, toSec: 1500 }).fetalConnectedAtSec).toBeNull();
+  });
+  it('starts the strip at the connection second with no backfill, in any window and after any scroll', () => {
+    const c = cfg('order_connection'); const st = connectedState(500, 650);
+    const w = buildLearnerWindow(c, 1000, { fromSec: 0, toSec: 1000 }, st);
+    expect(w.fetalConnectedAtSec).toBe(650);
+    expect(w.fhr.slice(0, 650).every((v) => v === null)).toBe(true); expect(w.toco.slice(0, 650).every((v) => v === null)).toBe(true);
+    expect(w.fhr[650]).not.toBeNull(); expect(w.fhr.slice(650).filter((v) => v !== null).length).toBeGreaterThan(300);
+    const early = buildLearnerWindow(c, 1000, { fromSec: 100, toSec: 300 }, st); // reviewing history from before the connection
+    expect(early.fhr.every((v) => v === null)).toBe(true); expect(early.fetalConnectedAtSec).toBe(650);
+    // values from the connection on are the same tracing the author sees, not a fresh one
+    expect(w.fhr.slice(700, 720)).toEqual(sampleStage(c, 700, 719).fhr);
+  });
+  it('never changes maternal pulse, SpO2, support, or the learner clock-bound limits when the monitor connects', () => {
+    const c = cfg('prerequisite_order_connection');
+    const before = buildLearnerWindow(c, 1000, { fromSec: 0, toSec: 1000 }, emptyFetalState());
+    const after = buildLearnerWindow(c, 1000, { fromSec: 0, toSec: 1000 }, { prerequisiteAtSec: 100, orderAtSec: 200, connectedAtSec: 400 });
+    expect(after.maternal).toEqual(before.maternal); expect(after.spo2).toEqual(before.spo2);
+    expect(after.supportSegments).toEqual(before.supportSegments); expect(after.oxygenTimeline).toEqual(before.oxygenTimeline);
+    expect(after.toSec).toBe(before.toSec); expect(after.fromSec).toBe(before.fromSec);
+  });
+  it('does not reveal future events: a scheduled decel past the clock never appears, connected or not', () => {
+    const c = cfg('order_connection'); const st = connectedState(10, 20);
+    const w = buildLearnerWindow(c, 900, { fromSec: 0, toSec: 5000 }, st);
+    expect(w.toSec).toBe(900); expect(Math.min(...(w.fhr.filter((v) => v !== null) as number[]))).toBeGreaterThan(110); // the 1200s decel is not there yet
+    expect(JSON.stringify(w)).not.toMatch(/future-decel|prolonged|prerequisite|order_connection/);
+  });
+  it('keeps the connection time and state across a reload, and distrusts a saved state that skips the order', () => {
+    const st = store();
+    saveFetalState('att', st, connectedState(100, 160));
+    expect(loadFetalState('att', st)).toEqual(connectedState(100, 160));
+    st.raw.set(fetalKey('att'), JSON.stringify({ prerequisiteAtSec: null, orderAtSec: null, connectedAtSec: 50 }));
+    expect(loadFetalState('att', st)).toEqual(emptyFetalState());
+    st.raw.set(fetalKey('att'), 'not json'); expect(loadFetalState('att', st)).toEqual(emptyFetalState());
+  });
+  it('validates the chosen timing', () => {
+    expect(validateConfig(cfg('order_connection'))).toEqual([]);
+    expect(validateConfig(cfg('nonsense' as never)).join(' ')).toMatch(/when the fetal strip starts/);
   });
 });

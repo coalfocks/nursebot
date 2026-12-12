@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { MonitoringChart } from './MonitoringChart';
 import OximetryAuthoring from './OximetryAuthoring';
 import { activeOximetry } from './oximetry';
+import { FETAL_MODE_LABELS, fetalStartMode, type FetalStartMode } from './fetalConnection';
 import { sampleStage } from './engine';
 import { EVENT_KIND_LABELS, EVENT_LIMITS, newId, validateConfig } from './config';
 import { VARIABILITY_AMPLITUDE_BPM, type AuthorConfig, type GapChannel, type MonitoringEvent, type MonitoringEventKind, type SignalGap, type Variability } from './types';
@@ -68,7 +69,15 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
         <>
           <div className="grid gap-4 rounded-md border border-slate-200 p-4 md:grid-cols-2">
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.enabled} onChange={(e) => set({ enabled: e.target.checked })} />Show the Monitoring tab for this stage</label>
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.fetalChannelsEnabled} onChange={(e) => set({ fetalChannelsEnabled: e.target.checked })} />Fetal channels on (FHR and external TOCO strip). Turn off for postpartum rooms; maternal pulse stays.</label>
+            <Field label="Fetal strip starts (FHR and external TOCO)" hint="Maternal pulse and SpO₂ never depend on this. Until the strip starts, learners get no fetal data, no strip and no hint of what is coming.">
+              <select className={inputCls} value={fetalStartMode(draft)} onChange={(e) => {
+                const m = e.target.value as FetalStartMode;
+                // Off keeps the chosen timing so switching back on restores it.
+                set(m === 'off' ? { fetalChannelsEnabled: false } : { fetalChannelsEnabled: true, fetalStart: m });
+              }}>
+                {(Object.keys(FETAL_MODE_LABELS) as FetalStartMode[]).map((m) => <option key={m} value={m}>{FETAL_MODE_LABELS[m]}</option>)}
+              </select>
+            </Field>
             <NumberInput label="Stage length (seconds)" value={draft.stageDurationSec} onChange={(n) => set({ stageDurationSec: n })} />
             <NumberInput label="Seed (same seed = same tracing for every learner)" value={draft.seed} onChange={(n) => set({ seed: n })} />
             <NumberInput label="Maternal pulse baseline (bpm)" value={draft.maternal.baselineBpm} onChange={(n) => set({ maternal: { ...draft.maternal, baselineBpm: n } })} />

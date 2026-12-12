@@ -10,6 +10,8 @@ import type { Profile } from '../lib/roles';
 import { FIXTURE_CONFIGS, PREVIEW_STAGES } from './fixtures';
 import { STAGE_KEY, migrateLegacy, readStoredStage } from './previewState';
 import { HANDOFF_MONITORING_CONFIGS, HANDOFF_MONITORING_STAGES, HANDOFF_PATIENTS } from './handoffFixtures';
+import FetalHarness from './FetalHarness';
+import { fetalKey, fetalStartMode, loadFetalState } from '../features/emr/monitoring/fetalConnection';
 import { HandoffLearnerRoute, readHandoffPatient, saveHandoffPatient } from './handoffPreview';
 
 // Authoring is code-split: a learner session never downloads it.
@@ -42,7 +44,7 @@ function App() {
   const profile = useMemo(() => ({ id: `preview-${role}`, role } as unknown as Profile), [role]);
   const attemptId = `preview-attempt-${stage}`;
   const clock = useMemo(() => createAttemptClock(attemptId, localStorage), [attemptId]);
-  const source = useMemo(() => createLocalLearnerSource(() => readConfig(stage), clock), [stage, clock]);
+  const source = useMemo(() => createLocalLearnerSource(() => readConfig(stage), clock, () => loadFetalState(attemptId, localStorage)), [stage, clock, attemptId]);
   const setStage = (id: string) => { localStorage.setItem(STAGE_KEY, id); setStageState(id); };
   const pickRole = (r: Role) => { localStorage.setItem('emr-monitoring-preview:role', r); setRole(r); };
   const loadConfig = useCallback(async (s: string) => structuredClone(readConfig(s)), []);
@@ -104,8 +106,9 @@ function App() {
             <strong>Preview tools (not part of the learner tab):</strong>{' '}
             <button type="button" className="underline" onClick={() => { clock.shift(300); setVersion((v) => v + 1); }}>Skip ahead 5 min</button>{' · '}
             <button type="button" className="underline" onClick={() => { clock.shift(1800); setVersion((v) => v + 1); }}>Skip ahead 30 min</button>{' · '}
-            <button type="button" className="underline" onClick={() => { clock.restart(); localStorage.removeItem(`emr-monitoring:marks:${attemptId}`); localStorage.removeItem(testOrdersKey(attemptId)); setVersion((v) => v + 1); }}>Restart this attempt clock</button>{' · '}
+            <button type="button" className="underline" onClick={() => { clock.restart(); localStorage.removeItem(`emr-monitoring:marks:${attemptId}`); localStorage.removeItem(testOrdersKey(attemptId)); localStorage.removeItem(fetalKey(attemptId)); setVersion((v) => v + 1); }}>Restart this attempt clock</button>{' · '}
             <button type="button" className="underline" onClick={() => { Object.keys(localStorage).filter((k) => k.startsWith('emr-monitoring') || k.startsWith('emr-handoff')).forEach((k) => localStorage.removeItem(k)); setVersion((v) => v + 1); }}>Reset all preview data</button>
+            <div className="mt-2"><FetalHarness key={attemptId + version} attemptId={attemptId} mode={fetalStartMode(readConfig(stage))} nowSec={() => clock.elapsedSec()} storage={localStorage} /></div>
             <p className="mt-1">The clock is stored per attempt, so switching tabs or reloading keeps your place. In production the learner never receives future samples; in this preview the fixture data is bundled, so a determined tester could find it in devtools.</p>
           </div>
         </>

@@ -78,11 +78,15 @@ export interface OximetryConfig {
   orders: OxygenOrder[];
 }
 
+import type { FetalStartTiming } from './fetalConnection';
+
 export interface AuthorConfig {
   version: 1;
   enabled: boolean;
   /** Postpartum rooms turn this off: FHR and TOCO are not shown or generated. Maternal pulse stays. */
   fetalChannelsEnabled: boolean;
+  /** When the fetal strip begins for a learner. Absent = connected from the start. Only used while fetalChannelsEnabled is on; kept when it is switched off. */
+  fetalStart?: FetalStartTiming;
   /** Fixes the noise pattern so every learner sees the same tracing. */
   seed: number;
   stageDurationSec: number;
@@ -117,6 +121,11 @@ export interface OxygenTimelineEntry {
 
 /** Samples only (what the chart draws). Authors get this for the whole stage; learners get it clamped by the clock. */
 export interface StageSamples {
+  /**
+   * Second the fetal strip began, or null when there is none (off, or not connected yet): then fhr and toco are empty.
+   * Values before this second are null ("not connected"), never backfilled.
+   */
+  fetalConnectedAtSec: number | null;
   /** Window actually returned, clamped to [0, nowSec]. */
   fromSec: number;
   toSec: number;

@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useId, useMemo } from 'react';
 import type { LearnerMark, StageSamples, SupportState } from './types';
 import { formatElapsed } from './clock';
 import { supportLabel, supportShortLabel } from './oximetry';
@@ -27,6 +27,8 @@ export interface ChartProps {
   reviewing: boolean;
   /** Set when the trace has ended: draws an end marker if it is inside the view. */
   endedAtSec?: number | null;
+  /** Second the fetal strip began. Before it, the fetal panels are hatched "Not connected" and carry no data. */
+  fetalConnectedAtSec?: number | null;
 }
 
 export const xFor = (sec: number, start: number, end: number) => GUTTER + ((sec - start) / (end - start)) * PLOT_W;
@@ -51,7 +53,8 @@ function supportStyle(s: SupportState): { fill: string; stroke: string; dash?: s
   return { fill: '#dbeafe', stroke: '#2563eb' };
 }
 
-export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, oximetry = false, marks, hoverSec, onHover, reviewing, endedAtSec = null }: ChartProps) {
+export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, oximetry = false, marks, hoverSec, onHover, reviewing, endedAtSec = null, fetalConnectedAtSec = null }: ChartProps) {
+  const hatchId = useId().replace(/:/g, '');
   const panels = [...(fetal ? ['fhr', 'toco', 'maternal'] : ['maternal']), ...(oximetry ? ['spo2'] : [])] as PanelKey[];
   const layout = useMemo(() => {
     let y = 4;
@@ -101,6 +104,23 @@ export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, 
             ))}
             {ticks.map((s) => <line key={s} x1={xFor(s, viewStartSec, viewEndSec)} x2={xFor(s, viewStartSec, viewEndSec)} y1={top} y2={top + p.h} stroke="#e2e8f0" />)}
             <text x={GUTTER + 6} y={top + 13} fontSize={11} fontWeight={600} fill="#334155">{p.label} ({p.unit})</text>
+            {(key === 'fhr' || key === 'toco') && fetalConnectedAtSec != null && fetalConnectedAtSec > Math.max(0, viewStartSec) && (() => {
+              const x1 = xFor(Math.max(0, viewStartSec), viewStartSec, viewEndSec);
+              const x2 = xFor(Math.min(fetalConnectedAtSec, viewEndSec), viewStartSec, viewEndSec);
+              return (
+                <g data-testid={`not-connected-${key}`}>
+                  <defs><pattern id={`nc-${hatchId}`} width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#cbd5e1" strokeWidth="2" /></pattern></defs>
+                  <rect x={x1} y={top} width={Math.max(0, x2 - x1)} height={p.h} fill={`url(#nc-${hatchId})`} opacity={0.9} />
+                  {x2 - x1 > 90 && <text x={x1 + 6} y={top + p.h / 2} fontSize={11} fill="#475569" fontWeight={600}>Not connected</text>}
+                </g>
+              );
+            })()}
+            {key === 'fhr' && fetalConnectedAtSec != null && fetalConnectedAtSec > 0 && fetalConnectedAtSec >= viewStartSec && fetalConnectedAtSec <= viewEndSec && (
+              <g data-testid="fetal-connected-marker">
+                <line x1={xFor(fetalConnectedAtSec, viewStartSec, viewEndSec)} x2={xFor(fetalConnectedAtSec, viewStartSec, viewEndSec)} y1={top} y2={top + p.h} stroke="#0f766e" strokeWidth={1.5} strokeDasharray="5 3" />
+                <text x={xFor(fetalConnectedAtSec, viewStartSec, viewEndSec) + (xFor(fetalConnectedAtSec, viewStartSec, viewEndSec) > W - 230 ? -4 : 4)} textAnchor={xFor(fetalConnectedAtSec, viewStartSec, viewEndSec) > W - 230 ? 'end' : 'start'} y={top + p.h - 6} fontSize={10} fill="#0f766e" fontWeight={600}>Fetal monitor connected {formatElapsed(fetalConnectedAtSec)}</text>
+              </g>
+            )}
             <path d={pathFor(values, win?.fromSec ?? 0, viewStartSec, viewEndSec, top, p.min, p.max, p.h)} fill="none" stroke={p.color} strokeWidth={1.6} strokeLinejoin="round" data-testid={`trace-${key}`} />
           </g>
         );

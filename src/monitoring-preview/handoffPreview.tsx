@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import HandoffPath, { type HandoffMonitoringArgs } from '../features/emr/handoff/HandoffPath';
 import EmrMonitoringTab from '../features/emr/monitoring/EmrMonitoringTab';
 import { createLocalLearnerSource } from '../features/emr/monitoring/engine';
@@ -7,6 +7,9 @@ import { harnessJumpTo, loadState, saveState, stateKey } from '../features/emr/h
 import { STAGE_IDS, type HandoffPatientConfig } from '../features/emr/handoff/types';
 import type { AuthorConfig } from '../features/emr/monitoring/types';
 import { HANDOFF_PATIENTS, HANDOFF_PATIENT_DESCRIPTIONS } from './handoffFixtures';
+import FetalHarness from './FetalHarness';
+import { fetalKey, fetalStartMode, loadFetalState } from '../features/emr/monitoring/fetalConnection';
+import { createAttemptClock } from '../features/emr/monitoring/clock';
 
 const PATIENT_KEY = 'emr-handoff-preview:patient';
 const CONFIG_KEY = (id: string) => `emr-handoff-preview:config:${id}`;
@@ -26,7 +29,7 @@ const progressKeys = (patientId: string) => {
   const keys = [stateKey(patientId)];
   for (const s of STAGE_IDS) {
     const attempt = `handoff-${patientId}-${s}`;
-    keys.push(`emr-monitoring:clock:${attempt}`, `emr-monitoring:marks:${attempt}`, `emr-monitoring:orders:${attempt}`);
+    keys.push(fetalKey(attempt), `emr-monitoring:clock:${attempt}`, `emr-monitoring:marks:${attempt}`, `emr-monitoring:orders:${attempt}`);
   }
   return keys;
 };
@@ -35,9 +38,24 @@ const clearProgress = (patientId: string) => progressKeys(patientId).forEach((k)
 /** Runs on the settings frozen into the stage when it opened, never on the live config, so editing the editor can't change a running attempt. */
 function HandoffMonitoring({ args }: { args: HandoffMonitoringArgs }) {
   const frozen = args.monitoring as AuthorConfig | undefined;
-  const source = useMemo(() => (frozen ? createLocalLearnerSource(() => frozen, args.clock) : null), [frozen, args.clock]);
+  const source = useMemo(() => (frozen ? createLocalLearnerSource(() => frozen, args.clock, () => loadFetalState(args.attemptId, localStorage)) : null), [frozen, args.clock, args.attemptId]);
   if (!source) return null;
   return <EmrMonitoringTab key={args.attemptId} attemptId={args.attemptId} source={source} clock={args.clock} storage={localStorage} allowTestOrders />;
+}
+
+/** Harness box for the stage that is open right now. The mode comes from the settings frozen into that stage when it opened. */
+function HandoffFetalHarness({ patientId }: { patientId: string }) {
+  const [tick, setTick] = useState(0);
+  useEffect(() => { const id = setInterval(() => setTick((n) => n + 1), 1000); return () => clearInterval(id); }, []);
+  void tick;
+  const progress = loadState(localStorage, patientId);
+  if (!progress) return null;
+  const stage = progress.stages[progress.currentIndex];
+  const monitoring = stage.snapshot?.monitoring as AuthorConfig | undefined;
+  if (!monitoring) return null;
+  const attemptId = `handoff-${patientId}-${STAGE_IDS[progress.currentIndex]}`;
+  const clock = createAttemptClock(attemptId, localStorage, Date.now, { startedAtMs: stage.startedAtMs });
+  return <FetalHarness key={attemptId} attemptId={attemptId} mode={fetalStartMode(monitoring)} nowSec={() => clock.elapsedSec()} storage={localStorage} />;
 }
 
 /** The learner path, with the test harness in its own box underneath. The harness is the only place with a stage picker. */
@@ -77,6 +95,7 @@ export function HandoffLearnerRoute({ readMonitoringConfig }: { readMonitoringCo
           ))}
           <button type="button" className="rounded border border-amber-700 px-2 py-1 underline" onClick={() => { clearProgress(patientId); setVersion((v) => v + 1); }}>Reset this patient’s progress</button>
         </div>
+        <HandoffFetalHarness key={`${patientId}-${version}`} patientId={patientId} />
         <p className="text-xs text-amber-900">Progress is saved in this browser per patient, so reloading the page keeps your place. Learners never get a stage picker.</p>
       </div>
     </div>

@@ -2,6 +2,7 @@ import type {
   AuthorConfig, LearnerMonitoringSource, LearnerWindow, MonitoringChannel, MonitoringEvent, AttemptClock, StageSamples, OximetryConfig,
 } from './types';
 import { VARIABILITY_AMPLITUDE_BPM } from './types';
+import { fetalConnectedAt, fetalStartMode, emptyFetalState, type FetalConnectionState } from './fetalConnection';
 import { activeOximetry, buildOxygenTimeline, supportSegments } from './oximetry';
 
 export const MAX_WINDOW_SEC = 1800;
@@ -168,14 +169,14 @@ export function sampleStage(config: AuthorConfig, fromSec: number, toSec: number
     }
   }
   const end = from + (n > 0 ? (n - 1) * stepSec : 0);
-  return { fromSec: from, toSec: end, stepSec, fhr, toco, maternal, spo2, supportSegments: o && n > 0 ? supportSegments(o, from, end) : [] };
+  return { fromSec: from, toSec: end, stepSec, fhr, toco, maternal, spo2, fetalConnectedAtSec: fetal ? 0 : null, supportSegments: o && n > 0 ? supportSegments(o, from, end) : [] };
 }
 
 /**
  * The learner boundary. Anything after nowSec (and before 0) is cut off here, and the result has no
  * events, baselines or schedule, only samples that have already happened.
  */
-export function buildLearnerWindow(config: AuthorConfig, nowSec: number, request: { fromSec: number; toSec: number }): LearnerWindow {
+export function buildLearnerWindow(config: AuthorConfig, nowSec: number, request: { fromSec: number; toSec: number }, fetalState: FetalConnectionState = emptyFetalState()): LearnerWindow {
   const now = Math.max(0, Math.floor(nowSec));
   const to = Math.min(Math.floor(request.toSec), now, config.stageDurationSec);
   const from = Math.max(0, Math.floor(request.fromSec), to - MAX_WINDOW_SEC);
@@ -184,13 +185,19 @@ export function buildLearnerWindow(config: AuthorConfig, nowSec: number, request
   // The timeline follows the attempt clock, not the scrolled view: what was ordered or applied so far is always listed.
   const ox = config.enabled ? activeOximetry(config) : null;
   const oxygenTimeline = ox ? buildOxygenTimeline(ox, Math.min(now, config.stageDurationSec)) : [];
-  if (!config.enabled || to < from) return { fromSec: from, toSec: from, stepSec: 1, fhr: [], toco: [], maternal: [], spo2: [], supportSegments: [], oxygenTimeline, ...ended };
-  return { ...sampleStage(config, from, to, 1), oxygenTimeline, ...ended };
+  const connectedAt = config.enabled ? fetalConnectedAt(fetalStartMode(config), fetalState) : null;
+  if (!config.enabled || to < from) return { fromSec: from, toSec: from, stepSec: 1, fhr: [], toco: [], maternal: [], spo2: [], supportSegments: [], oxygenTimeline, fetalConnectedAtSec: connectedAt, ...ended };
+  const samples = sampleStage(config, from, to, 1);
+  // Fetal data exists for a learner only from the second the monitor was actually connected. Maternal pulse and SpO2 are
+  // sampled above without looking at this, so connecting never changes them.
+  if (connectedAt == null) return { ...samples, fhr: [], toco: [], fetalConnectedAtSec: null, oxygenTimeline, ...ended };
+  const fromConnection = (values: (number | null)[]) => values.map((v, k) => (samples.fromSec + k < connectedAt ? null : v));
+  return { ...samples, fhr: fromConnection(samples.fhr), toco: fromConnection(samples.toco), fetalConnectedAtSec: connectedAt, oxygenTimeline, ...ended };
 }
 
-export function createLocalLearnerSource(getConfig: () => AuthorConfig, clock: AttemptClock): LearnerMonitoringSource {
+export function createLocalLearnerSource(getConfig: () => AuthorConfig, clock: AttemptClock, getFetalState: () => FetalConnectionState = emptyFetalState): LearnerMonitoringSource {
   return {
-    async getMeta() { const c = getConfig(); return { enabled: c.enabled, fetalChannelsEnabled: c.enabled && c.fetalChannelsEnabled, oximetryEnabled: c.enabled && !!activeOximetry(c) }; },
-    async getWindow(request) { return buildLearnerWindow(getConfig(), clock.elapsedSec(), request); },
+    async getMeta() { const c = getConfig(); return { enabled: c.enabled, fetalChannelsEnabled: c.enabled && fetalStartMode(c) === 'connected', oximetryEnabled: c.enabled && !!activeOximetry(c) }; },
+    async getWindow(request) { return buildLearnerWindow(getConfig(), clock.elapsedSec(), request, getFetalState()); },
   };
 }

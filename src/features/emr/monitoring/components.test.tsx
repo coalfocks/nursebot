@@ -6,6 +6,7 @@ import { createLocalLearnerSource } from './engine';
 import { createAttemptClock, loadMarks } from './clock';
 import { defaultConfig } from './config';
 import { defaultOximetry } from './oximetry';
+import { saveFetalState, loadFetalState } from './fetalConnection';
 import type { AuthorConfig, LearnerMonitoringSource } from './types';
 import type { Profile } from '../../../lib/roles';
 
@@ -43,7 +44,7 @@ describe('EmrMonitoringTab (learner)', () => {
     const { storage, clock, advance } = setup(defaultConfig(), 100);
     advance(3600); // hour in a background tab
     const reloaded = createAttemptClock('att', storage, () => 10_000_000 + 3600 * 1000);
-    const source: LearnerMonitoringSource = { getMeta: async () => ({ enabled: true, fetalChannelsEnabled: true, oximetryEnabled: false }), getWindow: async (r) => ({ fromSec: r.fromSec, toSec: r.toSec, stepSec: 1, fhr: [], toco: [], maternal: [], spo2: [], supportSegments: [], oxygenTimeline: [] }) };
+    const source: LearnerMonitoringSource = { getMeta: async () => ({ enabled: true, fetalChannelsEnabled: true, oximetryEnabled: false }), getWindow: async (r) => ({ fromSec: r.fromSec, toSec: r.toSec, stepSec: 1, fhr: [], toco: [], maternal: [], spo2: [], supportSegments: [], oxygenTimeline: [], fetalConnectedAtSec: 0 }) };
     render(<EmrMonitoringTab attemptId="att" source={source} clock={reloaded} storage={storage} tickMs={50} />);
     expect((await screen.findByTestId('attempt-clock')).textContent).toMatch(/1:01:40/);
     void clock;
@@ -158,7 +159,7 @@ describe('oximetry and oxygen support (learner)', () => {
     const mat = setup(oxConfig(false), 300);
     const { unmount } = render(<EmrMonitoringTab attemptId="att" source={mat.source} clock={mat.clock} storage={mat.storage} tickMs={50} />);
     const line = (await screen.findByTestId('active-channels')).textContent ?? '';
-    expect(line).toMatch(/Active channels: Maternal pulse, SpO₂ with oxygen support\./); expect(line).toMatch(/Fetal monitoring is not used/); expect(line).not.toMatch(/only/i);
+    expect(line).toMatch(/Active channels: Maternal pulse, SpO₂ with oxygen support\./); expect(line).toMatch(/Fetal monitoring is not connected/); expect(line).not.toMatch(/only/i);
     unmount();
     const full = setup(oxConfig(true), 300);
     const second = render(<EmrMonitoringTab attemptId="att" source={full.source} clock={full.clock} storage={full.storage} tickMs={50} />);
@@ -166,7 +167,7 @@ describe('oximetry and oxygen support (learner)', () => {
     second.unmount();
     const none = setup(defaultConfig({ fetalChannelsEnabled: false, contractions: null }), 300);
     render(<EmrMonitoringTab attemptId="att" source={none.source} clock={none.clock} storage={none.storage} tickMs={50} />);
-    expect((await screen.findByTestId('active-channels')).textContent).toMatch(/Active channels: Maternal pulse\. Fetal monitoring is not used/);
+    expect((await screen.findByTestId('active-channels')).textContent).toMatch(/Active channels: Maternal pulse\. Fetal monitoring is not connected/);
   });
   it('postpartum rooms show SpO2 and support with the fetal strips off', async () => {
     const { storage, clock, source } = setup(oxConfig(false), 500);
@@ -213,6 +214,68 @@ describe('oximetry and oxygen support (learner)', () => {
     render(<EmrMonitoringTab attemptId="att" source={without.source} clock={without.clock} storage={without.storage} tickMs={50} />);
     await screen.findByTestId('monitoring-chart');
     expect(screen.queryByTestId('panel-spo2')).toBeNull(); expect(screen.queryByTestId('oxygen-timeline')).toBeNull(); expect(screen.queryByTestId('support-strip')).toBeNull();
+  });
+});
+
+describe('fetal strip start (learner)', () => {
+  const cond = (fetalStart: 'order_connection' | 'prerequisite_order_connection') => defaultConfig({
+    fetalStart, oximetry: { ...defaultOximetry(), points: [{ id: 'p', atSec: 300, spo2: 96 }] },
+    events: [{ id: 'hidden', kind: 'prolonged_decel', startSec: 1500, durationSec: 240, amplitudeBpm: 60 }],
+  });
+  const mountCond = (mode: 'order_connection' | 'prerequisite_order_connection', startOffset = 400) => {
+    const env = setup(cond(mode), startOffset);
+    const source = createLocalLearnerSource(() => cond(mode), env.clock, () => loadFetalState('att', env.storage));
+    const ui = render(<EmrMonitoringTab attemptId="att" source={source} clock={env.clock} storage={env.storage} tickMs={50} />);
+    return { ...env, source, ui };
+  };
+  it('shows no fetal strip, data or hint before the monitor is connected, while maternal pulse and SpO2 run', async () => {
+    const { ui } = mountCond('prerequisite_order_connection');
+    await waitFor(() => expect(screen.getByTestId('trace-maternal').getAttribute('d')).toMatch(/^M/));
+    expect(screen.queryByTestId('panel-fhr')).toBeNull(); expect(screen.queryByTestId('panel-toco')).toBeNull();
+    expect(screen.queryByTestId('not-connected-fhr')).toBeNull();
+    expect(screen.getByTestId('trace-spo2').getAttribute('d')).toMatch(/^M/);
+    const line = screen.getByTestId('active-channels').textContent ?? '';
+    expect(line).toMatch(/Maternal pulse, SpO₂ with oxygen support\. Fetal monitoring is not connected\./);
+    expect(ui.container.textContent).not.toMatch(/prerequisite|decel|hidden|Place order|FHR|TOCO|Fetal heart/i);
+  });
+  it('starts the strip at the connection time, hatched "Not connected" before it, without touching the other channels or the clock', async () => {
+    const { storage, clock, ui } = mountCond('order_connection', 600);
+    await waitFor(() => expect(screen.getByTestId('trace-maternal').getAttribute('d')).toMatch(/^M/));
+    const maternalBefore = screen.getByTestId('trace-maternal').getAttribute('d'); const spo2Before = screen.getByTestId('trace-spo2').getAttribute('d');
+    const clockBefore = screen.getByTestId('attempt-clock').textContent;
+    saveFetalState('att', storage, { prerequisiteAtSec: null, orderAtSec: 590, connectedAtSec: 600 }); // what the harness saves
+    await waitFor(() => expect(screen.getByTestId('panel-fhr')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('trace-fhr').getAttribute('d')).toMatch(/^M/));
+    expect(screen.getByTestId('not-connected-fhr')).toBeTruthy(); expect(screen.getByTestId('not-connected-toco')).toBeTruthy();
+    expect(screen.getByTestId('fetal-connected-marker').textContent).toMatch(/Fetal monitor connected 10:00/);
+    expect(screen.getByTestId('active-channels').textContent).toMatch(/Fetal heart rate, External TOCO, Maternal pulse/);
+    // The panels move down when the fetal strips appear, so compare the shape of each line (y relative to its first point), not absolute y.
+    const shape = (d: string | null) => { const ys = [...(d ?? '').matchAll(/[ML]([\d.]+) ([\d.]+)/g)].map((m) => Number(m[2])); return ys.map((y) => Math.round((y - ys[0]) * 10) / 10); };
+    expect(shape(screen.getByTestId('trace-maternal').getAttribute('d'))).toEqual(shape(maternalBefore));
+    expect(shape(screen.getByTestId('trace-spo2').getAttribute('d'))).toEqual(shape(spo2Before));
+    expect(screen.getByTestId('attempt-clock').textContent).toBe(clockBefore);
+    expect(clock.elapsedSec()).toBeGreaterThanOrEqual(600); expect(ui.container.textContent).not.toMatch(/hidden|prolonged/i);
+  });
+  it('keeps the connection time and state after a reload', async () => {
+    const { storage, clock, ui } = mountCond('order_connection', 700);
+    await screen.findByTestId('monitoring-chart');
+    saveFetalState('att', storage, { prerequisiteAtSec: null, orderAtSec: 640, connectedAtSec: 660 });
+    await screen.findByTestId('panel-fhr');
+    ui.unmount();
+    const again = createLocalLearnerSource(() => cond('order_connection'), clock, () => loadFetalState('att', storage));
+    render(<EmrMonitoringTab attemptId="att" source={again} clock={clock} storage={storage} tickMs={50} />);
+    await waitFor(() => expect(screen.getByTestId('fetal-connected-marker').textContent).toMatch(/connected 11:00/));
+    expect(screen.getByTestId('attempt-clock').textContent).toMatch(/11:4\d|11:[45]\d/);
+  });
+  it('reads "not connected" when hovering before the connection', async () => {
+    const { storage } = mountCond('order_connection', 700);
+    await screen.findByTestId('monitoring-chart');
+    saveFetalState('att', storage, { prerequisiteAtSec: null, orderAtSec: 640, connectedAtSec: 660 });
+    const svg = await screen.findByTestId('monitoring-chart');
+    await screen.findByTestId('fetal-connected-marker');
+    svg.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 300, right: 1000, bottom: 300, x: 0, y: 0, toJSON() {} }) as DOMRect;
+    fireEvent.mouseMove(svg, { clientX: 300, clientY: 50 }); // second ~ 10 + 700 - 600 + ... lands before 660
+    await waitFor(() => expect(screen.getByTestId('hover-readout').textContent).toMatch(/Fetal monitor not connected/));
   });
 });
 
@@ -297,6 +360,22 @@ describe('MonitoringAuthoring (Super Admin)', () => {
     fireEvent.change(await screen.findByLabelText('Starting SpO₂ (%)'), { target: { value: '30' } });
     expect(screen.getByRole('alert').textContent).toMatch(/Starting SpO₂/);
     expect((screen.getByRole('button', { name: 'Save stage' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it('lets a Super Admin choose when the fetal strip starts, remembers the timing while off, and saves it', async () => {
+    const save = vi.fn(async () => {});
+    render(<MonitoringAuthoring profile={as('super_admin')} stages={[{ id: 'a', label: 'Stage A' }]} loadConfig={async () => defaultConfig()} saveConfig={save} />);
+    const select = (await screen.findByLabelText(/Fetal strip starts/)) as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(['off', 'connected', 'order_connection', 'prerequisite_order_connection']);
+    expect(select.value).toBe('connected');
+    fireEvent.change(select, { target: { value: 'prerequisite_order_connection' } });
+    fireEvent.change(select, { target: { value: 'off' } });
+    expect(screen.queryByText('Fetal heart rate')).toBeNull(); // fetal sections hide while off
+    fireEvent.change(select, { target: { value: 'order_connection' } });
+    expect(select.value).toBe('order_connection'); expect(screen.getByText('Fetal heart rate')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Save stage' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    const saved = (save.mock.calls[0] as unknown as [string, AuthorConfig])[1];
+    expect(saved.fetalChannelsEnabled).toBe(true); expect(saved.fetalStart).toBe('order_connection');
   });
   it('refuses everyone except Super Admins and never loads a config for them', () => {
     for (const role of ['student', 'school_admin', 'test_user']) {
