@@ -24,7 +24,7 @@ create table student_room_assignments (
   communication_score numeric(3,1), mdm_score numeric(3,1), grade numeric,
   communication_breakdown jsonb, mdm_breakdown jsonb, learning_objectives text,
   nurse_feedback jsonb, feedback_generated_at timestamptz, feedback_debrief jsonb,
-  scoring_start_at timestamptz, rubric_version text, assessment_case_key_version text, assessment_version text,
+  scoring_start_at timestamptz, rubric_version text, case_key_version text, assessment_case_key_version text, assessment_version text,
   source_event_ids jsonb not null default '[]'::jsonb, technical_incomplete boolean not null default false, safety_result jsonb
 );
 create table feedback_assessment_runs (

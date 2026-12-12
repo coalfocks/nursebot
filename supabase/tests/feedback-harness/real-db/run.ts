@@ -6,13 +6,16 @@ import { ACTIVITY, OPENER, SCHOOL, model, moveLearner, newLearner, psql, seed, s
 
 const [dir] = Deno.args;
 if (!dir) { console.error('usage: run.ts <functions-dir> [--json out.json]'); Deno.exit(2); }
+const V87 = Deno.args.includes('--v87'); // extra controls for a build derived from the deployed v87 source
 const jsonOut = Deno.args.includes('--json') ? Deno.args[Deno.args.indexOf('--json') + 1] : null;
 const h = await startHarness({ dirs: { t: dir } });
 const call = (id: string, body: Record<string, unknown> = {}, who: Parameters<typeof h.call>[3] = 'learner') => h.call('t', id, body, who);
 const rerun = (body: Record<string, unknown>, who: Parameters<typeof h.rerun>[2]) => h.rerun('t', body, who);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const saveScores = (id: string) => psql(`update student_room_assignments set feedback_status='completed', communication_score=3, mdm_score=2 where id='${id}';`);
-const reset = () => { model.calls = 0; model.delayMs = 0; model.fail = false; };
+const reset = () => { model.calls = 0; model.delayMs = 0; model.fail = false; model.badEvidence = false; model.mdmMaxTokens = []; };
+// A failing request may retain a rejected-feedback DIAGNOSTIC run (history only, no scores); that is not a saved result.
+const onlyRejectedDiagnostics = async (id: string) => Number(await psql(`select count(*) from feedback_assessment_runs where assignment_id='${id}' and not (technical_incomplete and result->>'status' = 'rejected');`)) === 0;
 
 type Result = { scenario: string; check: string; ok: boolean; detail?: unknown };
 const results: Result[] = [];
@@ -65,7 +68,7 @@ await scenario('5. a failing retry must not mark a saved review failed', async (
   await sleep(250); await saveScores(id);
   const r = await req; const s = await snap(id);
   check('the retry fails (500)', r.http === 500, r);
-  check('saved review stays completed with 3/2 and no error text', isSaved(s, 0), s);
+  check('saved review stays completed with 3/2 and no error text (a rejected-feedback diagnostic run may be retained)', isSaved(s, s.runs) && await onlyRejectedDiagnostics(id), s);
 });
 
 await scenario('5b. control: a failing request on an unsaved row is still marked failed', async () => {
@@ -218,7 +221,7 @@ await scenario('9d. rerun-assessments with a failing model must not mark the sav
   const id = await seed({ scores: [3, 2] });
   model.fail = true;
   const r = await rerun({ assignment_ids: [id] }, 'super'); const s = await snap(id);
-  check('the rerun reports the failure but the saved review stays completed 3/2, no error text', r.http === 200 && r.body.success === false && isSaved(s, 0), { r, s });
+  check('the rerun reports the failure but the saved review stays completed 3/2, no error text', r.http === 200 && r.body.success === false && isSaved(s, s.runs) && await onlyRejectedDiagnostics(id), { r, s });
 });
 
 // ---- school scope: assignment school AND the learner's CURRENT school must both match the school admin ----
@@ -281,6 +284,57 @@ await scenario('9i. a mixed request is all-or-nothing: one out-of-scope assignme
   const snaps = await Promise.all([good, moved, otherLearner].map(snap));
   check('403 and nothing regraded (including the valid one)', r.http === 403 && snaps.every((s) => isSaved(s, 0)) && model.calls === 0, { r, snaps });
 });
+
+// ---- controls for a build derived from the deployed v87 (--v87): deadline, MDM recovery, rejected feedback, MAR provenance
+if (V87) {
+  await scenario('V1. MAR provenance: the MAR case version is never written; grading provenance is', async () => {
+    const ids = [await seed({}), await seed({ scores: [3, 2] }), await seed({ noActivity: true, manifest: OPENER })];
+    await call(ids[0]); await call(ids[1], { forceRegrade: true }, 'super'); await call(await seed({ status: 'failed', manifest: OPENER }));
+    const rows = await Promise.all(ids.map(snap));
+    check('case_key_version (MAR) unchanged on a first grade, an admin regrade and a no-activity row', rows.every((x) => x.mar_version === 'room-80-mar-v1'), rows.map((x) => x.mar_version));
+    check('graded rows carry assessment_case_key_version (grading provenance)', rows[0].grading_key != null && rows[1].grading_key != null && rows[0].grading_key !== 'room-80-mar-v1', rows.map((x) => x.grading_key));
+  });
+
+  await scenario('V2. rejected feedback: unsaved row is failed with the reason and a diagnostic is retained', async () => {
+    const id = await seed({}); model.badEvidence = true;
+    const r = await call(id); const s = await snap(id);
+    check('500 "Evidence reconciliation failed", row failed, no scores', r.http === 500 && /Evidence reconciliation failed/.test(String(r.body.error)) && s.status === 'failed' && s.c === null, { r, s });
+    check('exactly one retained history run, a rejected diagnostic with no evaluation', s.runs === 1 && await onlyRejectedDiagnostics(id) && Number(await psql(`select count(*) from feedback_assessment_runs where assignment_id='${id}' and result ? 'evaluation';`)) === 0, s);
+  });
+
+  await scenario('V3. rejected feedback on a saved review (ordinary mid-flight, and verified admin regrade): saved result kept', async () => {
+    const a = await seed({}); model.badEvidence = true; model.delayMs = 400;
+    const req = call(a); await sleep(200); await saveScores(a); const r = await req; const sa = await snap(a);
+    check('ordinary: saved 3/2 kept, not marked failed; only a diagnostic retained', r.http === 500 && isSaved(sa, sa.runs) && await onlyRejectedDiagnostics(a), { r, sa });
+    reset(); model.badEvidence = true;
+    const b = await seed({ scores: [3, 2] }); const rb = await call(b, { forceRegrade: true }, 'super'); const sb = await snap(b);
+    check('verified admin regrade that is rejected: saved 3/2 kept and not marked failed (deployed v87 marked it failed; intended difference)', rb.http === 500 && isSaved(sb, sb.runs) && await onlyRejectedDiagnostics(b), { rb, sb });
+  });
+
+  await scenario('V4. MDM recovery: a retained MDM timeout doubles the MDM token budget on the next attempt only', async () => {
+    const base = await seed({ manifest: ACTIVITY }); await call(base);
+    const baseTokens = model.mdmMaxTokens[0]; reset();
+    const id = await seed({ manifest: ACTIVITY });
+    const diagnostic = { status: 'rejected', failure_type: 'timeout', timing: { phase: 'model_evaluation', deadline_ms: 90000, operations: { medical_decision_making: { status: 'pending' } } }, model_transport: [{ section: 'medical_decision_making', status: 'received', http_status: 200, finish_reason: 'length', content_bytes: 0, content_characters: 0 }, { section: 'medical_decision_making', status: 'pending' }] };
+    await psql(`insert into feedback_assessment_runs (assignment_id, attempt_id, rubric_version, case_key_version, assessment_version, technical_incomplete, result) values ('${id}','${id}','v','v','v',true,$j$${JSON.stringify(diagnostic)}$j$::jsonb);`);
+    const r = await call(id); const s = await snap(id);
+    check('recovery attempt: MDM requested with exactly 2x the base budget, and it scores 4/3', r.http === 200 && model.mdmMaxTokens[0] === baseTokens * 2 && s.c === 4 && s.m === 3, { r, baseTokens, used: model.mdmMaxTokens, s });
+    reset();
+    const again = await seed({ manifest: ACTIVITY }); await call(again);
+    check('a fresh attempt without that diagnostic uses the base budget again', model.mdmMaxTokens[0] === baseTokens, { baseTokens, used: model.mdmMaxTokens });
+  });
+
+  await scenario('V5. 90 s deadline: a stalled model is cut off, a diagnostic is retained, saved results survive', async () => {
+    const id = await seed({}); model.delayMs = 96000;
+    const t0 = Date.now(); const r = await call(id); const took = Date.now() - t0; const s = await snap(id);
+    check('returns 500 "timed out (deadline=90000ms" after about 90 s', r.http === 500 && /timed out \(deadline=90000ms/.test(String(r.body.error)) && took > 88000 && took < 95000, { r, took });
+    check('unsaved row marked failed; one retained timeout diagnostic; no scores', s.status === 'failed' && s.c === null && s.runs === 1 && Number(await psql(`select count(*) from feedback_assessment_runs where assignment_id='${id}' and result->>'failure_type'='timeout';`)) === 1, s);
+    reset();
+    const saved = await seed({ scores: [3, 2] }); model.delayMs = 96000;
+    const r2 = await call(saved, { forceRegrade: true }, 'super'); const s2 = await snap(saved);
+    check('verified admin regrade that times out leaves the saved 3/2 intact', r2.http === 500 && isSaved(s2, s2.runs), { r2, s2 });
+  });
+}
 
 // ---- atomicity --------------------------------------------------------------------------------
 await scenario('10a. atomic: history insert fails -> no result is written', async () => {

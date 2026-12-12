@@ -23,12 +23,13 @@ export const psql = async (sql: string): Promise<string> => {
   return new TextDecoder().decode(r.stdout).trim();
 };
 
-export const model = { calls: 0, delayMs: 0, fail: false };
+export const model = { calls: 0, delayMs: 0, fail: false, badEvidence: false, mdmMaxTokens: [] as number[] };
 const learnerIds = CONTROL.events.filter((e) => e.event_type === 'student_message').map((e) => e.event_id);
 const component = (score: number | null, feedback: string, evidence: string[]) => ({ score, feedback, evidence_event_ids: evidence, not_scored_reason: null });
 const modelContent = (user: string) => {
   if (user.includes('COMMUNICATION SECTION')) return { communication_breakdown: { focused_information_gathering: component(2, 'Asked for vitals and glucose.', [learnerIds[0]]), closed_loop_team_communication: component(2, 'Asked to be called with the recheck.', [learnerIds[1]]), efficiency_deduction: component(0, 'No deduction.', []) }, learning_objectives: 'Recognized and treated hypoglycemia.' };
   if (user.includes('MEDICAL DECISION-MAKING SECTION')) return { clinical_reasoning_breakdown: { orders_monitoring_quality: component(2, 'Treated and planned a recheck.', [learnerIds[1]]), clinical_reasoning_documentation: component(1, 'Brief note.', [learnerIds[1]]), safety_deduction: component(0, 'No safety concern.', []) }, safety_result: { level: 'none', action: 'none', rationale: 'No unsafe action recorded.', evidence_event_ids: [] }, recommendations: ['Reassess after treatment.'] };
+  if (model.badEvidence) return { strengths: [{ text: 'Checked glucose before treating.', evidence_event_ids: ['chat:does-not-exist'] }, { text: 'Treated promptly with dextrose.', evidence_event_ids: ['chat:does-not-exist'] }], improvements: [{ text: 'State a monitoring plan explicitly.', evidence_event_ids: ['chat:does-not-exist'] }, { text: 'Document the reassessment time.', evidence_event_ids: ['chat:does-not-exist'] }] };
   return { strengths: [{ text: 'Checked glucose before treating.', evidence_event_ids: [learnerIds[0]] }, { text: 'Treated promptly with dextrose.', evidence_event_ids: [learnerIds[1]] }], improvements: [{ text: 'State a monitoring plan explicitly.', evidence_event_ids: [learnerIds[1]] }, { text: 'Document the reassessment time.', evidence_event_ids: [learnerIds[1]] }] };
 };
 
@@ -59,6 +60,7 @@ export async function startHarness(opts: { dirs: Record<string, string>; port?: 
     if (url.pathname.endsWith('/chat/completions')) {
       model.calls++;
       const body = await req.json();
+      if (String(body.messages?.at(-1)?.content ?? '').includes('MEDICAL DECISION-MAKING SECTION')) model.mdmMaxTokens.push(Number(body.max_completion_tokens ?? 0));
       if (model.delayMs) await new Promise((r) => setTimeout(r, model.delayMs));
       if (model.fail) return json({ error: { message: 'stub model failure' } }, 500);
       return json({ id: 'stub', object: 'chat.completion', created: 0, model: 'stub', choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify(modelContent(String(body.messages?.at(-1)?.content ?? ''))) }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
@@ -119,13 +121,13 @@ export const seed = async (s: Seed = {}): Promise<string> => {
   const status = s.status ?? (hasSaved || s.noActivity ? 'completed' : 'pending');
   const debrief = s.debrief ?? (s.noActivity ? { technical_incomplete: true, reason: 'no_learner_activity' } : null);
   const lit = (v: unknown) => v == null ? 'null' : `$j$${JSON.stringify(v)}$j$::jsonb`;
-  const id = (await psql(`insert into student_room_assignments (student_id, school_id, room_id, status, student_progress_note, rubric_version, assessment_case_key_version, assessment_version, feedback_status, feedback_error, communication_score, mdm_score, grade, technical_incomplete, feedback_debrief, nurse_feedback)
-    values ('${s.studentId ?? PEOPLE[s.student ?? 'learner'].id}', ${s.schoolId === null ? 'null' : `'${s.schoolId ?? SCHOOL.A}'`}, 80, 'completed', '', 'seed-rubric', 'seed-key', 'seed-assessment', '${status}', ${status === 'failed' ? `'old error'` : 'null'},
+  const id = (await psql(`insert into student_room_assignments (student_id, school_id, room_id, status, student_progress_note, rubric_version, case_key_version, assessment_case_key_version, assessment_version, feedback_status, feedback_error, communication_score, mdm_score, grade, technical_incomplete, feedback_debrief, nurse_feedback)
+    values ('${s.studentId ?? PEOPLE[s.student ?? 'learner'].id}', ${s.schoolId === null ? 'null' : `'${s.schoolId ?? SCHOOL.A}'`}, 80, 'completed', '', 'seed-rubric', 'room-80-mar-v1', 'seed-key', 'seed-assessment', '${status}', ${status === 'failed' ? `'old error'` : 'null'},
     ${s.scores?.[0] ?? 'null'}, ${s.scores?.[1] ?? 'null'}, ${s.grade ?? 'null'}, ${s.noActivity ? 'true' : 'false'}, ${lit(debrief)}, ${lit(s.nurseFeedback)}) returning id;`)).split('\n')[0];
   await psql(`insert into fixture_manifest values ('${id}', $j$${JSON.stringify(s.manifest ?? CONTROL)}$j$::jsonb, ${s.manifestDelayS ?? 0});`);
   if (s.noActivity) await psql(`insert into feedback_assessment_runs (assignment_id, attempt_id, rubric_version, case_key_version, assessment_version, technical_incomplete, result) values ('${id}','${id}','v','v','v',true,'{"reason":"no_learner_activity"}');`);
   return id;
 };
-export const snap = async (id: string) => JSON.parse(await psql(`select row_to_json(t) from (select feedback_status as status, feedback_error as error, communication_score::float as c, mdm_score::float as m, grade::float as grade, technical_incomplete as ti, feedback_debrief->>'reason' as reason, feedback_debrief as debrief, nurse_feedback, (select count(*)::int from feedback_assessment_runs r where r.assignment_id = a.id) as runs from student_room_assignments a where id = '${id}') t;`));
+export const snap = async (id: string) => JSON.parse(await psql(`select row_to_json(t) from (select feedback_status as status, feedback_error as error, communication_score::float as c, mdm_score::float as m, grade::float as grade, technical_incomplete as ti, feedback_debrief->>'reason' as reason, feedback_debrief as debrief, nurse_feedback, case_key_version as mar_version, assessment_case_key_version as grading_key, (select count(*)::int from feedback_assessment_runs r where r.assignment_id = a.id) as runs from student_room_assignments a where id = '${id}') t;`));
 export const OPENER = OPENER_ONLY;
 export const ACTIVITY = CONTROL;
