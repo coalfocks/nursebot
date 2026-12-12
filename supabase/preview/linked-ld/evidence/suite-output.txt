@@ -90,7 +90,8 @@ migration applied twice: ok
   ok: 04 team path: B opens with b-team-order
   ok: 04 team path: C opens with c-team-order
   ok: 04 team path: C shows the key order as placed by the team
-  ok: 04 team path: C handoff reflects the team path
+  ok: 04 team path: C handoff (ledger history) shows the team order, actor team
+  ok: 04 team path: team-only order is not "no order" and is not listed as a learner order
   ok: 04 team path: the team key order earns the learner no credit
   ok: L1's run data never appears in L2's run
   ok: 05 ordered path: B = b-ordered
@@ -105,7 +106,7 @@ migration applied twice: ok
   ok: 05 started-then-held path: C shows started then held from B, 0 doses
   ok: 05: C ⊇ B in EMR and nurse
   ok: 05: nurse sees both MAR events
-  ok: 05: C handoff text is the held-after-start variant
+  ok: 05: C patient state = held-after-start variant; C handoff history comes from the ledger (ordered in A, started + held in B)
   ok: C keeps its own goals (variants never overwrite goals)
   ok: retake: a completed run is followed by a NEW run (run 2)
   ok: retake: run 2 stage A starts empty (nothing from run 1)
@@ -152,6 +153,46 @@ migration applied twice: ok
   ok: room 39 cannot be deleted while a linked chain uses it
   ok: room 40 cannot be deleted while a linked chain uses it
   ok: room 41 cannot be deleted while a linked chain uses it
+  ok: 04 example: B opening history says "no order" (none in A)
+  ok: 04 example: learner places the FIRST key order in B
+  ok: 04 example: the team places its own key order in B
+  ok: scope: B's opening never includes B's own rows (unchanged after B writes)
+  ok: scope: live history through B while B is OPEN covers completed A only
+  ok: 04 example: C history shows the order with stage B, actor learner, status ordered; the team order separately as team
+  ok: 04 example: C does NOT credit A with the B order and does not say "no order"
+  ok: 04 example: learner orders and team orders are separate sections; team entries carry actor=team
+  ok: 04 example: the team order never counts as learner credit; the history is not credit evidence
+  ok: C: learner orders again in C
+  ok: scope: C's opening never includes C's own rows
+  ok: scope: live history through C while C is OPEN excludes C (completed stages only)
+  ok: 05 example: ordered and started in A
+  ok: 05 example: B opening says ordered + started in A
+  ok: 05 example: B opening does NOT say "no order"
+  ok: 05 example: held in B
+  ok: 05 example: C opening says ordered + started in A, held in B
+  ok: 05 example: C does NOT say "started in B"
+  ok: 05 example: history consistent with the MAR (A started, B held, no dose given)
+  ok: grouping: a same-event-id retry adds no row
+  ok: ledger order + grouping: two key orders grouped by order id, entries in ledger sequence despite tied / backwards timestamps
+  ok: grouping: a deliberate repeat (new order id) is its own group; the retry did not duplicate
+  ok: no values: the opening history and nurse view carry result STATUS only (value stays chart-only; unreleased "resulted" not listed)
+  ok: control: the EMR (wider) still shows the released value
+  ok: freeze: history sha identical across reloads
+  ok: freeze: stored sha matches the stored history
+  ok: freeze: re-opening C returns the identical stored text
+  ok: faculty edits the history placeholder
+  ok: a learner cannot edit the history placeholder
+  ok: a placeholder must contain {history}
+  ok: freeze: a later template edit does not rewrite an opened stage
+  ok: freeze: a later ledger row in a covered stage does not rewrite C's stored text
+  ok: freeze: the stored opening history cannot be updated
+  ok: retake: run 2 B history comes from run 2 only (no order), with the edited placeholder
+  ok: retake: run 1 C text unchanged
+  ok: scope: an abandoned run's orders never appear in the retake's history
+  ok: control: the abandoned run's own B text still shows its A order
+  ok: actor: history actors come from ledger origin (payload ordered_by/actor claims ignored)
+  ok: actor: placed_by from origin, sections split by origin
+  ok: variants no longer assert order history (patient-state note only)
 linked-ld carry-forward suite: all ok
-ok-count: 153
+ok-count: 194
 fail-count: 0

@@ -197,7 +197,8 @@ begin
   perform t.ok(exists (select 1 from jsonb_array_elements(ctxB -> 'nurse_context' -> 'carried_facts') f where f ->> 'event_id' = 'l1-a-cbc' and f ->> 'actor' = 'learner'),
                'nurse: may reference the prior CBC order and who placed it');
   perform t.ok(exists (select 1 from jsonb_array_elements(ctxB -> 'nurse_context' -> 'carried_facts') f where f ->> 'type' = 'mar' and f ->> 'event_id' = 'l1-b-ivf-start'), 'nurse: includes MAR events');
-  perform t.ok(ctxB -> 'nurse_context' -> 'opening_facts' -> 'handoff' ->> 'opening_note' like '%placed by the learner in Stage A%'
+  perform t.ok(ctxB -> 'nurse_context' -> 'opening_facts' -> 'handoff' ->> 'opening_note' like '%PLACEHOLDER patient-state note%'
+               and ctxB -> 'nurse_context' -> 'opening_handoff' ->> 'text' like '%Order l1-a-key (key order): A — learner ordered.%'
                and not exists (select 1 from jsonb_array_elements(ctxB -> 'nurse_context' -> 'carried_facts') f where f ->> 'text' like '%Handoff%'), 'nurse: authored opening facts are kept separate from carried facts');
   perform t.ok(exists (select 1 from jsonb_array_elements(ctxB -> 'nurse_context' -> 'carried_facts') f where f ->> 'event_id' = 'team-a-fluids' and f ->> 'actor' = 'team'), 'team care appears in context, explicitly as team');
   perform t.ok(t.ids(jsonb_build_object('emr', jsonb_build_object('x', ctxB -> 'credit_evidence')), 'x') = array['l1-b-cbc2', 'l1-b-ivf-start'], 'credit evidence for B = B''s own learner rows only (no carried A rows, no faculty release)');
@@ -252,7 +253,9 @@ begin
   perform t.ok(t.open(t.l2(), run, 3) ->> 'variant_key' = 'c-team-order', '04 team path: C opens with c-team-order');
   ctxC := t.ctx(t.l2(), t.attempt(run, 3));
   perform t.ok(t.order(ctxC, 'l2-team-key') ->> 'ordered_by' = 'team' and (t.order(ctxC, 'l2-team-key') ->> 'carried')::boolean, '04 team path: C shows the key order as placed by the team');
-  perform t.ok(ctxC -> 'nurse_context' -> 'opening_facts' -> 'handoff' ->> 'opening_note' like '%team placed the key order%', '04 team path: C handoff reflects the team path');
+  perform t.ok(ctxC -> 'nurse_context' -> 'opening_handoff' ->> 'text' = '[PLACEHOLDER] Key order history: Order l2-team-key (key order): A — team ordered.', '04 team path: C handoff (ledger history) shows the team order, actor team');
+  perform t.ok(ctxC -> 'opening_handoff' -> 'history' -> 'subjects' -> 0 -> 'learner_orders' = '[]'::jsonb and not (ctxC -> 'opening_handoff' -> 'history' -> 'subjects' -> 0 ->> 'no_order')::boolean,
+               '04 team path: team-only order is not "no order" and is not listed as a learner order');
   ev := t.call(t.l2(), format('select public.linked_learner_credit_evidence(%L)', run));
   perform t.ok(jsonb_array_length(ev) = 0, '04 team path: the team key order earns the learner no credit');
   perform t.ok(not exists (select 1 from jsonb_array_elements(ctxC -> 'emr' -> 'orders') e where e ->> 'event_id' like 'l1-%'), 'L1''s run data never appears in L2''s run');
@@ -298,7 +301,8 @@ begin
                and t.ids(ctxC, 'mar') = array['p2-b-hold', 'p2-b-start'], '05 started-then-held path: C shows started then held from B, 0 doses');
   perform t.ok(t.ids(ctxC, 'mar') @> t.ids(ctxB, 'mar') and t.nurse_ids(ctxC) @> t.nurse_ids(ctxB), '05: C ⊇ B in EMR and nurse');
   perform t.ok((select count(*) from jsonb_array_elements(ctxC -> 'nurse_context' -> 'carried_facts') f where f ->> 'type' = 'mar') = 2, '05: nurse sees both MAR events');
-  perform t.ok(ctxC -> 'nurse_context' -> 'opening_facts' -> 'handoff' ->> 'opening_note' like '%started in Stage B and then held%', '05: C handoff text is the held-after-start variant');
+  perform t.ok(ctxC -> 'variant' ->> 'key' = 'c-held-after-start' and ctxC -> 'nurse_context' -> 'opening_handoff' ->> 'text' like '%Order p2-a-key (key order): A — learner ordered; B — learner started; B — learner held.',
+               '05: C patient state = held-after-start variant; C handoff history comes from the ledger (ordered in A, started + held in B)');
   perform t.ok((select case_goals from public.rooms where id = 41) = '[Placeholder goals 05-C]', 'C keeps its own goals (variants never overwrite goals)');
 end $$;
 
@@ -417,6 +421,152 @@ begin
     begin delete from public.rooms where id = rid; ok := false; exception when others then ok := true; end;
     perform t.ok(ok and exists (select 1 from public.rooms where id = rid), format('room %s cannot be deleted while a linked chain uses it', rid));
   end loop;
+end $$;
+
+-- =============================================================================================== 13. phase 3: opening handoff history is generated from the ledger, frozen at open
+insert into public.profiles (id, email, role, school_id) values
+  ('b0000000-0000-4000-8000-000000000005', 'l5@example.test', 'student', 'a0000000-0000-4000-8000-0000000000a1'),
+  ('b0000000-0000-4000-8000-000000000006', 'l6@example.test', 'student', 'a0000000-0000-4000-8000-0000000000a1'),
+  ('b0000000-0000-4000-8000-000000000007', 'l7@example.test', 'student', 'a0000000-0000-4000-8000-0000000000a1');
+create or replace function t.l5() returns uuid language sql immutable as $$ select 'b0000000-0000-4000-8000-000000000005'::uuid $$;
+create or replace function t.l6() returns uuid language sql immutable as $$ select 'b0000000-0000-4000-8000-000000000006'::uuid $$;
+create or replace function t.l7() returns uuid language sql immutable as $$ select 'b0000000-0000-4000-8000-000000000007'::uuid $$;
+create or replace function t.htext(c jsonb) returns text language sql immutable as $$ select c -> 'nurse_context' -> 'opening_handoff' ->> 'text' $$;
+
+-- 13a. Room 04 example (Connor's A2 retake): NO order in A, first order in B. Learner and team orders kept separate.
+do $$
+declare run uuid; aA uuid; aB uuid; aC uuid; ctxB jsonb; ctxB2 jsonb; ctxC jsonb; h jsonb;
+begin
+  run := (t.start(t.l5(), t.c04()) ->> 'run_id')::uuid; aA := t.attempt(run, 1);
+  perform t.done(t.l5(), aA); perform t.open(t.l5(), run, 2); aB := t.attempt(run, 2);
+  ctxB := t.ctx(t.l5(), aB);
+  perform t.ok(t.htext(ctxB) = '[PLACEHOLDER] Key order history: no order' and (ctxB -> 'opening_handoff' -> 'history' -> 'subjects' -> 0 ->> 'no_order')::boolean, '04 example: B opening history says "no order" (none in A)');
+  perform t.ok((t.rec(t.l5(), aB, 'r4-b-key', 'order', 'ordered', 'ld04-key-order', null, '{"label":"[PLACEHOLDER] key order"}') ->> 'recorded')::boolean, '04 example: learner places the FIRST key order in B');
+  perform t.ok((t.recas(aB, 'team', 'r4-b-team', 'order', 'ordered', 'ld04-key-order', null, '{"label":"[PLACEHOLDER] key order (team)"}') ->> 'recorded')::boolean, '04 example: the team places its own key order in B');
+  ctxB2 := t.ctx(t.l5(), aB);
+  perform t.ok(ctxB2 -> 'opening_handoff' = ctxB -> 'opening_handoff' and t.htext(ctxB2) not like '%r4-b-%', 'scope: B''s opening never includes B''s own rows (unchanged after B writes)');
+  h := public.linked__history(run, 2::smallint);
+  perform t.ok(h ->> 'text' not like '%r4-b-%' and h -> 'covered_stages' = '["A"]', 'scope: live history through B while B is OPEN covers completed A only');
+  perform t.done(t.l5(), aB); perform t.open(t.l5(), run, 3); aC := t.attempt(run, 3);
+  ctxC := t.ctx(t.l5(), aC);
+  perform t.ok(t.htext(ctxC) = '[PLACEHOLDER] Key order history: Order r4-b-key (key order): B — learner ordered. Order r4-b-team (key order): B — team ordered.',
+               '04 example: C history shows the order with stage B, actor learner, status ordered; the team order separately as team');
+  perform t.ok(t.htext(ctxC) not like '%A — %' and t.htext(ctxC) not like '%no order%', '04 example: C does NOT credit A with the B order and does not say "no order"');
+  perform t.ok((select array_agg(o ->> 'order_id') from jsonb_array_elements(ctxC -> 'opening_handoff' -> 'history' -> 'subjects' -> 0 -> 'learner_orders') o) = array['r4-b-key']
+               and (ctxC -> 'opening_handoff' -> 'history' -> 'subjects' -> 0 -> 'team_orders' -> 0 ->> 'order_id') = 'r4-b-team'
+               and (ctxC -> 'opening_handoff' -> 'history' -> 'subjects' -> 0 -> 'team_orders' -> 0 -> 'entries' -> 0 ->> 'actor') = 'team', '04 example: learner orders and team orders are separate sections; team entries carry actor=team');
+  perform t.ok(not exists (select 1 from jsonb_array_elements(t.call(t.l5(), format('select public.linked_learner_credit_evidence(%L)', run))) e where e ->> 'event_id' = 'r4-b-team')
+               and (ctxC -> 'opening_handoff' -> 'history' ->> 'counts_as_credit') = 'false', '04 example: the team order never counts as learner credit; the history is not credit evidence');
+  perform t.ok((t.rec(t.l5(), aC, 'r4-c-key', 'order', 'ordered', 'ld04-key-order', null, '{"label":"[PLACEHOLDER] key order"}') ->> 'recorded')::boolean, 'C: learner orders again in C');
+  perform t.ok(t.htext(t.ctx(t.l5(), aC)) = t.htext(ctxC) and t.htext(t.ctx(t.l5(), aC)) not like '%r4-c-%', 'scope: C''s opening never includes C''s own rows');
+  perform t.ok(public.linked__history(run, 3::smallint) ->> 'text' not like '%r4-c-%', 'scope: live history through C while C is OPEN excludes C (completed stages only)');
+  perform t.put('r4_run', to_jsonb(run)); perform t.put('r4_ctxC', ctxC);
+end $$;
+
+-- 13b. Room 05 example: ordered + started in A, HELD in B.
+do $$
+declare run uuid; aA uuid; aB uuid; aC uuid; ctxB jsonb; ctxC jsonb; mar text; hist text;
+begin
+  run := (t.start(t.l5(), t.c05()) ->> 'run_id')::uuid; aA := t.attempt(run, 1);
+  perform t.rec(t.l5(), aA, 'r5-a-key', 'order', 'ordered', 'ld05-key-order', null, '{"label":"[PLACEHOLDER] key infusion"}');
+  perform t.ok((t.rec(t.l5(), aA, 'r5-a-start', 'mar', 'started', null, 'r5-a-key') ->> 'recorded')::boolean, '05 example: ordered and started in A');
+  perform t.done(t.l5(), aA); perform t.open(t.l5(), run, 2); aB := t.attempt(run, 2);
+  ctxB := t.ctx(t.l5(), aB);
+  perform t.ok(t.htext(ctxB) = '[PLACEHOLDER] Key order history: Order r5-a-key (key order): A — learner ordered; A — learner started.', '05 example: B opening says ordered + started in A');
+  perform t.ok(t.htext(ctxB) not like '%no order%', '05 example: B opening does NOT say "no order"');
+  perform t.ok((t.rec(t.l5(), aB, 'r5-b-hold', 'mar', 'held', null, 'r5-a-key') ->> 'recorded')::boolean, '05 example: held in B');
+  perform t.done(t.l5(), aB); perform t.open(t.l5(), run, 3); aC := t.attempt(run, 3);
+  ctxC := t.ctx(t.l5(), aC);
+  perform t.ok(t.htext(ctxC) = '[PLACEHOLDER] Key order history: Order r5-a-key (key order): A — learner ordered; A — learner started; B — learner held.', '05 example: C opening says ordered + started in A, held in B');
+  perform t.ok(t.htext(ctxC) not like '%B — learner started%' and t.htext(ctxC) not like '%no order%', '05 example: C does NOT say "started in B"');
+  select string_agg((m ->> 'stage') || ':' || (m ->> 'event'), ',' order by (m ->> 'stage'), m ->> 'event_id') into mar from jsonb_array_elements(ctxC -> 'emr' -> 'mar') m;
+  select string_agg((e ->> 'stage') || ':' || (e ->> 'status'), ',' order by (e ->> 'seq')::bigint) into hist
+    from jsonb_array_elements(ctxC -> 'opening_handoff' -> 'history' -> 'subjects' -> 0 -> 'learner_orders' -> 0 -> 'entries') e where e ->> 'status' <> 'ordered';
+  perform t.ok(mar = 'A:started,B:held' and hist = mar and (t.order(ctxC, 'r5-a-key') ->> 'doses_given')::int = 0, '05 example: history consistent with the MAR (A started, B held, no dose given)');
+  perform t.put('r5_run', to_jsonb(run)); perform t.put('r5_ctxC', ctxC);
+end $$;
+
+-- 13c. Grouping by ORDER ID + ledger sequence when timestamps tie or run backwards; results status only (no values).
+do $$
+declare run uuid; aA uuid; aB uuid; ctxB jsonb; r jsonb; n bigint; subj jsonb;
+begin
+  run := (t.start(t.l6(), t.c05()) ->> 'run_id')::uuid; aA := t.attempt(run, 1);
+  perform t.rec(t.l6(), aA, 'g-1', 'order', 'ordered', 'ld05-key-order', null, '{"label":"[PLACEHOLDER] key infusion"}');
+  n := t.nledger(); r := t.rec(t.l6(), aA, 'g-1', 'order', 'ordered', 'ld05-key-order', null, '{"label":"[PLACEHOLDER] key infusion"}');
+  perform t.ok((r ->> 'idempotent')::boolean and t.nledger() = n, 'grouping: a same-event-id retry adds no row');
+  perform t.rec(t.l6(), aA, 'g-2', 'order', 'ordered', 'ld05-key-order', null, '{"label":"[PLACEHOLDER] key infusion (repeat)"}');
+  perform t.rec(t.l6(), aA, 'g-1-start', 'mar', 'started', null, 'g-1');
+  perform t.rec(t.l6(), aA, 'g-2-give', 'mar', 'given', null, 'g-2');
+  perform t.rec(t.l6(), aA, 'g-1-hold', 'mar', 'held', null, 'g-1');
+  perform t.rec(t.l6(), aA, 'lab-1', 'order', 'ordered', 'cbc', null, '{"label":"CBC"}');
+  perform t.recas(aA, 'faculty', 'lab-1-res', 'result', 'resulted', null, 'lab-1', '{"label":"CBC","value":"K 9.97"}');
+  perform t.recas(aA, 'faculty', 'lab-1-rel', 'result', 'released', null, 'lab-1', '{"label":"CBC","value":"K 9.97"}');
+  -- tamper timestamps (test-only, superuser): every row at the SAME instant, and elapsed_sec running BACKWARDS vs the ledger sequence
+  perform set_config('session_replication_role', 'replica', true);
+  update public.linked_case_ledger set occurred_at = '2026-01-01T00:00:00Z', elapsed_sec = 100000 - id::int where run_id = run;
+  perform set_config('session_replication_role', 'origin', true);
+  perform t.done(t.l6(), aA); perform t.open(t.l6(), run, 2); aB := t.attempt(run, 2);
+  ctxB := t.ctx(t.l6(), aB); subj := ctxB -> 'opening_handoff' -> 'history' -> 'subjects';
+  perform t.ok(t.htext(ctxB) = E'[PLACEHOLDER] Key order history: Order g-1 (key order): A — learner ordered; A — learner started; A — learner held. Order g-2 (key order): A — learner ordered; A — learner administered (dose given).\n[PLACEHOLDER] cbc history: Order lab-1 (cbc): A — learner ordered; A — faculty result released (value in chart only).',
+               'ledger order + grouping: two key orders grouped by order id, entries in ledger sequence despite tied / backwards timestamps');
+  perform t.ok(jsonb_array_length(subj -> 0 -> 'learner_orders') = 2 and (select count(*) from regexp_matches(t.htext(ctxB), 'Order g-1 ', 'g')) = 1, 'grouping: a deliberate repeat (new order id) is its own group; the retry did not duplicate');
+  perform t.ok(t.htext(ctxB) not like '%9.97%' and (ctxB -> 'nurse_context')::text not like '%9.97%' and (ctxB -> 'opening_handoff')::text not like '%9.97%' and t.htext(ctxB) not like '%resulted%',
+               'no values: the opening history and nurse view carry result STATUS only (value stays chart-only; unreleased "resulted" not listed)');
+  perform t.ok((ctxB -> 'emr' -> 'results' -> 0 -> 'value' ->> 'value') = 'K 9.97', 'control: the EMR (wider) still shows the released value');
+end $$;
+
+-- 13d. Freeze on open, reload stability, faculty template edits, later ledger writes, retake isolation, abandoned runs.
+do $$
+declare run uuid := (t.get('r4_run') #>> '{}')::uuid; aC uuid; c0 jsonb := t.get('r4_ctxC'); reads text[]; ok boolean; run2 uuid; ctx jsonb; aB uuid; runA uuid;
+begin
+  aC := t.attempt(run, 3);
+  reads := array[t.ctx(t.l5(), aC) -> 'opening_handoff' ->> 'history_sha', t.ctx(t.l5(), aC) -> 'opening_handoff' ->> 'history_sha', t.ctx(t.l5(), aC) -> 'opening_handoff' ->> 'history_sha'];
+  perform t.ok(reads[1] = reads[2] and reads[2] = reads[3] and reads[1] = c0 -> 'opening_handoff' ->> 'history_sha', 'freeze: history sha identical across reloads');
+  perform t.ok((select opening_history_sha = encode(sha256(convert_to(opening_history::text, 'UTF8')), 'hex') from public.linked_case_stage_attempts where id = aC), 'freeze: stored sha matches the stored history');
+  perform t.ok(not (t.open(t.l5(), run, 3) ->> 'created')::boolean and t.ctx(t.l5(), aC) -> 'opening_handoff' = c0 -> 'opening_handoff', 'freeze: re-opening C returns the identical stored text');
+  perform t.ok((t.call(t.adm(), format('select public.linked_set_history_template(%L, %L, %L, %L)', t.c04(), 'ld04-key-order', 'key order', '[PLACEHOLDER EDITED] {history}')) ->> 'saved')::boolean, 'faculty edits the history placeholder');
+  perform t.ok(t.call(t.l5(), format('select public.linked_set_history_template(%L, %L, %L, %L)', t.c04(), 'ld04-key-order', 'x', 'x {history}')) ->> 'reason' = 'faculty_only', 'a learner cannot edit the history placeholder');
+  perform t.ok(t.call(t.adm(), format('select public.linked_set_history_template(%L, %L, %L, %L)', t.c04(), 'ld04-key-order', 'x', 'no token')) ->> 'reason' = 'template_needs_history_token', 'a placeholder must contain {history}');
+  perform t.ok(t.ctx(t.l5(), aC) -> 'opening_handoff' = c0 -> 'opening_handoff', 'freeze: a later template edit does not rewrite an opened stage');
+  -- a later ledger write into a covered stage (only possible bypassing the guards, test-only superuser insert)
+  perform set_config('session_replication_role', 'replica', true);
+  insert into public.linked_case_ledger (run_id, attempt_id, stage_index, event_id, subject_key, kind, event, origin, payload, elapsed_sec, credit_eligible, content_sha)
+    values (run, t.attempt(run, 2), 2, 'late-injected', 'ld04-key-order', 'order', 'ordered', 'learner', '{"label":"late"}', 1, true, 'x');
+  perform set_config('session_replication_role', 'origin', true);
+  perform t.ok(t.ctx(t.l5(), aC) -> 'opening_handoff' = c0 -> 'opening_handoff' and t.htext(t.ctx(t.l5(), aC)) not like '%late-injected%', 'freeze: a later ledger row in a covered stage does not rewrite C''s stored text');
+  begin update public.linked_case_stage_attempts set opening_history = '{}' where id = aC; ok := false; exception when others then ok := true; end;
+  perform t.ok(ok, 'freeze: the stored opening history cannot be updated');
+  -- retake: run 2 generates from its own run only (new template applies to newly opened stages)
+  perform t.call(t.l5(), format('select public.linked_abandon_run(%L)', run));
+  run2 := (t.start(t.l5(), t.c04()) ->> 'run_id')::uuid; perform t.done(t.l5(), t.attempt(run2, 1)); perform t.open(t.l5(), run2, 2);
+  ctx := t.ctx(t.l5(), t.attempt(run2, 2));
+  perform t.ok(t.htext(ctx) = '[PLACEHOLDER EDITED] no order' and (ctx ->> 'run_no')::int = 2, 'retake: run 2 B history comes from run 2 only (no order), with the edited placeholder');
+  perform t.ok(t.ctx(t.l5(), aC) -> 'opening_handoff' = c0 -> 'opening_handoff', 'retake: run 1 C text unchanged');
+  perform t.call(t.adm(), format('select public.linked_set_history_template(%L, %L, %L, %L)', t.c04(), 'ld04-key-order', 'key order', '[PLACEHOLDER] Key order history: {history}'));
+  -- abandoned run's data never reaches a later run
+  runA := (t.start(t.l7(), t.c04()) ->> 'run_id')::uuid;
+  perform t.rec(t.l7(), t.attempt(runA, 1), 'ab-key', 'order', 'ordered', 'ld04-key-order', null, '{"label":"[PLACEHOLDER] key order"}');
+  perform t.done(t.l7(), t.attempt(runA, 1)); perform t.open(t.l7(), runA, 2);
+  perform t.call(t.l7(), format('select public.linked_abandon_run(%L)', runA));
+  run2 := (t.start(t.l7(), t.c04()) ->> 'run_id')::uuid; perform t.done(t.l7(), t.attempt(run2, 1)); perform t.open(t.l7(), run2, 2);
+  ctx := t.ctx(t.l7(), t.attempt(run2, 2));
+  perform t.ok(t.htext(ctx) = '[PLACEHOLDER] Key order history: no order' and t.htext(ctx) not like '%ab-key%', 'scope: an abandoned run''s orders never appear in the retake''s history');
+  perform t.ok(t.htext(t.ctx(t.l7(), t.attempt(runA, 2))) like '%Order ab-key (key order): A — learner ordered.%', 'control: the abandoned run''s own B text still shows its A order');
+end $$;
+
+-- 13e. Actor is the ledger origin, never ordered_by / payload claims (history).
+do $$
+declare run uuid; aA uuid; ctx jsonb; s jsonb;
+begin
+  run := (t.start(t.l7(), t.c05()) ->> 'run_id')::uuid; aA := t.attempt(run, 1);
+  perform t.rec(t.l7(), aA, 'oh-l', 'order', 'ordered', 'ld05-key-order', null, '{"label":"x","ordered_by":"team","actor":"team","origin":"team"}');
+  perform t.recas(aA, 'team', 'oh-t', 'order', 'ordered', 'ld05-key-order', null, '{"label":"y","ordered_by":"learner","actor":"learner"}');
+  perform t.rec(t.l7(), aA, 'oh-t-start', 'mar', 'started', null, 'oh-t', '{"actor":"team"}');
+  perform t.done(t.l7(), aA); perform t.open(t.l7(), run, 2); ctx := t.ctx(t.l7(), t.attempt(run, 2)); s := ctx -> 'opening_handoff' -> 'history' -> 'subjects' -> 0;
+  perform t.ok(t.htext(ctx) = '[PLACEHOLDER] Key order history: Order oh-l (key order): A — learner ordered. Order oh-t (key order): A — team ordered; A — learner started.',
+               'actor: history actors come from ledger origin (payload ordered_by/actor claims ignored)');
+  perform t.ok(s -> 'learner_orders' -> 0 ->> 'order_id' = 'oh-l' and s -> 'team_orders' -> 0 ->> 'order_id' = 'oh-t' and jsonb_array_length(s -> 'learner_orders') = 1, 'actor: placed_by from origin, sections split by origin');
+  perform t.ok(ctx -> 'nurse_context' -> 'opening_facts' -> 'handoff' ->> 'opening_note' not similar to '%(placed|started|held|no key order)%', 'variants no longer assert order history (patient-state note only)');
 end $$;
 
 select 'linked-ld carry-forward suite: all ok';

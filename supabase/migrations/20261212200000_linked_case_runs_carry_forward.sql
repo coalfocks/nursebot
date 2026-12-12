@@ -382,7 +382,7 @@ create or replace function public.linked__history(p_run uuid, p_upto smallint) r
      where l.run_id = p_run and l.stage_index <= p_upto and l.event <> 'resulted' and l.kind in ('order', 'mar', 'result')),
   roots as (select * from rows where kind = 'order'),
   ent as (
-    select r.id as root_seq, r.event_id as order_id, r.subject_key, r.origin as placed_by, x.id as seq, x.stage_index, x.origin as actor, x.event
+    select r.id as root_seq, r.event_id as order_id, r.subject_key, r.origin as placed_by, x.id as seq, x.elapsed_sec, x.occurred_at, x.stage_index, x.origin as actor, x.event
       from roots r join rows x on x.event_id = r.event_id or x.parent_event_id = r.event_id),
   orders as (
     select e.subject_key, e.order_id, min(e.root_seq) as root_seq, min(e.placed_by) as placed_by,
