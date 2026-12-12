@@ -12,6 +12,8 @@ import { type SourceCoverage } from '../_shared/feedback-coverage.ts';
 import { computeFeedbackFingerprint } from '../_shared/feedback-fingerprint.ts';
 import { isFeedbackEligibleStatus } from '../_shared/feedback-eligibility.ts';
 import { NO_LEARNER_ACTIVITY_REASON, NO_LEARNER_ACTIVITY_SUMMARY, hasLearnerActivity } from '../_shared/learner-activity.ts';
+import { hasSavedResult, hasSavedScores } from '../_shared/saved-result.ts';
+import { mayRerunFor, resolveCaller } from '../_shared/admin-auth.ts';
 import { PINNED_FEEDBACK_MODEL } from '../_shared/feedback-model.ts';
 import { appendUncitedDeterministicActions } from '../_shared/action-review.ts';
 import { FEEDBACK_COMMENT_PROMPT, FEEDBACK_COMMENT_PROMPT_VERSION, validateFeedbackComments, type AttemptFeedbackComment, type CommentaryResult } from '../_shared/feedback-comments.ts';
@@ -94,19 +96,27 @@ Deno.serve(async (req) => {
     assignmentId = request.assignmentId;
     commentsOnly = request.commentsOnly === true;
     const forceRegrade = request.forceRegrade === true;
-    // Explicit admin work (rerun-assessments, forceRegrade) may replace a saved score. Anything else is an
-    // ordinary request (automatic first grade, learner Retry) and never replaces one.
-    const explicitRerun = forceRegrade || request.adminRerun === true;
+    // Explicit admin work (forceRegrade, adminRerun from rerun-assessments, commentsOnly) may replace a saved result.
+    // The flags are only a request: they are honored after the caller is verified server-side (see below).
+    // Anything else is an ordinary request (automatic first grade, learner Retry) and never replaces one.
+    const wantsExplicit = forceRegrade || request.adminRerun === true || commentsOnly;
+    let explicitRerun = false;
     if (!assignmentId) throw new Error('Assignment ID is required');
     const client = createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '');
     const work = (async () => {
       const { data: assignment, error: assignmentError } = await client.from('student_room_assignments').select('*, room:room_id (*)').eq('id', assignmentId).single();
       if (assignmentError) throw assignmentError;
       if (!isFeedbackEligibleStatus(assignment.status)) throw new Error('Cannot generate feedback for incomplete assignment');
-      // An ordinary request on a row that already holds saved scores has nothing to do: skip the model call.
-      // (The RPC re-checks under a row lock, so this early exit is only an optimisation.)
-      if (!commentsOnly && !explicitRerun && (assignment.communication_score != null || assignment.mdm_score != null)) {
-        return { runId: null, promptVersion: null, kept: true, reason: 'saved_scores_kept' };
+      if (wantsExplicit) {
+        const caller = await resolveCaller(req, client);
+        if (!(await mayRerunFor(caller, client, [assignment.student_id]))) return { forbidden: 'Regrading or regenerating comments requires an authorized administrator.' };
+        explicitRerun = true;
+      }
+      // An ordinary request on a row that already holds a saved result (scores, legacy grade, debrief, nurse
+      // feedback or a completed status) has nothing to do, even if learner activity appeared later: skip the model
+      // call. (The RPC re-checks under a row lock, so this early exit is only an optimisation.)
+      if (!explicitRerun && hasSavedResult(assignment)) {
+        return { runId: null, promptVersion: null, kept: true, reason: 'saved_result_kept' };
       }
       const room = (assignment.room ?? {}) as Record<string, unknown>;
       const { data: canonicalManifest, error: manifestError } = await client.rpc('get_assignment_event_manifest', { p_assignment_id: assignmentId });
@@ -158,7 +168,7 @@ Deno.serve(async (req) => {
       if (!hasLearnerActivity(packet, assignment.student_progress_note)) {
         // Refusals return without any write so a saved row (scores, status, error) is never touched.
         if (commentsOnly) return { refusal: `${NO_LEARNER_ACTIVITY_SUMMARY} Comments were not generated; the prior saved result was kept.` };
-        if (assignment.communication_score != null || assignment.mdm_score != null) return { refusal: 'No learner activity was found in the timeline but saved scores exist; the prior saved result was kept.' };
+        if (hasSavedScores(assignment)) return { refusal: 'No learner activity was found in the timeline but saved scores exist; the prior saved result was kept.' };
         const noActivity = { technical_incomplete: true, reason: NO_LEARNER_ACTIVITY_REASON, summary: NO_LEARNER_ACTIVITY_SUMMARY, formative_notice: formativeNotice };
         const noActivityOutcome = await commitFeedback(client, assignmentId, 'incomplete',
           { ...provenance, source_event_ids: [], technical_incomplete: true, result: noActivity },
@@ -411,7 +421,8 @@ Deno.serve(async (req) => {
       if (!scoredOutcome.committed) return keptResult(scoredOutcome);
       return { runId: scoredOutcome.run_id, promptVersion: commentPromptVersion, commentError };
     })();
-    const result = await Promise.race([work, timeout(90000)]) as { runId?: string | null; promptVersion?: string | null; refusal?: string; kept?: boolean; reason?: string | null };
+    const result = await Promise.race([work, timeout(90000)]) as { runId?: string | null; promptVersion?: string | null; refusal?: string; forbidden?: string; kept?: boolean; reason?: string | null };
+    if (result.forbidden) return new Response(JSON.stringify({ error: result.forbidden }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     if (result.refusal) return new Response(JSON.stringify({ error: result.refusal }), { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     return new Response(JSON.stringify({ success: true, assignmentId, ...result }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   } catch (error) {

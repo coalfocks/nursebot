@@ -65,7 +65,7 @@ Deno.env.set('SUPABASE_URL', base); Deno.env.set('SUPABASE_SERVICE_ROLE_KEY', 's
 Deno.env.set('DENO_SERVE_ADDRESS', 'tcp:127.0.0.1:8137');
 await import(new URL(`${dir.replace(/\/$/, '')}/generate-feedback/index.ts`, `file://${Deno.cwd()}/`).href);
 await new Promise((r) => setTimeout(r, 300));
-const res = await fetch('http://127.0.0.1:8137/', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ assignmentId: ASSIGNMENT_ID, commentsOnly: which === 'opener-comments', forceRegrade: which === 'opener-scored-force' }) });
+const res = await fetch('http://127.0.0.1:8137/', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer stub' }, body: JSON.stringify({ assignmentId: ASSIGNMENT_ID, commentsOnly: which === 'opener-comments', forceRegrade: which === 'opener-scored-force' }) });
 const out = await res.json();
 const summarize = (w: { method: string; path: string; body: any }) => {
   const raw = w.body as any ?? {};

@@ -19,20 +19,30 @@
  <label><input type=radio name=start value=saved checked> Saved review, scores 3/5 and 2/5</label>
  <label><input type=radio name=start value=unscored> Not scored yet (pending)</label>
  <label><input type=radio name=start value=failed> Previously failed</label>
- <label><input type=radio name=start value=no_activity> Saved "no learner activity" record (no scores)</label></fieldset>
+ <label><input type=radio name=start value=no_activity> Saved "no learner activity" record (no scores)</label>
+ <label><input type=radio name=start value=grade_only> Legacy grade-only row (grade 7, no scores)</label>
+ <label><input type=radio name=start value=grade_zero> Legacy grade-only row (grade 0)</label>
+ <label><input type=radio name=start value=debrief_only> Saved debrief only (no scores)</label></fieldset>
 <fieldset><legend>2. What the attempt contains</legend>
  <label><input type=radio name=attempt value=activity checked> Learner activity (messages, orders)</label>
  <label><input type=radio name=attempt value=opener> Genuinely empty opener (only the first nurse page)</label></fieldset>
 </div><div>
-<fieldset><legend>3. Request</legend>
+<fieldset><legend>3. Who is calling</legend>
+ <label><input type=radio name=caller value=learner checked> The learner (own login)</label>
+ <label><input type=radio name=caller value=super> Super admin</label>
+ <label><input type=radio name=caller value=adminA> School admin, same school as the learner</label>
+ <label><input type=radio name=caller value=adminB> School admin, a different school</label>
+ <label><input type=radio name=caller value=anonymous> No credentials</label></fieldset>
+<fieldset><legend>4. Request</legend>
  <label><input type=radio name=request value=ordinary checked> Ordinary retry / first grade</label>
- <label><input type=radio name=request value=admin_regrade> Explicit admin full regrade</label>
- <label><input type=radio name=request value=admin_comments> Explicit admin comments-only rerun</label></fieldset>
-<fieldset><legend>4. While the request is running</legend>
+ <label><input type=radio name=request value=force_regrade> Sends forceRegrade (intentional full regrade)</label>
+ <label><input type=radio name=request value=comments_only> Sends commentsOnly (comments rerun)</label>
+ <label><input type=radio name=request value=rerun_assessments> Calls rerun-assessments (the admin tool)</label></fieldset>
+<fieldset><legend>5. While the request is running</legend>
  <label><input type=radio name=midflight value=none checked> Nothing else happens</label>
  <label><input type=radio name=midflight value=other_result> Another result (3/5 + 2/5) is saved</label>
  <label><input type=radio name=midflight value=second_request> A second identical request overlaps</label></fieldset>
-<fieldset><legend>5. Model</legend>
+<fieldset><legend>6. Model</legend>
  <label><input type=radio name=model value=ok checked> Works</label>
  <label><input type=radio name=model value=fails> Fails (500)</label></fieldset>
 </div></div>
@@ -44,15 +54,15 @@ const val = n => document.querySelector(`input[name=${n}]:checked`).value;
 const cell = v => v === null || v === undefined ? '<i>none</i>' : String(v);
 function render(r, title) {
   if (r.error) return `<h3>${title}</h3><p class=bad>${r.error}</p>`;
-  const rows = ['status','error','communication','mdm','technical_incomplete','reason','history_runs'];
-  const bad = r.verdict.some(v => /cleared|replaced|failed/.test(v));
-  return `<h3>${title}</h3><p>While running: ${r.midflight}. Model calls: ${r.model_calls}.</p>
+  const rows = ['status','error','c','m','grade','ti','reason','runs'];
+  const bad = r.verdict.some(v => /was changed|ROW CHANGED|history row was added/.test(v));
+  return `<h3>${title}</h3><p>While running: ${r.midflight}. Model calls: ${r.model_calls}. Columns: c = communication score, m = MDM score, ti = technical incomplete, runs = history rows.</p>
   <table><tr><th></th><th>Before request</th><th>After request</th></tr>${rows.map(k => `<tr><td>${k}</td><td>${cell(r.before[k])}</td><td>${cell(r.after[k])}</td></tr>`).join('')}</table>
   <p class="${bad ? 'bad' : 'ok'}">${r.verdict.join(' ')}</p>
   <details><summary>Response(s)</summary><pre>${JSON.stringify(r.responses, null, 2).replace(/</g,'&lt;')}</pre></details>`;
 }
 async function run(which) {
-  const p = { start: val('start'), attempt: val('attempt'), request: val('request'), midflight: val('midflight'), model: val('model') };
+  const p = { start: val('start'), attempt: val('attempt'), caller: val('caller'), request: val('request'), midflight: val('midflight'), model: val('model') };
   const r = await fetch(base + 'api/run', { method: 'POST', body: JSON.stringify({ ...p, which }) });
   return r.json();
 }

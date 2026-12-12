@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-type Row = { status: string; feedback_status: string | null; feedback_error: string | null; communication_score: number | null; mdm_score: number | null };
+type Row = { status: string; feedback_status: string | null; feedback_error: string | null; communication_score: number | null; mdm_score: number | null; grade: number | null; feedback_debrief: unknown; nurse_feedback: unknown };
 type Filter = (row: Row) => boolean;
 
 // A tiny stateful table. The conditions on an UPDATE are evaluated against the CURRENT row at write
@@ -51,10 +51,10 @@ import { generateFeedback } from './feedbackService';
 
 const refusal = (message: string, status: number) => ({ data: null, error: Object.assign(new Error('Edge Function returned a non-2xx status code'), { context: new Response(JSON.stringify({ error: message }), { status }) }) });
 const ok = (extra: Record<string, unknown> = {}) => ({ data: { success: true, ...extra }, error: null });
-const savedScored = (): Row => ({ status: 'completed', feedback_status: 'completed', feedback_error: null, communication_score: 3, mdm_score: 2 });
-const savedNoActivity = (): Row => ({ status: 'completed', feedback_status: 'completed', feedback_error: null, communication_score: null, mdm_score: null });
-const failedRow = (): Row => ({ status: 'completed', feedback_status: 'failed', feedback_error: 'old', communication_score: null, mdm_score: null });
-const pendingRow = (): Row => ({ status: 'completed', feedback_status: 'pending', feedback_error: null, communication_score: null, mdm_score: null });
+const savedScored = (): Row => ({ status: 'completed', feedback_status: 'completed', feedback_error: null, communication_score: 3, mdm_score: 2, grade: null, feedback_debrief: null, nurse_feedback: null });
+const savedNoActivity = (): Row => ({ status: 'completed', feedback_status: 'completed', feedback_error: null, communication_score: null, mdm_score: null, grade: null, feedback_debrief: null, nurse_feedback: null });
+const failedRow = (): Row => ({ status: 'completed', feedback_status: 'failed', feedback_error: 'old', communication_score: null, mdm_score: null, grade: null, feedback_debrief: null, nurse_feedback: null });
+const pendingRow = (): Row => ({ status: 'completed', feedback_status: 'pending', feedback_error: null, communication_score: null, mdm_score: null, grade: null, feedback_debrief: null, nurse_feedback: null });
 
 beforeEach(() => { state.attempts = []; state.afterEligibilityRead = null; vi.spyOn(console, 'error').mockImplementation(() => {}); });
 
@@ -112,6 +112,25 @@ describe('ordinary feedback generation never overwrites a saved result', () => {
     await generateFeedback('a');
     expect(state.row).toEqual(savedScored());
   });
+});
+
+describe('every kind of saved result is protected from pending/failed status writes', () => {
+  const cases: Array<[string, Partial<Row>]> = [
+    ['legacy grade-only row (grade 7)', { feedback_status: 'failed', grade: 7 }],
+    ['legacy grade-only row with grade 0', { feedback_status: 'failed', grade: 0 }],
+    ['saved debrief only', { feedback_status: 'failed', feedback_debrief: { reason: 'no_learner_activity' } }],
+    ['saved nurse feedback only', { feedback_status: 'pending', nurse_feedback: { summary: 'saved' } }],
+    ['completed with no scores (completed unscored)', { feedback_status: 'completed' }],
+  ];
+  for (const [label, patch] of cases) {
+    it(`${label}: not flipped to pending or failed`, async () => {
+      state.row = { ...pendingRow(), ...patch };
+      const saved = JSON.stringify(state.row);
+      state.invoke = async () => refusal('Model timed out', 500);
+      await expect(generateFeedback('a')).rejects.toThrow('Model timed out');
+      expect(JSON.stringify(state.row)).toBe(saved);
+    });
+  }
 });
 
 describe('unsaved rows keep the original behavior', () => {

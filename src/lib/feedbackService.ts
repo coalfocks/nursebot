@@ -37,9 +37,10 @@ export async function readFunctionErrorMessage(error: unknown): Promise<string> 
   return fallback;
 }
 
-// A row that already holds a saved result (scores, or feedback_status = 'completed') must never be
-// flipped to pending/failed by an ordinary request. The condition lives in the UPDATE itself, so it is
-// decided against the CURRENT row, not a read taken before an earlier request finished.
+// A row that already holds a saved result (scores, a legacy grade including 0, a debrief, nurse feedback, or
+// feedback_status = 'completed') must never be flipped to pending/failed by an ordinary request. The condition
+// lives in the UPDATE itself, so it is decided against the CURRENT row, not a read taken before an earlier
+// request finished. Mirrors hasSavedResult / commit_feedback_result.
 const SAVED_RESULT_GUARD = 'feedback_status.is.null,feedback_status.neq.completed';
 async function writeUnlessSaved(assignmentId: string, values: { feedback_status: 'pending' | 'failed'; feedback_error: string | null }): Promise<void> {
   const { error } = await supabase
@@ -48,7 +49,10 @@ async function writeUnlessSaved(assignmentId: string, values: { feedback_status:
     .eq('id', assignmentId)
     .or(SAVED_RESULT_GUARD)
     .is('communication_score', null)
-    .is('mdm_score', null);
+    .is('mdm_score', null)
+    .is('grade', null)
+    .is('feedback_debrief', null)
+    .is('nurse_feedback', null);
   if (error) throw error;
 }
 

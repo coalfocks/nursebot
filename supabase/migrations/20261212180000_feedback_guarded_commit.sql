@@ -12,14 +12,19 @@
 -- transaction, so either both land or neither does.
 --
 -- Protection rules (current row, read under the lock):
---   saved scores  = communication_score or mdm_score is not null
---   saved result  = saved scores, or feedback_status = 'completed'
---   scored        refuses when saved scores exist unless p_overwrite (explicit admin rerun).
---   incomplete    (no-learner-activity / no first page) refuses when saved scores exist;
---                 only the no-first-page path may pass p_overwrite. An identical
---                 no-learner-activity record is not written twice.
---   comments_only merges the new comment fields into the CURRENT debrief (never a stale copy).
---   failed        refuses when there is a saved result.
+--   saved scores  = communication_score, mdm_score or the legacy grade is not null (grade 0 counts)
+--   saved result  = saved scores, or feedback_status = 'completed', or a saved feedback_debrief or nurse_feedback
+--   An ORDINARY write (p_overwrite = false) never replaces or downgrades a saved result, so the first saved
+--   result is kept even when learner activity shows up later:
+--     scored        refused when a saved result exists.
+--     incomplete    (no-learner-activity / no first page) refused when a saved result exists; an identical
+--                   no-learner-activity record is reported as already recorded instead of written twice.
+--     failed        refused when a saved result exists.
+--   An EXPLICIT write (p_overwrite = true) is only ever requested by generate-feedback after it has verified an
+--   admin caller (or the service role) server-side; it may replace a saved result. The no-learner-activity path
+--   never passes p_overwrite, so it can never null saved scores.
+--   comments_only merges the new comment fields into the CURRENT debrief (never a stale copy); generate-feedback
+--   only reaches it for a verified admin.
 -- Callers get {committed, reason, run_id}; "committed = false" never means an error.
 --
 -- Service role only. Learners and the browser never call this.
@@ -39,6 +44,7 @@ declare
   cur public.student_room_assignments%rowtype;
   v_run_id uuid;
   v_has_scores boolean;
+  v_has_saved boolean;
   v_reason text;
   v_debrief jsonb;
 begin
@@ -51,10 +57,14 @@ begin
     raise exception 'commit_feedback_result: assignment % not found', p_assignment_id;
   end if;
 
-  v_has_scores := cur.communication_score is not null or cur.mdm_score is not null;
+  v_has_scores := cur.communication_score is not null or cur.mdm_score is not null or cur.grade is not null;
+  v_has_saved := v_has_scores
+    or cur.feedback_status = 'completed'
+    or coalesce(jsonb_typeof(cur.feedback_debrief), 'null') <> 'null'
+    or coalesce(jsonb_typeof(cur.nurse_feedback), 'null') <> 'null';
 
   if p_mode = 'failed' then
-    if v_has_scores or cur.feedback_status = 'completed' then
+    if v_has_saved then
       return jsonb_build_object('committed', false, 'reason', 'saved_result_kept', 'run_id', null);
     end if;
     update public.student_room_assignments
@@ -63,20 +73,20 @@ begin
     return jsonb_build_object('committed', true, 'reason', null, 'run_id', null);
   end if;
 
-  if p_mode = 'scored' and v_has_scores and not p_overwrite then
-    return jsonb_build_object('committed', false, 'reason', 'saved_scores_kept', 'run_id', null);
+  if p_mode = 'scored' and v_has_saved and not p_overwrite then
+    return jsonb_build_object('committed', false, 'reason', 'saved_result_kept', 'run_id', null);
   end if;
 
   if p_mode = 'incomplete' then
-    if v_has_scores and not p_overwrite then
-      return jsonb_build_object('committed', false, 'reason', 'saved_scores_kept', 'run_id', null);
-    end if;
     v_reason := p_patch->'feedback_debrief'->>'reason';
-    if not p_overwrite and v_reason is not null and cur.feedback_status = 'completed'
+    if not p_overwrite and not v_has_scores and v_reason is not null and cur.feedback_status = 'completed'
        and cur.technical_incomplete and cur.feedback_debrief->>'reason' = v_reason then
       select id into v_run_id from public.feedback_assessment_runs
        where assignment_id = p_assignment_id order by created_at desc limit 1;
       return jsonb_build_object('committed', false, 'reason', 'already_recorded', 'run_id', v_run_id);
+    end if;
+    if v_has_saved and not p_overwrite then
+      return jsonb_build_object('committed', false, 'reason', 'saved_result_kept', 'run_id', null);
     end if;
   end if;
 
