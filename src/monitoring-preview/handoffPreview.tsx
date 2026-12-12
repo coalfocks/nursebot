@@ -32,9 +32,11 @@ const progressKeys = (patientId: string) => {
 };
 const clearProgress = (patientId: string) => progressKeys(patientId).forEach((k) => localStorage.removeItem(k));
 
-function HandoffMonitoring({ args, readMonitoringConfig }: { args: HandoffMonitoringArgs; readMonitoringConfig: (id: string) => AuthorConfig }) {
-  const monitoringStageId = readHandoffPatient(args.patientId).stages[args.stageIndex].monitoringStageId;
-  const source = useMemo(() => createLocalLearnerSource(() => readMonitoringConfig(monitoringStageId), args.clock), [monitoringStageId, args.clock, readMonitoringConfig]);
+/** Runs on the settings frozen into the stage when it opened, never on the live config, so editing the editor can't change a running attempt. */
+function HandoffMonitoring({ args }: { args: HandoffMonitoringArgs }) {
+  const frozen = args.monitoring as AuthorConfig | undefined;
+  const source = useMemo(() => (frozen ? createLocalLearnerSource(() => frozen, args.clock) : null), [frozen, args.clock]);
+  if (!source) return null;
   return <EmrMonitoringTab key={args.attemptId} attemptId={args.attemptId} source={source} clock={args.clock} storage={localStorage} allowTestOrders />;
 }
 
@@ -43,8 +45,8 @@ export function HandoffLearnerRoute({ readMonitoringConfig }: { readMonitoringCo
   const [patientId, setPatientId] = useState(() => { const s = localStorage.getItem(PATIENT_KEY); return HANDOFF_PATIENTS.some((p) => p.id === s) ? (s as string) : HANDOFF_PATIENTS[0].id; });
   const [version, setVersion] = useState(0);
   const getPatient = useCallback(() => readHandoffPatient(patientId), [patientId]);
-  const source = useMemo(() => createLocalHandoffSource(getPatient), [getPatient]);
-  const renderMonitoring = useCallback((args: HandoffMonitoringArgs) => <HandoffMonitoring args={args} readMonitoringConfig={readMonitoringConfig} />, [readMonitoringConfig]);
+  const source = useMemo(() => createLocalHandoffSource(getPatient, readMonitoringConfig), [getPatient, readMonitoringConfig]);
+  const renderMonitoring = useCallback((args: HandoffMonitoringArgs) => <HandoffMonitoring args={args} />, []);
   const progress = loadState(localStorage, patientId);
 
   const jump = async (target: number) => {

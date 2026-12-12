@@ -90,6 +90,7 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
   const supportHere: SupportState | undefined = [...win.supportSegments].reverse().find((s) => s.startSec <= probeSec)?.support;
   const timeline = [...win.oxygenTimeline, ...testOrders.filter((o) => o.atSec <= nowSec)]
     .sort((a, b) => a.atSec - b.atSec || (a.kind === b.kind ? 0 : a.kind === 'ordered' ? -1 : 1));
+  const activeChannels = [...(meta.fetalChannelsEnabled ? ['Fetal heart rate', 'External TOCO'] : []), 'Maternal pulse', ...(meta.oximetryEnabled ? ['SpO₂ with oxygen support'] : [])];
   const sliderMin = Math.min(VIEW_WINDOW_SEC, liveEnd);
 
   return (
@@ -107,7 +108,9 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
       </div>
       {reviewing && <p role="status" className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">Showing the tracing up to {formatElapsed(viewEnd)}. {ended ? `The trace ended at ${formatElapsed(liveEnd)}.` : `Live is at ${formatElapsed(liveEnd)}.`}</p>}
       {ended && <p role="status" data-testid="trace-ended" className="rounded border border-slate-300 bg-slate-50 p-2 text-sm text-slate-800">Trace ended at {formatElapsed(liveEnd)}. The monitor recorded nothing after that. You can still scroll back through the tracing.</p>}
-      {!meta.fetalChannelsEnabled && <p className="text-sm text-slate-600">Fetal monitoring is not used in this room. Maternal pulse only.</p>}
+      <p className="text-sm text-slate-600" data-testid="active-channels">
+        Active channels: {activeChannels.join(', ')}.{!meta.fetalChannelsEnabled && ' Fetal monitoring is not used in this room.'}
+      </p>
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       <MonitoringChart window={win} viewStartSec={viewStart} viewEndSec={viewEnd} fetal={meta.fetalChannelsEnabled} oximetry={meta.oximetryEnabled} marks={marks} hoverSec={hoverSec} onHover={setHoverSec} reviewing={reviewing} endedAtSec={endedAt} />
       <p className="min-h-[1.25rem] text-xs tabular-nums text-slate-600" data-testid="hover-readout">

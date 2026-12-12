@@ -58,7 +58,7 @@ describe('handoff state machine', () => {
     expect(loadState(st, 'other')).toBeNull();
     st.raw.set(stateKey('p'), '{not json'); expect(loadState(st, 'p')).toBeNull();
     // a saved object that claims Stage C with no earlier sign-outs is not trusted
-    st.raw.set(stateKey('p'), JSON.stringify({ version: 1, patientId: 'p', currentIndex: 2, stages: [{ startedAtMs: 1, actions: [], signOut: null, snapshot: null }, { startedAtMs: 1, actions: [], signOut: null, snapshot: null }, { startedAtMs: 1, actions: [], signOut: null, snapshot: null }] }));
+    st.raw.set(stateKey('p'), JSON.stringify({ version: 2, patientId: 'p', currentIndex: 2, stages: [{ startedAtMs: 1, actions: [], signOut: null, snapshot: null }, { startedAtMs: 1, actions: [], signOut: null, snapshot: null }, { startedAtMs: 1, actions: [], signOut: null, snapshot: null }] }));
     expect(loadState(st, 'p')).toBeNull();
   });
   it('harness jump fills earlier stages and leaves later ones absent', () => {

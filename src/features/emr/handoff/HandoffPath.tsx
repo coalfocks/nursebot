@@ -7,7 +7,11 @@ import {
 } from './state';
 import { STAGE_IDS, type HandoffSource, type HandoffState, type LearnerStageContent, type StageId, type StageProgress, type TeamCareEntry } from './types';
 
-export interface HandoffMonitoringArgs { patientId: string; stageId: StageId; stageIndex: number; attemptId: string; clock: AttemptClock }
+export interface HandoffMonitoringArgs {
+  patientId: string; stageId: StageId; stageIndex: number; attemptId: string; clock: AttemptClock;
+  /** Monitoring settings frozen when this stage opened. Use this, never the live config, for the running attempt. */
+  monitoring: unknown;
+}
 
 export interface HandoffPathProps {
   patientId: string;
@@ -157,7 +161,7 @@ export default function HandoffPath({ patientId, source, storage, now = Date.now
           </section>
         )}
 
-        {renderMonitoring?.({ patientId, stageId, stageIndex: index, attemptId, clock })}
+        {current.snapshot && renderMonitoring?.({ patientId, stageId, stageIndex: index, attemptId, clock, monitoring: current.snapshot.monitoring })}
 
         <section aria-label="Your actions" className="space-y-2">
           <h4 className="text-sm font-semibold text-slate-800">Your actions in Stage {stageId}</h4>

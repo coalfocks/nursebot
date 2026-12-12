@@ -39,6 +39,12 @@ export interface LearnerStageContent {
   openingNote: string;
   /** Oldest first. */
   teamCare: TeamCareEntry[];
+  /**
+   * The stage's monitoring settings exactly as they were when the stage opened. Opaque here: only the monitoring tab
+   * reads it. Saved with the stage, so editing the monitoring config later never changes a stage that is already open
+   * (across reload, history and review). In production this lives server-side with the attempt.
+   */
+  monitoring?: unknown;
 }
 
 /**
@@ -63,7 +69,7 @@ export interface StageProgress {
 }
 
 export interface HandoffState {
-  version: 1;
+  version: 2;
   patientId: string;
   /** Index of the stage the learner is on. Stages after it do not exist in this object. */
   currentIndex: number;

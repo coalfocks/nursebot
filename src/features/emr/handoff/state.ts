@@ -12,7 +12,7 @@ const LAST = STAGE_IDS.length - 1;
 const fresh = (now: number): StageProgress => ({ startedAtMs: now, snapshot: null, actions: [], signOut: null });
 
 export function initialState(patientId: string, now: number): HandoffState {
-  return { version: 1, patientId, currentIndex: 0, stages: [fresh(now)] };
+  return { version: 2, patientId, currentIndex: 0, stages: [fresh(now)] };
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
@@ -23,7 +23,7 @@ export function loadState(storage: KeyValueStorage, patientId: string): HandoffS
     const raw = storage.getItem(stateKey(patientId));
     if (!raw) return null;
     const s = JSON.parse(raw);
-    if (!isObj(s) || s.version !== 1 || s.patientId !== patientId || !Number.isInteger(s.currentIndex) || !Array.isArray(s.stages)) return null;
+    if (!isObj(s) || s.version !== 2 || s.patientId !== patientId || !Number.isInteger(s.currentIndex) || !Array.isArray(s.stages)) return null;
     const idx = s.currentIndex as number;
     if (idx < 0 || idx > LAST || s.stages.length !== idx + 1) return null;
     const ok = (s.stages as unknown[]).every((p, i) => isObj(p) && Number.isFinite(p.startedAtMs) && Array.isArray(p.actions)
@@ -49,7 +49,7 @@ export const elapsedSec = (state: HandoffState, index: number, now: number): num
  * so repeating a click, a submit or a reload can never apply it twice.
  */
 
-/** Freezes the opened stage's content the first time it is seen. Later edits by an author do not touch it. */
+/** Freezes the opened stage's content and monitoring settings the first time it is seen. Later edits by an author do not touch it. */
 export function ensureSnapshot(state: HandoffState, index: number, content: LearnerStageContent): HandoffState {
   if (index !== state.currentIndex || state.stages[index].snapshot) return state;
   return withStage(state, index, { snapshot: content });
@@ -91,5 +91,5 @@ export function harnessJumpTo(patientId: string, target: number, now: number, sn
       signOut: i < t ? { text: `[Harness] placeholder sign-out for Stage ${STAGE_IDS[i]}`, atSec: 540, signedAtMs: now - (t - i) * 600_000 } : null,
     });
   }
-  return { version: 1, patientId, currentIndex: t, stages };
+  return { version: 2, patientId, currentIndex: t, stages };
 }

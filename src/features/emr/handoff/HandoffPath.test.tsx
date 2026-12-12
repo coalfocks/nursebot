@@ -139,6 +139,40 @@ describe('HandoffPath (learner)', () => {
     await screen.findByText('OPENING-A');
     expect(screen.queryByText('EDITED-A')).toBeNull();
   });
+  it('freezes the stage monitoring settings when the stage opens: later edits do not reach a running or reloaded attempt, but the next stage and a fresh attempt pick them up', async () => {
+    const live: Record<string, { spo2: number }> = { 'm-A': { spo2: 96 }, 'm-B': { spo2: 91 }, 'm-C': { spo2: 90 } };
+    const cfg = patient();
+    const source = createLocalHandoffSource(() => cfg, (id) => live[id]);
+    const seen: unknown[] = [];
+    const renderMonitoring = (a: { stageId: string; monitoring: unknown }) => { seen.push([a.stageId, a.monitoring]); return <div data-testid="monitor">{JSON.stringify(a.monitoring)}</div>; };
+    const storage = store();
+    let view = render(<HandoffPath patientId="pt" source={source} storage={storage} renderMonitoring={renderMonitoring} />);
+    await waitFor(() => expect(screen.getByTestId('monitor').textContent).toBe('{"spo2":96}'));
+    live['m-A'] = { spo2: 93 }; // the editor changes it while the attempt is running
+    view.rerender(<HandoffPath patientId="pt" source={source} storage={storage} renderMonitoring={renderMonitoring} />);
+    expect(screen.getByTestId('monitor').textContent).toBe('{"spo2":96}');
+    delete (live as Record<string, unknown>)['m-A']; // ...and then removes it altogether
+    view.unmount();
+    view = render(<HandoffPath patientId="pt" source={source} storage={storage} renderMonitoring={renderMonitoring} />); // reload
+    await screen.findByText('OPENING-A');
+    expect(screen.getByTestId('monitor').textContent).toBe('{"spo2":96}');
+    // the next stage picks up whatever the config is when it opens
+    signOut('Sign-out A text', 'A');
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue to Stage B' }));
+    await screen.findByText('OPENING-B');
+    expect(screen.getByTestId('monitor').textContent).toBe('{"spo2":91}');
+    live['m-B'] = { spo2: 80 };
+    view.unmount();
+    view = render(<HandoffPath patientId="pt" source={source} storage={storage} renderMonitoring={renderMonitoring} />);
+    await screen.findByText('OPENING-B');
+    expect(screen.getByTestId('monitor').textContent).toBe('{"spo2":91}');
+    view.unmount();
+    // a fresh attempt (new progress) takes the current settings
+    const fresh = render(<HandoffPath patientId="pt" source={source} storage={store()} renderMonitoring={renderMonitoring} />);
+    await screen.findByText('OPENING-A');
+    expect(screen.getByTestId('monitor').textContent).toBe(''); // m-A no longer exists in the live config: the slot gets no settings, nothing is invented
+    fresh.unmount();
+  });
   it('finishes after Stage C with no further Continue', async () => {
     mount();
     for (const [stage, next] of [['A', 'B'], ['B', 'C']] as const) {

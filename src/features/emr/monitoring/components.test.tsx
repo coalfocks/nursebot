@@ -154,6 +154,20 @@ describe('oximetry and oxygen support (learner)', () => {
     // nothing from the future, and no author controls
     expect(container.textContent).not.toMatch(/Non-rebreather|12 L\/min|80%|Add SpO₂ sample|Starting SpO₂|Save stage/);
   });
+  it('lists the channels that are actually active, including SpO2 when it is on', async () => {
+    const mat = setup(oxConfig(false), 300);
+    const { unmount } = render(<EmrMonitoringTab attemptId="att" source={mat.source} clock={mat.clock} storage={mat.storage} tickMs={50} />);
+    const line = (await screen.findByTestId('active-channels')).textContent ?? '';
+    expect(line).toMatch(/Active channels: Maternal pulse, SpO₂ with oxygen support\./); expect(line).toMatch(/Fetal monitoring is not used/); expect(line).not.toMatch(/only/i);
+    unmount();
+    const full = setup(oxConfig(true), 300);
+    const second = render(<EmrMonitoringTab attemptId="att" source={full.source} clock={full.clock} storage={full.storage} tickMs={50} />);
+    expect((await screen.findByTestId('active-channels')).textContent).toMatch(/Active channels: Fetal heart rate, External TOCO, Maternal pulse, SpO₂ with oxygen support\./);
+    second.unmount();
+    const none = setup(defaultConfig({ fetalChannelsEnabled: false, contractions: null }), 300);
+    render(<EmrMonitoringTab attemptId="att" source={none.source} clock={none.clock} storage={none.storage} tickMs={50} />);
+    expect((await screen.findByTestId('active-channels')).textContent).toMatch(/Active channels: Maternal pulse\. Fetal monitoring is not used/);
+  });
   it('postpartum rooms show SpO2 and support with the fetal strips off', async () => {
     const { storage, clock, source } = setup(oxConfig(false), 500);
     render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} />);

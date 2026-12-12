@@ -5,7 +5,7 @@ import { STAGE_IDS } from './types';
  * Stand-in for the server. Production would answer the same two calls from the database after checking the
  * learner's saved progress. Here the check is the same: a stage after progressIndex is refused, not filtered.
  */
-export function createLocalHandoffSource(getPatient: () => HandoffPatientConfig): HandoffSource {
+export function createLocalHandoffSource(getPatient: () => HandoffPatientConfig, getMonitoring?: (monitoringStageId: string) => unknown): HandoffSource {
   return {
     async getMeta() {
       const p = getPatient();
@@ -19,6 +19,8 @@ export function createLocalHandoffSource(getPatient: () => HandoffPatientConfig)
         stageId: stage.id,
         openingNote: stage.authoring.openingNote,
         teamCare: [...stage.authoring.teamCare].sort((a, b) => b.minutesBeforeStart - a.minutesBeforeStart).map((c) => ({ ...c })),
+        // A copy taken now: this is what the learner's stage keeps, whatever is edited afterwards.
+        monitoring: getMonitoring ? structuredClone(getMonitoring(stage.monitoringStageId)) : undefined,
       };
     },
   };

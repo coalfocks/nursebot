@@ -1,5 +1,5 @@
 import { defaultConfig } from '../features/emr/monitoring/config';
-import type { AuthorConfig } from '../features/emr/monitoring/types';
+import type { AuthorConfig, OximetryConfig, SupportState } from '../features/emr/monitoring/types';
 import type { HandoffPatientConfig, StageId, TeamCareEntry } from '../features/emr/handoff/types';
 
 // Placeholders only. No case content, no prompts, nothing from production. Replace through the Super Admin editor.
@@ -53,17 +53,30 @@ const fetal = (seed: number, baselineBpm: number, extra: Partial<AuthorConfig> =
   maternal: { baselineBpm: 86, variabilityBpm: 6 }, ...extra,
 });
 
+// Generic synthetic oximetry for all six stages. Each stage starts exactly where the previous one ended (same SpO2 and the
+// same applied support), so continuity across A -> B -> C can be tested. In every stage an order is placed BEFORE the matching
+// applied change and the saturation does not move until support is actually applied.
+const RA = { kind: 'room_air' } as const;
+const NC2 = { kind: 'device', device: 'nasal_cannula', flowLpm: 2, fio2Pct: null } as const;
+const MASK6 = { kind: 'device', device: 'simple_mask', flowLpm: 6, fio2Pct: 40 } as const;
+const pts = (stage: string, rows: [number, number][]) => rows.map(([atSec, spo2], i) => ({ id: `${stage}-p${i + 1}`, atSec, spo2 }));
+const ox = (stage: string, startSpo2: number, startSupport: SupportState, points: [number, number][], applied: [number, SupportState][] = [], orders: [number, SupportState][] = []): OximetryConfig => ({
+  startSpo2, startSupport, points: pts(stage, points),
+  supportChanges: applied.map(([atSec, support], i) => ({ id: `${stage}-a${i + 1}`, atSec, support })),
+  orders: orders.map(([atSec, support], i) => ({ id: `${stage}-o${i + 1}`, atSec, support })),
+});
+const gap = (stage: string, startSec: number, durationSec: number) => ({ id: `${stage}-spo2-gap`, channel: 'spo2' as const, startSec, durationSec });
+
 /** Monitoring configs for the six handoff stages. Edited through the same Monitoring authoring page as the others. */
 export const HANDOFF_MONITORING_CONFIGS: Record<string, AuthorConfig> = {
-  'hp1-A': mat(4101, 88),
-  'hp1-B': mat(4102, 94, {
-    oximetry: { startSpo2: 98, startSupport: { kind: 'room_air' }, points: [{ id: 'h1b-p1', atSec: 500, spo2: 94 }, { id: 'h1b-p2', atSec: 800, spo2: 97 }],
-      supportChanges: [{ id: 'h1b-a1', atSec: 560, support: { kind: 'device', device: 'nasal_cannula', flowLpm: 2, fio2Pct: null } }], orders: [{ id: 'h1b-o1', atSec: 520, support: { kind: 'device', device: 'nasal_cannula', flowLpm: 2, fio2Pct: null } }] },
-  }),
-  'hp1-C': mat(4103, 82),
-  'hp2-A': fetal(4201, 140),
-  'hp2-B': fetal(4202, 146),
-  'hp2-C': mat(4203, 90), // after delivery: fetal channels off
+  // Patient 1 (maternal-only throughout): room air -> nasal cannula applied in B -> weaned to room air in C.
+  'hp1-A': mat(4101, 88, { oximetry: ox('h1a', 98, RA, [[500, 96], [1200, 95]]), gaps: [gap('h1a', 700, 30)] }),
+  'hp1-B': mat(4102, 94, { oximetry: ox('h1b', 95, RA, [[400, 94], [520, 93], [900, 97], [1200, 97]], [[560, NC2]], [[480, NC2]]), gaps: [gap('h1b', 1000, 20)] }),
+  'hp1-C': mat(4103, 82, { oximetry: ox('h1c', 97, NC2, [[300, 97], [700, 96], [1200, 96]], [[600, RA]], [[300, RA]]), gaps: [gap('h1c', 0, 25)] }),
+  // Patient 2 (fetal channels in A and B, maternal-only in C): support not documented at first -> room air -> face mask -> weaned to cannula.
+  'hp2-A': fetal(4201, 140, { oximetry: ox('h2a', 97, { kind: 'unknown' }, [[300, 97], [800, 95], [1200, 96]], [[300, RA]]), gaps: [gap('h2a', 900, 30)] }),
+  'hp2-B': fetal(4202, 146, { oximetry: ox('h2b', 96, RA, [[600, 94], [760, 91], [1000, 95], [1200, 95]], [[780, MASK6]], [[700, MASK6]]), gaps: [gap('h2b', 400, 20)] }), // pulse oximetry is independent of the fetal channels
+  'hp2-C': mat(4203, 90, { oximetry: ox('h2c', 95, MASK6, [[500, 96], [900, 97], [1200, 97]], [[840, NC2]], [[540, NC2]]), gaps: [gap('h2c', 1100, 30)] }), // after delivery: fetal channels off, SpO2 continues
 };
 
 export const HANDOFF_MONITORING_STAGES = Object.keys(HANDOFF_MONITORING_CONFIGS).map((id) => ({

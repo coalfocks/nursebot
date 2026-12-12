@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { HANDOFF_MONITORING_CONFIGS, HANDOFF_PATIENTS } from './handoffFixtures';
 import { validateHandoffPatient } from '../features/emr/handoff/source';
 import { validateConfig } from '../features/emr/monitoring/config';
+import { supportAt } from '../features/emr/monitoring/oximetry';
+import { sampleStage } from '../features/emr/monitoring/engine';
+import type { AuthorConfig } from '../features/emr/monitoring/types';
 
 describe('handoff preview fixtures', () => {
   it('has two three-stage synthetic patients that validate', () => {
@@ -19,5 +22,38 @@ describe('handoff preview fixtures', () => {
   });
   it('the learner-facing patient name does not hint at later stages', () => {
     HANDOFF_PATIENTS.forEach((p) => expect(p.learnerLabel).not.toMatch(/maternal|fetal|delivery|postpartum|stage/i));
+  });
+});
+
+describe('handoff oximetry continuity across the six synthetic stages', () => {
+  const lastPoint = (c: AuthorConfig) => [...c.oximetry!.points].sort((a, b) => a.atSec - b.atSec).at(-1)!;
+  it('every stage has oximetry, a signal gap, and an order that comes before the applied change it matches', () => {
+    Object.entries(HANDOFF_MONITORING_CONFIGS).forEach(([id, c]) => {
+      expect(c.oximetry, id).toBeTruthy();
+      expect(c.gaps.some((g) => g.channel === 'spo2'), id).toBe(true);
+      if (id !== 'hp1-A') expect(c.oximetry!.supportChanges.length, id).toBeGreaterThan(0); // hp1-A stays on room air throughout
+    });
+    ['hp1-B', 'hp1-C', 'hp2-B', 'hp2-C'].forEach((id) => {
+      const o = HANDOFF_MONITORING_CONFIGS[id].oximetry!;
+      expect(o.orders[0].atSec, id).toBeLessThan(o.supportChanges[0].atSec);
+    });
+  });
+  it('each stage starts where the previous one ended: same SpO2 and same applied support', () => {
+    HANDOFF_PATIENTS.forEach((p) => {
+      for (let i = 0; i < 2; i++) {
+        const a = HANDOFF_MONITORING_CONFIGS[p.stages[i].monitoringStageId];
+        const b = HANDOFF_MONITORING_CONFIGS[p.stages[i + 1].monitoringStageId];
+        expect(lastPoint(a).atSec).toBe(a.stageDurationSec);
+        expect(b.oximetry!.startSpo2, `${p.id} ${i}->${i + 1} SpO2`).toBe(lastPoint(a).spo2);
+        expect(b.oximetry!.startSupport, `${p.id} ${i}->${i + 1} support`).toEqual(supportAt(a.oximetry!, a.stageDurationSec));
+      }
+    });
+  });
+  it('the learner reads the same values on both sides of a handoff', () => {
+    const a = HANDOFF_MONITORING_CONFIGS['hp2-B']; const b = HANDOFF_MONITORING_CONFIGS['hp2-C'];
+    const endOfB = sampleStage(a, a.stageDurationSec, a.stageDurationSec).spo2[0];
+    const startOfC = sampleStage(b, 0, 0).spo2[0];
+    expect(endOfB).toBe(startOfC);
+    expect(sampleStage(b, 0, 0).supportSegments[0].support).toEqual(supportAt(a.oximetry!, a.stageDurationSec));
   });
 });

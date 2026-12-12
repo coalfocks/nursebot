@@ -51,7 +51,7 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
   const setGap = (id: string, patch: Partial<SignalGap>) => set({ gaps: draft!.gaps.map((g) => (g.id === id ? { ...g, ...patch } : g)) });
   const save = async () => {
     if (!draft || errors.length) return;
-    try { await saveConfig(stageId, draft); setSaved(structuredClone(draft)); setStatus({ kind: 'saved', message: 'Saved. Learners on new and running attempts see this stage’s tracing from the next refresh; nothing they already saw changes.' }); }
+    try { await saveConfig(stageId, draft); setSaved(structuredClone(draft)); setStatus({ kind: 'saved', message: 'Saved. New stages and fresh attempts use these settings. In the handoff path, a stage that is already open keeps the settings it opened with.' }); }
     catch (e) { setStatus({ kind: 'error', message: e instanceof Error ? e.message : String(e) }); }
   };
 
