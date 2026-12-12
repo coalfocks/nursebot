@@ -59,7 +59,8 @@ function App() {
 
   return (
     <ErrorBoundary>
-    <Router>
+    {/* Default base '/' keeps routing unchanged; a sub-path build (vite --base) routes under it. */}
+    <Router basename={import.meta.env.BASE_URL.replace(/\/+$/, '') || undefined}>
       <FeedbackProcessor />
       <Routes>
         <Route 
