@@ -279,6 +279,19 @@ describe('fetal strip start (learner)', () => {
   });
 });
 
+describe('completed case (learner)', () => {
+  it('says the case was completed, keeps history, and offers no live view', async () => {
+    const { storage, clock } = setup(defaultConfig({ stageDurationSec: 1800 }), 75);
+    const base = createLocalLearnerSource(() => defaultConfig({ stageDurationSec: 1800 }), clock);
+    const source: LearnerMonitoringSource = { getMeta: base.getMeta, getWindow: async (r) => ({ ...(await base.getWindow(r)), traceEndedAtSec: 75, endReason: 'completed' }) };
+    render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} />);
+    await waitFor(() => expect(screen.getByTestId('live-badge').textContent).toMatch(/Case completed/));
+    expect(screen.getByTestId('live-badge').textContent).not.toMatch(/Live/);
+    expect(screen.getByTestId('trace-ended').textContent).toMatch(/The case was completed at 1:15\. Monitoring stopped there/);
+    await waitFor(() => expect(screen.getByTestId('trace-maternal').getAttribute('d')).toMatch(/^M/)); // the trace up to completion is still drawn
+  });
+});
+
 describe('MonitoringAuthoring (Super Admin)', () => {
   const as = (role: string) => ({ id: 'u', role } as unknown as Profile);
   const stages = [{ id: 'a', label: 'Stage A' }, { id: 'b', label: 'Stage B' }];

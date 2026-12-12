@@ -51,6 +51,7 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
 
   const liveEnd = endedAt ?? nowSec; // newest sample the learner can look at
   const ended = endedAt != null;
+  const completedCase = ended && win?.endReason === 'completed';
   // The fetal strip can start mid-attempt (a synthetic event in the test harness); refetch when that happens.
   useEffect(() => {
     const bump = () => setRefresh((n) => n + 1);
@@ -110,7 +111,7 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-3">
           <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${reviewing ? 'bg-amber-100 text-amber-900' : ended ? 'bg-slate-200 text-slate-800' : 'bg-green-100 text-green-800'}`} data-testid="live-badge">
-            <span className={`h-2 w-2 rounded-full ${reviewing ? 'bg-amber-500' : ended ? 'bg-slate-500' : 'animate-pulse bg-green-600'}`} />{reviewing ? 'Reviewing history' : ended ? 'Trace ended' : 'Live'}
+            <span className={`h-2 w-2 rounded-full ${reviewing ? 'bg-amber-500' : ended ? 'bg-slate-500' : 'animate-pulse bg-green-600'}`} />{reviewing ? 'Reviewing history' : completedCase ? 'Case completed' : ended ? 'Trace ended' : 'Live'}
           </span>
           <span className="text-sm text-slate-700" data-testid="attempt-clock">Attempt time <strong className="tabular-nums">{formatElapsed(nowSec)}</strong></span>
         </div>
@@ -119,7 +120,7 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
         )}
       </div>
       {reviewing && <p role="status" className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">Showing the tracing up to {formatElapsed(viewEnd)}. {ended ? `The trace ended at ${formatElapsed(liveEnd)}.` : `Live is at ${formatElapsed(liveEnd)}.`}</p>}
-      {ended && <p role="status" data-testid="trace-ended" className="rounded border border-slate-300 bg-slate-50 p-2 text-sm text-slate-800">Trace ended at {formatElapsed(liveEnd)}. The monitor recorded nothing after that. You can still scroll back through the tracing.</p>}
+      {ended && <p role="status" data-testid="trace-ended" className="rounded border border-slate-300 bg-slate-50 p-2 text-sm text-slate-800">{completedCase ? `The case was completed at ${formatElapsed(liveEnd)}. Monitoring stopped there and nothing was recorded after it.` : `Trace ended at ${formatElapsed(liveEnd)}. The monitor recorded nothing after that.`} You can still scroll back through the tracing.</p>}
       <p className="text-sm text-slate-600" data-testid="active-channels">
         Active channels: {activeChannels.join(', ')}.{!fetalActive && ' Fetal monitoring is not connected.'}
       </p>

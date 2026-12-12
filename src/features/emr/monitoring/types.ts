@@ -132,6 +132,8 @@ export interface StageSamples {
   stepSec: number;
   /** Set only once the attempt clock has passed the end of the stage: the last sample time. Nothing is recorded after it. */
   traceEndedAtSec?: number;
+  /** Why the trace ended, when it was not the end of the stage: the learner's case was completed, so the monitor stopped there. */
+  endReason?: 'completed';
   /** One value per step starting at fromSec; null = signal loss. fhr/toco are empty when fetal channels are off. toco is relative activity (0-100), not mmHg. */
   fhr: (number | null)[];
   toco: (number | null)[];

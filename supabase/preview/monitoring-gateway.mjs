@@ -34,6 +34,7 @@ async function rpc(name, args) {
     const code = data?.code ?? '';
     if (code === '42501') throw new DbError(403, 'forbidden', 'Not allowed.');
     if (data?.message === 'version_conflict') throw new DbError(409, 'version_conflict', 'This room was changed by someone else. Reload and try again.');
+    if (data?.message === 'attempt_ended') throw new DbError(409, 'attempt_ended', 'The case is completed, so this attempt takes no more events.');
     if (data?.message === 'room_not_found') throw new DbError(404, 'not_found', 'Not found.');
     if (code === '22023') throw new DbError(400, 'invalid_config', 'Invalid config.');
     console.error('rpc failed', name, r.status, code, data?.message);
@@ -78,7 +79,7 @@ async function monitoring(req, res, url) {
   if (parts[0] === 'harness' && parts[1] === 'assignments' && UUID.test(parts[2] ?? '')) {
     const state = await rpc('emr_monitoring_harness_state', { p_user: user, p_assignment: parts[2] });
     if (!state) return send(res, 404, { error: 'attempt_not_started', message: 'The learner has not opened Monitoring for this assignment yet.' });
-    if (req.method === 'GET') return send(res, 200, { fetalState: state.fetalState, elapsedSec: state.elapsedSec, fetalStart: state.config.fetalStart ?? 'connected', fetalChannelsEnabled: state.config.fetalChannelsEnabled });
+    if (req.method === 'GET') return send(res, 200, { fetalState: state.fetalState, elapsedSec: state.elapsedSec, ended: state.ended, fetalStart: state.config.fetalStart ?? 'connected', fetalChannelsEnabled: state.config.fetalChannelsEnabled });
     if (req.method === 'POST' && parts[3] === 'fetal-event') {
       const r = harnessFetalEvent(state, String(body?.event ?? ''));
       if (!r.ok) return send(res, 400, { error: 'bad_request', message: r.message });
@@ -97,7 +98,8 @@ http.createServer(async (req, res) => {
     if (url.pathname === '/healthz') return send(res, 200, { ok: true });
     if (url.pathname === '/auth/v1/token' && req.method === 'POST') {
       const ip = req.headers['x-forwarded-for']?.split(',')[0] ?? req.socket.remoteAddress; const now = Date.now();
-      const recent = (attempts.get(ip) ?? []).filter((t) => now - t < 60000); if (recent.length >= 20) return send(res, 429, { error: 'too_many_requests', error_description: 'Too many attempts' });
+      const direct = !req.headers['x-forwarded-for'] && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress); // local scripts only; Funnel traffic carries x-forwarded-for
+      const recent = (attempts.get(ip) ?? []).filter((t) => now - t < 60000); if (!direct && recent.length >= 20) return send(res, 429, { error: 'too_many_requests', error_description: 'Too many attempts' });
       attempts.set(ip, [...recent, now]);
       const body = JSON.parse((await readBody(req)).toString() || '{}'); const grant = url.searchParams.get('grant_type');
       if (grant === 'password') { const u = cfg.users.find((x) => x.email === String(body.email ?? '').toLowerCase()); const ok = u && crypto.timingSafeEqual(Buffer.from(crypto.createHash('sha256').update(u.password).digest()), Buffer.from(crypto.createHash('sha256').update(String(body.password ?? '')).digest()));

@@ -8,6 +8,12 @@
 --   emr_monitoring_attempts      one row per assignment, created the first time the learner opens Monitoring:
 --                                the config as it was at that moment (frozen) and the server clock start.
 --
+-- Lifecycle (an attempt follows its assignment):
+--   * no attempt is created before the assignment is open (sandbox assignments are always open; others need window_start
+--     and effective_date to have passed) or once it is completed, and only for assigned / in_progress / bedside;
+--   * when the assignment is completed the clock stops at its completed_at (never later than "now", never before the start),
+--     the history up to that second stays readable, and fetal test events are refused.
+--
 -- Run on a disposable database first. Not applied to any shared database by this change.
 
 create table if not exists public.emr_monitoring_room_configs (
@@ -28,6 +34,9 @@ create table if not exists public.emr_monitoring_attempts (
   frozen_config_version integer not null,
   -- Server clock. Set once, never client-supplied, never rewritten.
   started_at timestamptz not null default now(),
+  -- Set once, when the assignment is found completed: the clock stops here and never moves again. The trace up to this
+  -- point stays readable; nothing after it is ever produced.
+  ended_at timestamptz,
   -- What has happened in this attempt that can start the fetal strip (test harness events; see the API).
   fetal_state jsonb not null default '{"prerequisiteAtSec": null, "orderAtSec": null, "connectedAtSec": null}'::jsonb,
   created_at timestamptz not null default now()
@@ -44,6 +53,22 @@ returns boolean
 language sql stable security definer set search_path = pg_catalog, public
 as $$ select exists (select 1 from public.profiles where id = p_user and role = 'super_admin') $$;
 
+-- Stops an attempt's clock when its assignment is completed. Idempotent: once ended_at is set it never changes. Internal helper.
+create or replace function public.emr_monitoring_settle(p_assignment uuid)
+returns public.emr_monitoring_attempts
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
+declare att public.emr_monitoring_attempts;
+begin
+  update public.emr_monitoring_attempts t
+     set ended_at = least(clock_timestamp(), greatest(t.started_at, coalesce(a.completed_at, clock_timestamp())))
+    from public.student_room_assignments a
+   where a.id = t.assignment_id and t.assignment_id = p_assignment and t.ended_at is null and a.status = 'completed';
+  select * into att from public.emr_monitoring_attempts where assignment_id = p_assignment;
+  return att;
+end;
+$$;
+
 -- Learner entry point. Returns the frozen settings and the server-side elapsed seconds, creating the attempt on first use.
 -- A learner can only open an assignment that is theirs, in the school on their profile. Anything else is the same
 -- "forbidden", so a caller cannot tell whether another school's assignment exists.
@@ -52,9 +77,10 @@ returns jsonb
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
 declare
-  a record; p record; cfg record; att record;
+  a record; p record; cfg record; att public.emr_monitoring_attempts; elapsed double precision;
 begin
-  select id, student_id, school_id, room_id, case_started_at into a from public.student_room_assignments where id = p_assignment;
+  select id, student_id, school_id, room_id, case_started_at, status, is_sandbox, window_start, effective_date, completed_at
+    into a from public.student_room_assignments where id = p_assignment;
   select role, school_id into p from public.profiles where id = p_user;
   if a.id is null or p.role is null or p.school_id is null
      or a.student_id is distinct from p_user or a.school_id is distinct from p.school_id
@@ -62,24 +88,34 @@ begin
     raise exception 'forbidden' using errcode = '42501';
   end if;
 
-  select * into att from public.emr_monitoring_attempts where assignment_id = p_assignment;
+  att := public.emr_monitoring_settle(p_assignment);
   if att.assignment_id is null then
+    -- A new attempt starts only while the assignment is live: not completed, not before it opens.
+    if a.status is null or a.status not in ('assigned', 'in_progress', 'bedside') then
+      return jsonb_build_object('enabled', false);
+    end if;
+    if coalesce(a.is_sandbox, false) is not true
+       and ((a.window_start is not null and a.window_start > clock_timestamp()) or (a.effective_date is not null and a.effective_date > clock_timestamp())) then
+      return jsonb_build_object('enabled', false);
+    end if;
     select * into cfg from public.emr_monitoring_room_configs where room_id = a.room_id;
     if cfg.room_id is null or coalesce((cfg.config ->> 'enabled')::boolean, false) is not true then
       return jsonb_build_object('enabled', false);
     end if;
     insert into public.emr_monitoring_attempts (assignment_id, student_id, school_id, room_id, frozen_config, frozen_config_version, started_at)
-    values (a.id, a.student_id, a.school_id, a.room_id, cfg.config, cfg.config_version, coalesce(a.case_started_at, now()))
+    values (a.id, a.student_id, a.school_id, a.room_id, cfg.config, cfg.config_version, coalesce(a.case_started_at, clock_timestamp()))
     on conflict (assignment_id) do nothing;
-    select * into att from public.emr_monitoring_attempts where assignment_id = p_assignment;
+    att := public.emr_monitoring_settle(p_assignment);
   end if;
 
+  elapsed := greatest(0, extract(epoch from (coalesce(att.ended_at, clock_timestamp()) - att.started_at)));
   return jsonb_build_object(
     'enabled', true,
     'config', att.frozen_config,
     'configVersion', att.frozen_config_version,
     'fetalState', att.fetal_state,
-    'elapsedSec', greatest(0, extract(epoch from (clock_timestamp() - att.started_at)))
+    'elapsedSec', elapsed,
+    'ended', att.ended_at is not null
   );
 end;
 $$;
@@ -137,47 +173,53 @@ $$;
 -- Test harness (Super Admin only): read and compare-and-set the fetal event state of one attempt.
 create or replace function public.emr_monitoring_harness_state(p_user uuid, p_assignment uuid)
 returns jsonb
-language plpgsql stable security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public
 as $$
-declare att record;
+declare att public.emr_monitoring_attempts;
 begin
   if not public.emr_monitoring_is_super_admin(p_user) then raise exception 'forbidden' using errcode = '42501'; end if;
-  select * into att from public.emr_monitoring_attempts where assignment_id = p_assignment;
-  if not found then return null; end if;
-  return jsonb_build_object('config', att.frozen_config, 'fetalState', att.fetal_state,
-    'elapsedSec', greatest(0, extract(epoch from (clock_timestamp() - att.started_at))));
+  att := public.emr_monitoring_settle(p_assignment);
+  if att.assignment_id is null then return null; end if;
+  return jsonb_build_object('config', att.frozen_config, 'fetalState', att.fetal_state, 'ended', att.ended_at is not null,
+    'elapsedSec', greatest(0, extract(epoch from (coalesce(att.ended_at, clock_timestamp()) - att.started_at))));
 end;
 $$;
 
 -- Test harness (Super Admin only): which attempts exist, to pick one to send synthetic fetal events to.
 create or replace function public.emr_monitoring_harness_list(p_user uuid)
-returns table (assignment_id uuid, learner_name text, school_name text, room_id bigint, room_number text, started_at timestamptz, elapsed_sec double precision, fetal_start text, fetal_enabled boolean, fetal_state jsonb)
-language plpgsql stable security definer set search_path = pg_catalog, public
+returns table (assignment_id uuid, learner_name text, school_name text, room_id bigint, room_number text, assignment_status text, started_at timestamptz, ended boolean, elapsed_sec double precision, fetal_start text, fetal_enabled boolean, fetal_state jsonb)
+language plpgsql security definer set search_path = pg_catalog, public
 as $$
+declare r record;
 begin
   if not public.emr_monitoring_is_super_admin(p_user) then raise exception 'forbidden' using errcode = '42501'; end if;
+  for r in select t.assignment_id as id from public.emr_monitoring_attempts t loop perform public.emr_monitoring_settle(r.id); end loop;
   return query
-    select a.assignment_id, pr.full_name, sc.name, a.room_id, r.room_number::text, a.started_at,
-           greatest(0, extract(epoch from (clock_timestamp() - a.started_at)))::double precision,
-           coalesce(a.frozen_config ->> 'fetalStart', 'connected'),
-           coalesce((a.frozen_config ->> 'fetalChannelsEnabled')::boolean, false),
-           a.fetal_state
-    from public.emr_monitoring_attempts a
-    join public.profiles pr on pr.id = a.student_id
-    left join public.schools sc on sc.id = a.school_id
-    join public.rooms r on r.id = a.room_id
-    order by a.started_at desc;
+    select t.assignment_id, pr.full_name, sc.name, t.room_id, rm.room_number::text, asg.status::text, t.started_at, t.ended_at is not null,
+           greatest(0, extract(epoch from (coalesce(t.ended_at, clock_timestamp()) - t.started_at)))::double precision,
+           coalesce(t.frozen_config ->> 'fetalStart', 'connected'),
+           coalesce((t.frozen_config ->> 'fetalChannelsEnabled')::boolean, false),
+           t.fetal_state
+    from public.emr_monitoring_attempts t
+    join public.profiles pr on pr.id = t.student_id
+    left join public.schools sc on sc.id = t.school_id
+    join public.rooms rm on rm.id = t.room_id
+    join public.student_room_assignments asg on asg.id = t.assignment_id
+    order by t.started_at desc;
 end;
 $$;
 
+-- Compare-and-set. An attempt that has ended takes no more events: the late event is refused, the saved state is untouched.
 create or replace function public.emr_monitoring_harness_cas_fetal(p_user uuid, p_assignment uuid, p_from jsonb, p_to jsonb)
 returns boolean
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
-declare n integer;
+declare att public.emr_monitoring_attempts; n integer;
 begin
   if not public.emr_monitoring_is_super_admin(p_user) then raise exception 'forbidden' using errcode = '42501'; end if;
-  update public.emr_monitoring_attempts set fetal_state = p_to where assignment_id = p_assignment and fetal_state = p_from;
+  att := public.emr_monitoring_settle(p_assignment);
+  if att.assignment_id is not null and att.ended_at is not null then raise exception 'attempt_ended'; end if;
+  update public.emr_monitoring_attempts set fetal_state = p_to where assignment_id = p_assignment and ended_at is null and fetal_state = p_from;
   get diagnostics n = row_count;
   return n = 1;
 end;
@@ -187,7 +229,7 @@ do $$
 declare f text;
 begin
   foreach f in array array[
-    'emr_monitoring_is_super_admin(uuid)', 'emr_monitoring_open_attempt(uuid, uuid)', 'emr_monitoring_list_rooms(uuid)',
+    'emr_monitoring_is_super_admin(uuid)', 'emr_monitoring_settle(uuid)', 'emr_monitoring_open_attempt(uuid, uuid)', 'emr_monitoring_list_rooms(uuid)',
     'emr_monitoring_get_config(uuid, bigint)', 'emr_monitoring_save_config(uuid, bigint, jsonb, integer)',
     'emr_monitoring_harness_state(uuid, uuid)', 'emr_monitoring_harness_list(uuid)', 'emr_monitoring_harness_cas_fetal(uuid, uuid, jsonb, jsonb)'
   ] loop

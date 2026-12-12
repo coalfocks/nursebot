@@ -58,4 +58,23 @@ describe('monitoring server handlers', () => {
     expect(pre.applied).toBe(true); expect(pre.to?.prerequisiteAtSec).toBe(20);
     expect(harnessFetalEvent({ config: c, fetalState: emptyFetalState(), elapsedSec: 5 }, 'bogus' as never).ok).toBe(false);
   });
+  it('stops a completed attempt at its completion second and keeps the history', () => {
+    const w = windowResponse({ enabled: true, config: cfg(), elapsedSec: 75.4, ended: true }, { fromSec: 0, toSec: 99999 });
+    expect(w.ended).toBe(true); expect(w.toSec).toBe(75); expect(w.maternal).toHaveLength(76); expect(w.traceEndedAtSec).toBe(75); expect(w.endReason).toBe('completed');
+    const history = windowResponse({ enabled: true, config: cfg(), elapsedSec: 75.4, ended: true }, { fromSec: 10, toSec: 30 });
+    expect(history.maternal).toHaveLength(21); expect(history.traceEndedAtSec).toBe(75); // reviewing earlier seconds still works
+    const after = windowResponse({ enabled: true, config: cfg(), elapsedSec: 75.4, ended: true }, { fromSec: 100, toSec: 500 });
+    expect(after.maternal).toEqual([]); expect(after.fhr).toEqual([]); expect(after.spo2).toEqual([]);
+    expect(metaResponse({ enabled: true, config: cfg(), elapsedSec: 75.4, ended: true }).ended).toBe(true);
+    expect(windowResponse({ enabled: true, config: cfg(), elapsedSec: 75 }, { fromSec: 0, toSec: 99999 }).ended).toBe(false);
+  });
+  it('does not blame completion when the stage had already run out', () => {
+    const w = windowResponse({ enabled: true, config: cfg({ stageDurationSec: 60 }), elapsedSec: 200, ended: true }, { fromSec: 0, toSec: 99999 });
+    expect(w.traceEndedAtSec).toBe(60); expect(w.endReason).toBeUndefined(); expect(w.ended).toBe(true);
+  });
+  it('takes no fetal harness events once the attempt has ended', () => {
+    const c = cfg({ fetalStart: 'order_connection' });
+    const r = harnessFetalEvent({ config: c, fetalState: emptyFetalState(), elapsedSec: 70, ended: true }, 'order');
+    expect(r.ok).toBe(true); expect(r.applied).toBe(false); expect(r.message).toMatch(/completed/); expect(r.to).toBeUndefined();
+  });
 });

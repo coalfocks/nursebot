@@ -46,33 +46,34 @@ export async function monitoringFetch<T>(path: string, init: { method?: string; 
  * answer arrived, so it keeps moving between requests and is corrected by every response. A reload cannot move it: the
  * first answer after a reload carries the server's number again.
  */
-export function createServerAttemptClock(attemptId: string): AttemptClock & { sync(serverElapsedSec: number): void; hasSynced(): boolean } {
-  let base = 0; let at = typeof performance !== 'undefined' ? performance.now() : Date.now(); let synced = false;
+export function createServerAttemptClock(attemptId: string): AttemptClock & { sync(serverElapsedSec: number, ended?: boolean): void; hasSynced(): boolean } {
+  let frozen = false; let base = 0; let at = typeof performance !== 'undefined' ? performance.now() : Date.now(); let synced = false;
   const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
   return {
     attemptId,
-    elapsedSec: () => base + (nowMs() - at) / 1000,
-    sync(serverElapsedSec: number) { if (Number.isFinite(serverElapsedSec)) { base = serverElapsedSec; at = nowMs(); synced = true; } },
+    // Once the server says the case is completed the clock stops at the server's number; it does not run on locally.
+    elapsedSec: () => (frozen ? base : base + (nowMs() - at) / 1000),
+    sync(serverElapsedSec: number, ended = false) { if (Number.isFinite(serverElapsedSec)) { base = serverElapsedSec; at = nowMs(); synced = true; if (ended) frozen = true; } },
     hasSynced: () => synced,
   };
 }
 
-type MetaBody = LearnerMeta & { elapsedSec: number };
-type WindowBody = LearnerWindow & { elapsedSec: number };
+type MetaBody = LearnerMeta & { elapsedSec: number; ended?: boolean };
+type WindowBody = LearnerWindow & { elapsedSec: number; ended?: boolean };
 
 export function createServerLearnerSource(assignmentId: string, clock: ReturnType<typeof createServerAttemptClock>): LearnerMonitoringSource {
   const base = `/assignments/${encodeURIComponent(assignmentId)}`;
   return {
     async getMeta() {
       const m = await monitoringFetch<MetaBody>(`${base}/meta`, { method: 'POST', body: {} });
-      clock.sync(m.elapsedSec);
+      clock.sync(m.elapsedSec, m.ended);
       const { enabled, fetalChannelsEnabled, oximetryEnabled } = m;
       return { enabled, fetalChannelsEnabled, oximetryEnabled };
     },
     async getWindow(request) {
       const w = await monitoringFetch<WindowBody>(`${base}/window`, { method: 'POST', body: { fromSec: request.fromSec, toSec: request.toSec } });
-      clock.sync(w.elapsedSec);
-      const { elapsedSec: _elapsed, ...window } = w; void _elapsed;
+      clock.sync(w.elapsedSec, w.ended);
+      const { elapsedSec: _elapsed, ended: _ended, ...window } = w; void _elapsed; void _ended;
       return window;
     },
   };

@@ -40,7 +40,7 @@ assert.ok(w1.data.toSec <= Math.floor(w1.data.elapsedSec)); assert.equal(w1.data
 const hostile = await call('POST', `/monitoring/v1/assignments/${A1R1}/window`, { fromSec: 0, toSec: 99999, nowSec: 99999, elapsedSec: 99999 }, a1); assert.ok(hostile.data.toSec <= Math.floor(hostile.data.elapsedSec) + 1); ok('samples stop at the server clock, whatever the client asks for or claims');
 await sleep(2100);
 const w2 = await win(A1R1, a1); assert.ok(w2.data.elapsedSec > w1.data.elapsedSec + 1.5); assert.ok(w2.data.toSec >= w1.data.toSec); ok('the clock keeps running between requests (reload-safe: it is not held by the browser)');
-const text = JSON.stringify(w2.data); assert.ok(!/secret|baselineBpm|"seed"|stageDurationSec|"events"|"orders"|"gaps"|supportChanges/.test(text)); assert.deepEqual(Object.keys(w2.data).sort(), ['elapsedSec', 'fetalConnectedAtSec', 'fhr', 'fromSec', 'maternal', 'oxygenTimeline', 'spo2', 'stepSec', 'supportSegments', 'toSec', 'toco']); ok('the response carries samples only: no settings, events, schedule or orders');
+const text = JSON.stringify(w2.data); assert.ok(!/secret|baselineBpm|"seed"|stageDurationSec|"events"|"orders"|"gaps"|supportChanges/.test(text)); assert.deepEqual(Object.keys(w2.data).sort(), ['elapsedSec', 'ended', 'fetalConnectedAtSec', 'fhr', 'fromSec', 'maternal', 'oxygenTimeline', 'spo2', 'stepSec', 'supportSegments', 'toSec', 'toco']); ok('the response carries samples only: no settings, events, schedule or orders');
 const a2first = await win(A2R1, a2); const b1first = await win(B1R1, b1); assert.notEqual(Math.floor(a2first.data.elapsedSec), Math.floor(w2.data.elapsedSec)); ok('each learner has their own attempt clock');
 
 // --- freezing ---
@@ -72,4 +72,22 @@ await sleep(1200);
 const late = await win(A1R2, a1); assert.ok(late.data.fetalConnectedAtSec > 0); assert.ok(late.data.fhr.slice(0, late.data.fetalConnectedAtSec - late.data.fromSec).every((v) => v === null)); assert.ok(late.data.fhr.some((v) => v != null));
 assert.equal(late.data.maternal.slice(0, early.data.maternal.length).join(), early.data.maternal.join()); ok('the fetal strip starts at the connection time with no backfill, and maternal samples are unchanged');
 const c1 = late.data.fetalConnectedAtSec; await sleep(500); assert.equal((await win(A1R2, a1)).data.fetalConnectedAtSec, c1); ok('the connection time is kept on the server across requests and reloads');
+
+// --- assignment lifecycle (needs seed-lifecycle-fixtures.mjs; set LIFECYCLE_IDS) ---
+if (process.env.LIFECYCLE_IDS) {
+  const lc = JSON.parse(fs.readFileSync(process.env.LIFECYCLE_IDS, 'utf8')); const L = (k) => lc[k].assignmentId;
+  const meta = (id, t) => call('POST', `/monitoring/v1/assignments/${id}/meta`, {}, t);
+  const attemptIds = async () => (await call('GET', '/monitoring/v1/harness/attempts', undefined, sa)).data.map((r) => r.assignment_id);
+  assert.equal((await meta(L('lc-early-r1001'), a2)).data.enabled, false); assert.ok(!(await attemptIds()).includes(L('lc-early-r1001'))); ok('a case scheduled hours early creates no monitor');
+  assert.equal((await meta(L('lc-done-notrace-r1003'), a2)).data.enabled, false); assert.ok(!(await attemptIds()).includes(L('lc-done-notrace-r1003'))); ok('a completed case with no trace creates no monitor');
+  const live = await win(L('lc-active-300s-r1001'), a2); assert.ok(live.data.elapsedSec > 299 && live.data.elapsedSec < 312, `elapsed ${live.data.elapsedSec}`); assert.equal(live.data.ended, false); assert.equal(live.data.traceEndedAtSec, undefined); ok('an active case started 300s ago follows its case clock');
+  const sandbox = await meta(L('lc-sandbox-early-r1003'), b1); assert.equal(sandbox.data.enabled, true); ok('a sandbox assignment opens immediately even with a future window');
+  const done = await win(L('lc-done-75s-r1002'), a2); assert.equal(done.status, 200); assert.ok(Math.abs(done.data.elapsedSec - 75) < 0.05, `elapsed ${done.data.elapsedSec}`); assert.equal(done.data.toSec, 75); assert.equal(done.data.traceEndedAtSec, 75); assert.equal(done.data.endReason, 'completed'); assert.equal(done.data.ended, true);
+  ok('a case completed at 75s of 300s reads 75s, not 300s');
+  await sleep(1300); const done2 = await win(L('lc-done-75s-r1002'), a2); assert.equal(done2.data.elapsedSec, done.data.elapsedSec); assert.equal(done2.data.toSec, 75); ok('the stopped clock does not move');
+  const hist = await call('POST', `/monitoring/v1/assignments/${L('lc-done-75s-r1002')}/window`, { fromSec: 40, toSec: 99999 }, a2); assert.equal(hist.data.toSec, 75); assert.ok(hist.data.maternal.length === 36); assert.equal(hist.data.fetalConnectedAtSec, 60); assert.ok(hist.data.fhr.slice(0, 20).every((v) => v === null) && hist.data.fhr.slice(20).some((v) => v != null)); ok('history before completion is preserved, including the fetal strip that started at 60s');
+  const late = await call('POST', `/monitoring/v1/harness/assignments/${L('lc-done-75s-r1002')}/fetal-event`, { event: 'order' }, sa); assert.equal(late.data.applied, false); assert.match(late.data.message, /completed/);
+  const after = await win(L('lc-done-75s-r1002'), a2); assert.equal(after.data.fetalConnectedAtSec, 60); ok('a late harness event is refused and changes nothing');
+}
+
 console.log(`\nAll ${n} groups passed.`);

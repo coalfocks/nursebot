@@ -6,7 +6,8 @@ do $$ begin create role authenticated nologin; exception when duplicate_object t
 do $$ begin create role service_role nologin; exception when duplicate_object then null; end $$;
 create table public.profiles (id uuid primary key, role text not null, school_id uuid);
 create table public.rooms (id bigint primary key, room_number text);
-create table public.student_room_assignments (id uuid primary key, student_id uuid not null references public.profiles(id), room_id bigint not null references public.rooms(id), school_id uuid not null, case_started_at timestamptz);
+create table public.student_room_assignments (id uuid primary key, student_id uuid not null references public.profiles(id), room_id bigint not null references public.rooms(id), school_id uuid not null, case_started_at timestamptz,
+  status text default 'assigned', is_sandbox boolean default false, window_start timestamptz, effective_date timestamptz, completed_at timestamptz);
 create table public.schools (id uuid primary key, name text);
 
 \ir ../migrations/20261212140000_emr_monitoring_server_state.sql
@@ -75,6 +76,60 @@ select t.raises('learner harness list', $q$select * from public.emr_monitoring_h
 select t.eq('harness cas applies once', public.emr_monitoring_harness_cas_fetal('00000000-0000-0000-0000-0000000000d1', '10000000-0000-0000-0000-000000000001', '{"prerequisiteAtSec":null,"orderAtSec":null,"connectedAtSec":null}'::jsonb, '{"prerequisiteAtSec":null,"orderAtSec":3,"connectedAtSec":null}'::jsonb), true);
 select t.eq('harness cas is a no-op when stale', public.emr_monitoring_harness_cas_fetal('00000000-0000-0000-0000-0000000000d1', '10000000-0000-0000-0000-000000000001', '{"prerequisiteAtSec":null,"orderAtSec":null,"connectedAtSec":null}'::jsonb, '{"prerequisiteAtSec":null,"orderAtSec":9,"connectedAtSec":null}'::jsonb), false);
 select t.raises('learner cannot cas', $q$select public.emr_monitoring_harness_cas_fetal('00000000-0000-0000-0000-0000000000a1', '10000000-0000-0000-0000-000000000001', '{}'::jsonb, '{}'::jsonb)$q$, 'forbidden');
+
+-- ---------- lifecycle: an attempt follows its assignment ----------
+insert into public.student_room_assignments (id, student_id, room_id, school_id, case_started_at, status, is_sandbox, window_start, effective_date, completed_at) values
+  ('20000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-0000000000a1', 1, '00000000-0000-0000-0000-00000000000a', null, 'assigned', false, now() + interval '1 hour', now() + interval '1 hour', null),
+  ('20000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-0000000000a1', 1, '00000000-0000-0000-0000-00000000000a', null, 'assigned', false, null, now() + interval '1 hour', null),
+  ('20000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-0000000000a1', 1, '00000000-0000-0000-0000-00000000000a', null, 'assigned', true,  now() + interval '1 hour', now() + interval '1 hour', null),
+  ('20000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-0000000000a1', 1, '00000000-0000-0000-0000-00000000000a', null, 'in_progress', false, now() - interval '1 hour', now() - interval '30 minutes', null),
+  ('20000000-0000-0000-0000-000000000005', '00000000-0000-0000-0000-0000000000a1', 1, '00000000-0000-0000-0000-00000000000a', now() - interval '20 minutes', 'completed', false, null, null, now() - interval '10 minutes'),
+  ('20000000-0000-0000-0000-000000000006', '00000000-0000-0000-0000-0000000000a1', 1, '00000000-0000-0000-0000-00000000000a', null, 'bedside', false, null, null, null),
+  ('20000000-0000-0000-0000-000000000007', '00000000-0000-0000-0000-0000000000a1', 1, '00000000-0000-0000-0000-00000000000a', null, null, false, null, null, null),
+  ('20000000-0000-0000-0000-000000000008', '00000000-0000-0000-0000-0000000000a1', 1, '00000000-0000-0000-0000-00000000000a', now() - interval '300 seconds', 'in_progress', false, null, null, null),
+  ('20000000-0000-0000-0000-000000000009', '00000000-0000-0000-0000-0000000000a1', 1, '00000000-0000-0000-0000-00000000000a', null, 'in_progress', false, null, null, null);
+create function t.open(p_assignment text) returns jsonb language sql as $$ select public.emr_monitoring_open_attempt('00000000-0000-0000-0000-0000000000a1', p_assignment::uuid) $$;
+create function t.attempts(p_assignment text) returns bigint language sql as $$ select count(*) from public.emr_monitoring_attempts where assignment_id = p_assignment::uuid $$;
+
+select t.eq('scheduled an hour early (window and effective date): no monitor', t.open('20000000-0000-0000-0000-000000000001'), '{"enabled": false}'::jsonb);
+select t.eq('...and no attempt row was created', t.attempts('20000000-0000-0000-0000-000000000001'), 0::bigint);
+select t.eq('effective date still in the future: no monitor', t.open('20000000-0000-0000-0000-000000000002'), '{"enabled": false}'::jsonb);
+select t.eq('...no row', t.attempts('20000000-0000-0000-0000-000000000002'), 0::bigint);
+select t.eq('sandbox opens immediately even with a future window', (t.open('20000000-0000-0000-0000-000000000003') ->> 'enabled')::boolean, true);
+select t.eq('window and effective date passed: eligible', (t.open('20000000-0000-0000-0000-000000000004') ->> 'enabled')::boolean, true);
+select t.eq('completed case with no trace: no monitor', t.open('20000000-0000-0000-0000-000000000005'), '{"enabled": false}'::jsonb);
+select t.eq('...and nothing was created for it', t.attempts('20000000-0000-0000-0000-000000000005'), 0::bigint);
+select t.eq('bedside status is active', (t.open('20000000-0000-0000-0000-000000000006') ->> 'enabled')::boolean, true);
+select t.eq('unknown status does not start a monitor', t.open('20000000-0000-0000-0000-000000000007'), '{"enabled": false}'::jsonb);
+select t.eq('active case started 300s ago: clock follows the case start', (t.open('20000000-0000-0000-0000-000000000008') ->> 'elapsedSec')::float8 between 299.5 and 303, true);
+select t.eq('...and is not ended', (t.open('20000000-0000-0000-0000-000000000008') ->> 'ended')::boolean, false);
+
+-- completes at 75s of a case that started 300s ago: the clock stops at 75
+update public.student_room_assignments set status = 'completed', completed_at = case_started_at + interval '75 seconds' where id = '20000000-0000-0000-0000-000000000008';
+select t.eq('completed at 75s reads 75s, not 300s', round((t.open('20000000-0000-0000-0000-000000000008') ->> 'elapsedSec')::numeric, 2), 75.00);
+select t.eq('...and is marked ended', (t.open('20000000-0000-0000-0000-000000000008') ->> 'ended')::boolean, true);
+select pg_sleep(1.1);
+select t.eq('...and keeps reading 75s later', round((t.open('20000000-0000-0000-0000-000000000008') ->> 'elapsedSec')::numeric, 2), 75.00);
+update public.student_room_assignments set completed_at = completed_at + interval '100 seconds' where id = '20000000-0000-0000-0000-000000000008';
+select t.eq('a later edit to completed_at cannot move the stop', round((t.open('20000000-0000-0000-0000-000000000008') ->> 'elapsedSec')::numeric, 2), 75.00);
+update public.student_room_assignments set status = 'in_progress' where id = '20000000-0000-0000-0000-000000000008';
+select t.eq('reopening the assignment does not restart the trace', (round((t.open('20000000-0000-0000-0000-000000000008') ->> 'elapsedSec')::numeric, 2), (t.open('20000000-0000-0000-0000-000000000008') ->> 'ended')::boolean)::text, '(75.00,t)');
+select t.eq('the frozen settings are still served after completion', t.open('20000000-0000-0000-0000-000000000008') #>> '{config,marker}' is not null, true);
+
+-- completed with no completed_at: stops when first seen, never at a later time
+select t.eq('opened while live', (t.open('20000000-0000-0000-0000-000000000009') ->> 'enabled')::boolean, true);
+select pg_sleep(1.1);
+update public.student_room_assignments set status = 'completed' where id = '20000000-0000-0000-0000-000000000009';
+select t.eq('completed without a timestamp: ended when first seen (and the start was just now)', (t.open('20000000-0000-0000-0000-000000000009') ->> 'elapsedSec')::float8 between 1.0 and 4.0, true);
+select pg_sleep(1.1);
+select t.eq('...then frozen', (t.open('20000000-0000-0000-0000-000000000009') ->> 'elapsedSec')::float8 between 1.0 and 4.0, true);
+select t.eq('ended_at is recorded once for each ended attempt', (select count(*) from public.emr_monitoring_attempts where ended_at is not null and assignment_id in ('20000000-0000-0000-0000-000000000008', '20000000-0000-0000-0000-000000000009')), 2::bigint);
+
+-- late events are refused, and the saved fetal state is untouched
+select t.raises('harness event after completion is refused', $q$select public.emr_monitoring_harness_cas_fetal('00000000-0000-0000-0000-0000000000d1', '20000000-0000-0000-0000-000000000008', '{"prerequisiteAtSec":null,"orderAtSec":null,"connectedAtSec":null}'::jsonb, '{"prerequisiteAtSec":null,"orderAtSec":70,"connectedAtSec":null}'::jsonb)$q$, 'attempt_ended');
+select t.eq('...fetal state unchanged', (select fetal_state from public.emr_monitoring_attempts where assignment_id = '20000000-0000-0000-0000-000000000008'), '{"prerequisiteAtSec":null,"orderAtSec":null,"connectedAtSec":null}'::jsonb);
+select t.eq('harness state reports ended and the capped time', (public.emr_monitoring_harness_state('00000000-0000-0000-0000-0000000000d1', '20000000-0000-0000-0000-000000000008') ->> 'ended')::boolean, true);
+select t.eq('...at 75s', round((public.emr_monitoring_harness_state('00000000-0000-0000-0000-0000000000d1', '20000000-0000-0000-0000-000000000008') ->> 'elapsedSec')::numeric, 2), 75.00);
 
 -- no client role can touch the tables or functions directly
 select t.eq('authenticated has no table access', has_table_privilege('authenticated', 'public.emr_monitoring_attempts', 'select'), false);

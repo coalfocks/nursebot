@@ -46,6 +46,13 @@ describe('monitoring client', () => {
     clock.sync(200); expect(clock.elapsedSec()).toBeCloseTo(200, 1); // a reload gets the server's number again, not a restart
     clock.sync(Number.NaN); expect(clock.elapsedSec()).toBeCloseTo(200, 1);
   });
+  it('stops the clock when the server says the case is completed', () => {
+    let t = 1000; vi.spyOn(performance, 'now').mockImplementation(() => t);
+    const clock = createServerAttemptClock('a1');
+    clock.sync(75, true); t += 60000;
+    expect(clock.elapsedSec()).toBe(75); // does not run on after completion
+    clock.sync(75, true); expect(clock.elapsedSec()).toBe(75);
+  });
   it('shows the tab only when the server says monitoring applies', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(200, { enabled: true, fetalChannelsEnabled: false, oximetryEnabled: true, elapsedSec: 1 }));
     const on = renderHook(() => useEmrMonitoring('assign-on'));

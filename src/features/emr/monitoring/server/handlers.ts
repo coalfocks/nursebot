@@ -17,14 +17,16 @@ export interface AttemptContext {
   enabled: boolean;
   config?: AuthorConfig;
   fetalState?: FetalConnectionState;
-  /** Seconds since the attempt started, by the database clock. */
+  /** Seconds since the attempt started, by the database clock. Frozen at completion once the case is completed. */
   elapsedSec?: number;
+  /** The assignment was completed: the clock has stopped and the trace ends at elapsedSec. */
+  ended?: boolean;
 }
 
-export interface MetaResponse extends LearnerMeta { elapsedSec: number }
-export interface WindowResponse extends LearnerWindow { elapsedSec: number }
+export interface MetaResponse extends LearnerMeta { elapsedSec: number; ended: boolean }
+export interface WindowResponse extends LearnerWindow { elapsedSec: number; ended: boolean }
 
-export const DISABLED_META: MetaResponse = { enabled: false, fetalChannelsEnabled: false, oximetryEnabled: false, elapsedSec: 0 };
+export const DISABLED_META: MetaResponse = { enabled: false, fetalChannelsEnabled: false, oximetryEnabled: false, elapsedSec: 0, ended: false };
 
 export function metaResponse(ctx: AttemptContext): MetaResponse {
   if (!ctx.enabled || !ctx.config) return DISABLED_META;
@@ -34,6 +36,7 @@ export function metaResponse(ctx: AttemptContext): MetaResponse {
     fetalChannelsEnabled: c.enabled && fetalStartMode(c) === 'connected',
     oximetryEnabled: c.enabled && !!activeOximetry(c),
     elapsedSec: ctx.elapsedSec ?? 0,
+    ended: ctx.ended === true,
   };
 }
 
@@ -51,9 +54,14 @@ export function parseWindowRequest(body: unknown): WindowRequestResult {
 export function windowResponse(ctx: AttemptContext, request: { fromSec: number; toSec: number }): WindowResponse {
   const elapsedSec = ctx.elapsedSec ?? 0;
   if (!ctx.enabled || !ctx.config) {
-    return { fromSec: 0, toSec: 0, stepSec: 1, fhr: [], toco: [], maternal: [], spo2: [], supportSegments: [], oxygenTimeline: [], fetalConnectedAtSec: null, elapsedSec };
+    return { fromSec: 0, toSec: 0, stepSec: 1, fhr: [], toco: [], maternal: [], spo2: [], supportSegments: [], oxygenTimeline: [], fetalConnectedAtSec: null, elapsedSec, ended: false };
   }
-  return { ...buildLearnerWindow(ctx.config, elapsedSec, request, ctx.fetalState ?? emptyFetalState()), elapsedSec };
+  const w = buildLearnerWindow(ctx.config, elapsedSec, request, ctx.fetalState ?? emptyFetalState());
+  if (!ctx.ended) return { ...w, elapsedSec, ended: false };
+  // The case was completed: the clock stopped at elapsedSec. History up to that second is still served; nothing after it exists.
+  const endedSec = Math.floor(elapsedSec);
+  const stageEnd = w.traceEndedAtSec;
+  return { ...w, traceEndedAtSec: stageEnd != null ? Math.min(stageEnd, endedSec) : endedSec, endReason: stageEnd != null && stageEnd <= endedSec ? undefined : 'completed', elapsedSec, ended: true };
 }
 
 /** Full validation before a Super Admin save is accepted. The browser also validates, but the server does not trust it. */
@@ -66,7 +74,8 @@ export function validateConfigForSave(config: unknown): string[] {
 export interface HarnessResult { ok: boolean; applied: boolean; message: string; from?: FetalConnectionState; to?: FetalConnectionState }
 
 /** Applies one synthetic fetal event on top of the saved state. The caller saves with compare-and-set so repeats are safe. */
-export function harnessFetalEvent(state: { config: AuthorConfig; fetalState: FetalConnectionState; elapsedSec: number }, event: FetalEvent): HarnessResult {
+export function harnessFetalEvent(state: { config: AuthorConfig; fetalState: FetalConnectionState; elapsedSec: number; ended?: boolean }, event: FetalEvent): HarnessResult {
+  if (state.ended) return { ok: true, applied: false, message: 'The case is completed, so this attempt takes no more events.' };
   if (!['prerequisite', 'order', 'connect'].includes(event)) return { ok: false, applied: false, message: 'Unknown event.' };
   const result = applyFetalEvent(fetalStartMode(state.config), state.fetalState, event, state.elapsedSec);
   return { ok: true, applied: result.applied, message: result.message, from: state.fetalState, to: result.state };
