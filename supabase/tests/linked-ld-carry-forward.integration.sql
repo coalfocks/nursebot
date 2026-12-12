@@ -148,8 +148,9 @@ begin
   perform t.ok(not (r2 ->> 'changed')::boolean and r2 ->> 'frozen_sha' = r ->> 'frozen_sha' and t.nledger() = n, 'freeze: completing A again changes nothing (same hash, no new rows)');
   perform t.ok((select frozen_sha = encode(sha256(convert_to(frozen::text, 'UTF8')), 'hex') from public.linked_case_stage_attempts where id = a1), 'freeze: stored hash matches the frozen rows');
   perform t.ok((select count(*) from public.linked_case_ledger where run_id = run and credit_eligible) = 4, 'freeze: double completion did not double credit (4 learner rows)');
-  perform t.ok(t.rec(t.l1(), a1, 'l1-a-late', 'order', 'ordered', 'late', null, '{"label":"late"}') ->> 'reason' = 'stage_closed', 'freeze: nothing new can be recorded into completed A');
-  perform t.ok((t.rec(t.l1(), a1, 'l1-a-cbc', 'order', 'ordered', 'cbc', null, '{"label":"CBC"}') ->> 'idempotent')::boolean, 'a late retry of an A event id stays an idempotent no-op');
+  perform t.ok(t.rec(t.l1(), a1, 'l1-a-late', 'order', 'ordered', 'late', null, '{"label":"late"}') ->> 'reason' = 'stage_not_open', 'freeze: nothing new can be recorded into completed A');
+  n := t.nledger(); r := t.rec(t.l1(), a1, 'l1-a-cbc', 'order', 'ordered', 'cbc', null, '{"label":"CBC"}');
+  perform t.ok(r ->> 'reason' = 'stage_not_open' and (r ->> 'already_recorded')::boolean and t.nledger() = n, 'a late retry of an A event id is rejected (stage_not_open, already_recorded) and writes nothing');
   begin update public.linked_case_stage_attempts set frozen = '[]' where id = a1; ok := false; exception when others then ok := true; end;
   perform t.ok(ok, 'freeze: a completed attempt cannot be modified, even by the owner role');
   begin update public.linked_case_ledger set payload = '{}' where run_id = run; ok := false; exception when others then ok := true; end;
@@ -310,6 +311,97 @@ begin
   perform t.ok(t.ctx(t.l1(), t.attempt(run1, 3)) = t.get('l1_ctxC_final'), 'retake: run 1 C context unchanged after run 2 activity (reload stable)');
   perform t.ok(t.open(t.l1(), run2, 2) ->> 'reason' = 'previous_stage_not_completed', 'retake: the gate applies to the new run too');
   perform t.ok((select count(*) from public.linked_case_runs where learner_id = t.l1() and chain_id = t.c04() and status = 'active') = 1, 'one active run per learner and chain');
+end $$;
+
+-- =============================================================================================== 9. write target guard: historical / abandoned / stale stages are read-only (server side)
+create or replace function t.live_sha(att uuid) returns text language sql as $$
+  select encode(sha256(convert_to(coalesce(jsonb_agg(jsonb_build_object('event_id', l.event_id, 'parent_event_id', l.parent_event_id, 'subject_key', l.subject_key, 'kind', l.kind, 'event', l.event,
+           'origin', l.origin, 'payload', l.payload, 'elapsed_sec', l.elapsed_sec, 'credit_eligible', l.credit_eligible) order by l.id), '[]'::jsonb)::text, 'UTF8')), 'hex')
+  from public.linked_case_ledger l where l.attempt_id = att $$;
+do $$
+declare run uuid; run2 uuid; aA uuid; aB uuid; shaA text; nA bigint; n bigint; r jsonb;
+begin
+  run := (t.start(t.l4(), t.c04()) ->> 'run_id')::uuid; aA := t.attempt(run, 1); perform t.put('l4_run04', to_jsonb(run));
+  perform t.rec(t.l4(), aA, 'g-a-key', 'order', 'ordered', 'ld04-key-order', null, '{"label":"[PLACEHOLDER] key order"}');
+  perform t.rec(t.l4(), aA, 'g-a-note', 'note', 'signed', 'progress-a', null, '{"label":"[PLACEHOLDER] A note"}');
+  shaA := t.done(t.l4(), aA) ->> 'frozen_sha'; nA := (select count(*) from public.linked_case_ledger where attempt_id = aA);
+  perform t.ok(t.live_sha(aA) = shaA, 'guard: A''s live rows hash to its frozen sha at completion');
+  perform t.open(t.l4(), run, 2); aB := t.attempt(run, 2); n := t.nledger();
+  -- the reported bug, at the server: a write aimed at completed A while B is open
+  r := t.rec(t.l4(), aA, 'g-a-late-note', 'note', 'signed', 'progress-a2', null, '{"label":"[PLACEHOLDER] late note"}');
+  perform t.ok(r ->> 'reason' = 'stage_not_open' and r ->> 'stage' = 'A' and t.nledger() = n, 'guard: learner Sign-a-note into completed A while B is open is rejected (stage_not_open), nothing written');
+  perform t.ok(t.rec(t.l4(), aA, 'g-a-late-ord', 'order', 'ordered', 'x', null, '{"label":"x"}') ->> 'reason' = 'stage_not_open' and t.nledger() = n, 'guard: learner order into completed A is rejected');
+  perform t.ok(t.rec(t.l4(), aA, 'g-a-late-mar', 'mar', 'started', null, 'g-a-key') ->> 'reason' = 'stage_not_open' and t.nledger() = n, 'guard: MAR into completed A is rejected');
+  perform t.ok(t.recas(aA, 'team', 'g-a-late-team', 'order', 'ordered', 'y', null, '{"label":"y"}') ->> 'reason' = 'stage_not_open' and t.nledger() = n, 'guard: team/faculty write into completed A is rejected too');
+  r := t.rec(t.l4(), aA, 'g-a-note', 'note', 'signed', 'progress-a', null, '{"label":"[PLACEHOLDER] A note"}');
+  perform t.ok(r ->> 'reason' = 'stage_not_open' and (r ->> 'already_recorded')::boolean and t.nledger() = n, 'guard: replaying an A event id into A is rejected (already_recorded) and writes nothing');
+  perform t.ok((select frozen_sha from public.linked_case_stage_attempts where id = aA) = shaA and t.live_sha(aA) = shaA
+               and (select count(*) from public.linked_case_ledger where attempt_id = aA) = nA, 'frozen A: frozen sha and live-row sha unchanged after every write attempt (before = after)');
+  r := t.rec(t.l4(), aB, 'g-b-note', 'note', 'signed', 'progress-b', null, '{"label":"[PLACEHOLDER] B note"}');
+  perform t.ok((r ->> 'recorded')::boolean and (select attempt_id from public.linked_case_ledger where run_id = run and event_id = 'g-b-note') = aB, 'control: the same write aimed at the open stage B lands in B only');
+  perform t.ok(t.ctx(t.l4(), aA) -> 'emr' -> 'notes' = (select jsonb_agg(e) from jsonb_array_elements(t.ctx(t.l4(), aA) -> 'emr' -> 'notes') e where e ->> 'event_id' = 'g-a-note'), 'A context still shows only A''s own note');
+  -- abandoned run: its open stage is read-only
+  perform t.call(t.l4(), format('select public.linked_abandon_run(%L)', run)); n := t.nledger();
+  perform t.ok(t.rec(t.l4(), aB, 'g-b-after-abandon', 'note', 'signed', 'n', null, '{"label":"x"}') ->> 'reason' = 'run_not_active' and t.nledger() = n, 'guard: write to the open stage of an ABANDONED run is rejected (run_not_active)');
+  perform t.ok(t.recas(aB, 'faculty', 'g-b-fac-after-abandon', 'order', 'ordered', 'z', null, '{"label":"z"}') ->> 'reason' = 'run_not_active' and t.nledger() = n, 'guard: team/faculty write to an abandoned stage is rejected');
+  perform t.ok(t.done(t.l4(), aB) ->> 'reason' = 'run_not_active' and (select status from public.linked_case_stage_attempts where id = aB) = 'open'
+               and (select status from public.linked_case_runs where id = run) = 'abandoned', 'guard: a stage of an abandoned run cannot be completed (run stays abandoned)');
+  -- retake: stale run / stage ids from run 1 are rejected; run 2 starts clean
+  r := t.start(t.l4(), t.c04()); run2 := (r ->> 'run_id')::uuid; n := t.nledger();
+  perform t.ok((r ->> 'run_no')::int = 2 and run2 <> run, 'retake: L4 run 2');
+  perform t.ok(t.rec(t.l4(), aB, 'g-stale-b', 'note', 'signed', 'n', null, '{"label":"x"}') ->> 'reason' = 'run_not_active' and t.nledger() = n, 'guard: stale run-1 Stage B attempt id after the retake is rejected');
+  perform t.ok(t.rec(t.l4(), aA, 'g-stale-a', 'note', 'signed', 'n', null, '{"label":"x"}') ->> 'reason' = 'run_not_active' and t.nledger() = n, 'guard: stale run-1 Stage A attempt id after the retake is rejected');
+  perform t.ok(t.open(t.l4(), run, 3) ->> 'reason' = 'run_not_active', 'guard: opening a stage on the stale run-1 id is rejected');
+  perform t.ok((t.rec(t.l4(), t.attempt(run2, 1), 'g-a-key', 'order', 'ordered', 'ld04-key-order', null, '{"label":"[PLACEHOLDER] key order"}') ->> 'recorded')::boolean, 'retake: run 2 Stage A accepts writes');
+  perform t.ok((select frozen_sha from public.linked_case_stage_attempts where id = aA) = shaA and t.live_sha(aA) = shaA, 'frozen A (run 1): sha unchanged after abandon + retake + run-2 writes');
+  perform t.ok(t.ctx(t.l4(), t.attempt(run2, 1)) -> 'emr' -> 'notes' = '[]'::jsonb, 'retake: run 2 sees none of run 1''s notes');
+end $$;
+
+-- =============================================================================================== 10. team NARRATIVE is separate from ACTUAL team orders (EMR and nurse)
+do $$
+declare run uuid; ctxB jsonb; ctxC jsonb; r jsonb;
+begin
+  -- 04 team path (L2, section 6): B has both a narrative (variant team_care) and a real team order in the ledger
+  run := (t.get('l2_run04') #>> '{}')::uuid; ctxB := t.ctx(t.l2(), t.attempt(run, 2)); ctxC := t.ctx(t.l2(), t.attempt(run, 3));
+  perform t.ok(ctxB -> 'emr' -> 'team_narrative' ->> 'kind' = 'narrative' and not (ctxB -> 'emr' -> 'team_narrative' ->> 'counts_as_order')::boolean
+               and jsonb_array_length(ctxB -> 'emr' -> 'team_narrative' -> 'team_care') = 1, 'EMR B: team narrative is its own section, flagged not-an-order');
+  perform t.ok(t.ids(jsonb_build_object('emr', jsonb_build_object('x', ctxB -> 'emr' -> 'team_orders')), 'x') = array['l2-team-key'], 'EMR B: team_orders = the actual ledger team order only');
+  perform t.ok(ctxB -> 'nurse_context' -> 'team_narrative' = ctxB -> 'emr' -> 'team_narrative'
+               and (select array_agg(f ->> 'event_id') from jsonb_array_elements(ctxB -> 'nurse_context' -> 'team_orders') f) = array['l2-team-key'], 'nurse B: separate team_narrative and team_orders sections');
+  perform t.ok(t.ids(jsonb_build_object('emr', jsonb_build_object('x', ctxC -> 'emr' -> 'team_orders')), 'x') = array['l2-team-key'] and ctxC -> 'emr' -> 'team_narrative' ->> 'kind' = 'narrative', 'EMR C: team order carried; narrative is C''s own handoff, still separate');
+  perform t.ok((ctxB -> 'emr' -> 'orders')::text not like '%Placeholder] key order placed by the team%' and (ctxB -> 'nurse_context' -> 'carried_facts')::text not like '%key order placed by the team"%', 'narrative text never appears as an order or carried fact');
+  -- narrative-only: a variant whose team_care TALKS about team care, with no team order in the ledger
+  insert into public.linked_case_variants (chain_id, stage_index, variant_key, priority, conditions, handoff, patient_state)
+    values (t.c05(), 2, 'b-narrative-only', 99, '{}', '{"opening_note":"[PLACEHOLDER] narrative-only handoff","team_care":[{"role":"Team","text":"[PLACEHOLDER] the team says the key infusion was started and given"}]}', '{"summary":"[PLACEHOLDER]"}');
+  run := (t.start(t.l2(), t.c05()) ->> 'run_id')::uuid;
+  perform t.done(t.l2(), t.attempt(run, 1));
+  perform t.ok(t.open(t.l2(), run, 2) ->> 'variant_key' = 'b-narrative-only', 'narrative-only variant selected for B');
+  ctxB := t.ctx(t.l2(), t.attempt(run, 2));
+  perform t.ok(jsonb_array_length(ctxB -> 'emr' -> 'orders') = 0 and jsonb_array_length(ctxB -> 'emr' -> 'team_orders') = 0 and jsonb_array_length(ctxB -> 'emr' -> 'mar') = 0
+               and jsonb_array_length(ctxB -> 'nurse_context' -> 'team_orders') = 0 and jsonb_array_length(ctxB -> 'nurse_context' -> 'carried_facts') = 0,
+               'narrative-only: the team narrative creates no order, no MAR, no team order, no carried fact (EMR and nurse)');
+  perform t.ok(ctxB -> 'nurse_context' -> 'team_narrative' -> 'team_care' -> 0 ->> 'text' like '%key infusion was started and given%', 'narrative-only: the narrative is shown, in its own section');
+  perform t.ok(jsonb_array_length(ctxB -> 'credit_evidence') = 0 and jsonb_array_length(t.call(t.l2(), format('select public.linked_learner_credit_evidence(%L)', run))) = 0, 'narrative-only: no learner credit');
+  perform t.done(t.l2(), t.attempt(run, 2));
+  perform t.ok(t.open(t.l2(), run, 3) ->> 'variant_key' = 'c-default', 'narrative-only: C conditions read the ledger, not the narrative (no started/held/ordered path)');
+  delete from public.linked_case_variants where variant_key = 'b-narrative-only';
+end $$;
+
+-- =============================================================================================== 11. actor is never inferred from ordered_by
+do $$
+declare run uuid := (t.get('l4_run04') #>> '{}')::uuid; run2 uuid; a uuid; ctx jsonb; src text;
+begin
+  run2 := (select id from public.linked_case_runs where learner_id = t.l4() and chain_id = t.c04() and status = 'active'); a := t.attempt(run2, 1);
+  perform t.rec(t.l4(), a, 'ob-learner', 'order', 'ordered', 'ob1', null, '{"label":"x","ordered_by":"team","origin":"team","actor":"team"}');
+  perform t.recas(a, 'team', 'ob-team', 'order', 'ordered', 'ob2', null, '{"label":"y","ordered_by":"learner","actor":"learner"}');
+  ctx := t.ctx(t.l4(), a);
+  perform t.ok(t.order(ctx, 'ob-learner') ->> 'origin' = 'learner' and t.order(ctx, 'ob-team') ->> 'origin' = 'team'
+               and t.order(ctx, 'ob-learner') ->> 'ordered_by' = 'learner' and t.order(ctx, 'ob-team') ->> 'ordered_by' = 'team', 'actor: a payload ordered_by/actor claim never changes the server-set origin');
+  perform t.ok(exists (select 1 from jsonb_array_elements(ctx -> 'nurse_context' -> 'carried_facts') f where f ->> 'event_id' = 'ob-team' and f ->> 'actor' = 'team')
+               and exists (select 1 from jsonb_array_elements(ctx -> 'nurse_context' -> 'carried_facts') f where f ->> 'event_id' = 'ob-learner' and f ->> 'actor' = 'learner'), 'actor: nurse facts take the actor from origin');
+  perform t.ok(exists (select 1 from jsonb_array_elements(ctx -> 'credit_evidence') e where e ->> 'event_id' = 'ob-learner') and not exists (select 1 from jsonb_array_elements(ctx -> 'credit_evidence') e where e ->> 'event_id' = 'ob-team'), 'actor: credit follows origin (learner yes, team no) regardless of payload');
+  select string_agg(pg_get_functiondef(p.oid), E'\n') into src from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'linked%';
+  perform t.ok(src !~ $re$->>?\s*'ordered_by'$re$ and src !~ $re$payload\s*->>?\s*'(actor|origin)'$re$, 'static: no linked_* function reads an ordered_by field or a payload actor/origin');
 end $$;
 
 select 'linked-ld carry-forward suite: all ok';
