@@ -1,0 +1,99 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+
+const calls: { table: string; op: string; args?: unknown }[] = [];
+let ownRow: Record<string, unknown>;       // what the database holds for this assignment right now
+let channelHandlers: ((p: { new: unknown }) => void)[] = [];
+
+const base = () => ({ id: 'as-1', student_id: 'u1', room_id: 5, status: 'completed', feedback_status: 'processing', communication_score: null, mdm_score: null, updated_at: '2026-12-12T10:00:00Z', scenario_baseline: null, window_start: null, is_sandbox: false });
+
+vi.mock('../lib/supabase', () => {
+  const builder = (table: string) => {
+    const filters: Record<string, unknown> = {};
+    const api: Record<string, unknown> = {
+      select: (cols?: string) => { calls.push({ table, op: 'select', args: cols }); return api; },
+      eq: (col: string, val: unknown) => { filters[col] = val; return api; },
+      update: (v: unknown) => { calls.push({ table, op: 'update', args: v }); return api; },
+      insert: (v: unknown) => { calls.push({ table, op: 'insert', args: v }); return api; },
+      single: async () => ({ data: { ...ownRow, room: { id: 5, room_number: '401', difficulty_level: 'Standard' }, student: { id: 'u1' } }, error: null }),
+      maybeSingle: async () => { calls.push({ table, op: 'maybeSingle', args: { ...filters } }); return filters.student_id === 'u1' ? { data: { ...ownRow }, error: null } : { data: null, error: null }; },
+    };
+    return api;
+  };
+  return { supabase: { from: (t: string) => builder(t), rpc: (n: string) => { calls.push({ table: '-', op: `rpc:${n}` }); return Promise.resolve({ data: null, error: null }); },
+    functions: { invoke: (n: string) => { calls.push({ table: '-', op: `invoke:${n}` }); return Promise.resolve({ data: null, error: null }); } },
+    channel: () => { const ch = { on: (_e: string, _f: unknown, cb: (p: { new: unknown }) => void) => { channelHandlers.push(cb); return ch; }, subscribe: () => ch, unsubscribe: () => undefined }; return ch; } } };
+});
+const stableAuth = { user: { id: 'u1' } };
+vi.mock('../stores/authStore', () => ({ useAuthStore: () => stableAuth }));
+vi.mock('../components/Navbar', () => ({ default: () => null }));
+vi.mock('../components/ChatInterface', () => ({ ChatInterface: () => <div data-testid="chat" /> }));
+vi.mock('../components/ConsultantPortal', () => ({ ConsultantPortal: () => null }));
+vi.mock('../components/CasePatientBanner', () => ({ CasePatientBanner: () => null }));
+vi.mock('../lib/roomHelpers', () => ({ fetchSpecialtiesForRoom: async () => [] }));
+vi.mock('../lib/feedbackService', () => ({ generateFeedback: vi.fn(async () => { calls.push({ table: '-', op: 'generateFeedback' }); }) }));
+
+import AssignmentView from './AssignmentView';
+
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const mount = async () => { const r = render(<MemoryRouter initialEntries={['/assignment/as-1']}><Routes><Route path="/assignment/:assignmentId" element={<AssignmentView />} /><Route path="*" element={<div>ELSEWHERE</div>} /></Routes></MemoryRouter>); await advance(0); if (process.env.DBG) console.error(r.container.innerHTML.slice(0, 400)); };
+const writes = () => calls.filter((c) => ['update', 'insert', 'generateFeedback'].includes(c.op) || c.op.startsWith('rpc:') || c.op.startsWith('invoke:'));
+const setVisibility = (state: 'visible' | 'hidden') => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state }); document.dispatchEvent(new Event('visibilitychange')); };
+
+describe('AssignmentView: missed realtime update while feedback is generating', () => {
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-12T10:00:00Z')); calls.length = 0; channelHandlers = []; ownRow = base(); setVisibility('visible'); vi.spyOn(console, 'log').mockImplementation(() => {}); });
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it('moves from "Processing feedback…" to the saved result when no realtime message ever arrives', async () => {
+    await mount();
+    expect(screen.getByText('Processing feedback...')).toBeTruthy();
+    await advance(3000); expect(screen.getByText('Processing feedback...')).toBeTruthy(); // saved result is not there yet
+    ownRow = { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: '2026-12-12T10:00:20Z' }; // saved, but realtime stays silent
+    await advance(6000 + 12000);
+    expect(screen.queryByText('Processing feedback...')).toBeNull();
+    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+  });
+  it('also handles "Generating feedback…" (pending) and a failed result as terminal', async () => {
+    ownRow = { ...base(), feedback_status: 'pending' };
+    await mount(); expect(screen.getByText('Generating feedback...')).toBeTruthy();
+    ownRow = { ...base(), feedback_status: 'failed', feedback_error: 'x', updated_at: '2026-12-12T10:00:30Z' };
+    await advance(3000); expect(screen.getByText('Something went wrong generating feedback')).toBeTruthy();
+    const readsAfter = calls.filter((c) => c.op === 'maybeSingle').length;
+    await advance(10 * 60 * 1000); expect(calls.filter((c) => c.op === 'maybeSingle').length).toBe(readsAfter); // terminal: nothing further
+  });
+  it('reads only the signed-in owner’s row and never writes, retries scoring or calls anything else', async () => {
+    await mount(); await advance(3000 + 6000);
+    const reads = calls.filter((c) => c.op === 'maybeSingle');
+    expect(reads.length).toBe(2);
+    reads.forEach((r) => expect(r).toMatchObject({ table: 'student_room_assignments', args: { id: 'as-1', student_id: 'u1' } }));
+    expect(writes()).toEqual([]);
+  });
+  it('keeps listening to realtime: an update that does arrive ends the wait with no further reads', async () => {
+    await mount(); await advance(3000);
+    const before = calls.filter((c) => c.op === 'maybeSingle').length;
+    act(() => channelHandlers.forEach((h) => h({ new: { ...base(), feedback_status: 'completed', communication_score: 5, mdm_score: 5, updated_at: '2026-12-12T10:00:05Z' } })));
+    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    await advance(5 * 60 * 1000); expect(calls.filter((c) => c.op === 'maybeSingle').length).toBe(before);
+  });
+  it('does not poll for a case that is not completed or whose feedback is already done', async () => {
+    ownRow = { ...base(), status: 'in_progress', feedback_status: null }; await mount(); await advance(5 * 60 * 1000);
+    expect(calls.filter((c) => c.op === 'maybeSingle')).toHaveLength(0);
+  });
+  it('pauses while the tab is hidden and rechecks when it returns', async () => {
+    await mount(); await advance(3000);
+    const n = () => calls.filter((c) => c.op === 'maybeSingle').length; expect(n()).toBe(1);
+    act(() => setVisibility('hidden')); ownRow = { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 4, updated_at: '2026-12-12T10:01:00Z' };
+    await advance(10 * 60 * 1000); expect(n()).toBe(1); expect(screen.getByText('Processing feedback...')).toBeTruthy();
+    act(() => setVisibility('visible')); await advance(0);
+    expect(n()).toBe(2); expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+  });
+  it('ignores a stale read that arrives after the result is already showing', async () => {
+    await mount();
+    act(() => channelHandlers.forEach((h) => h({ new: { ...base(), feedback_status: 'completed', communication_score: 5, mdm_score: 5, updated_at: '2026-12-12T10:05:00Z' } })));
+    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    ownRow = { ...base(), feedback_status: 'processing', updated_at: '2026-12-12T10:04:00Z' }; // an older snapshot
+    await advance(10 * 60 * 1000);
+    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy(); expect(screen.queryByText('Processing feedback...')).toBeNull();
+  });
+});
