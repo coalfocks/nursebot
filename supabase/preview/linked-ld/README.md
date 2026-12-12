@@ -139,3 +139,57 @@ Three phase-2 assertions on the old variant wording were rewritten to assert the
 | actor from `ordered_by` | 2 |
 
 **Browser QA** (`viewer-qa-phase3.mjs`, headless Chrome, one worker, `capped`): 15/15 locally and 15/15 through `/p83ld`. The phase-2 `viewer-qa.mjs` also passes, 17/17 locally and through `/p83ld`.
+
+## Phase 4 (2026-12-12): concurrency-safe run transitions (two tabs / sessions)
+**Bug (Connor, two sessions on 7a54b1c), reproduced** with real overlapping transactions (`evidence/phase4/overlap-before-fix-7a54b1c.txt`, 55 of 97 checks fail):
+- Session 1 holds `abandon` uncommitted while session 2 completes the stage. For **A/B** the complete did not wait: it read a stale `active`, froze the stage and finalised the assignment. The run then ended abandoned with that stage completed. For **C** the complete waited only at the run UPDATE, then overwrote the committed abandon: `run: completed`.
+- Two simultaneous `linked_start_run` calls: the second hit `duplicate key ... linked_case_runs_chain_id_learner_id_run_no_key`. A start racing an uncommitted abandon or C-complete returned the **closing** run.
+
+**Fix (migration 20261212200000, preview only).** Every function uses one lock order: `pg_advisory_xact_lock(linked__run_key(chain, learner))`, then the run row `FOR UPDATE`, then the attempt row `FOR UPDATE`. The order is documented in the migration header.
+- `linked__lock_run(run)` takes the first two locks. `linked__open_stage`, `linked__record`, `linked_complete_stage` and `linked_abandon_run` all use it.
+- `linked_complete_stage` **re-checks the run under the lock**: it must still be active and must be the attempt's run. Otherwise it returns `run_not_active` and writes nothing: no freeze, no assignment change, no run change. The freeze, the assignment and the C transition run in one all-or-nothing block. The C transition is guarded: `UPDATE ... WHERE status = 'active'` plus a row-count check.
+- `linked_abandon_run` locks and re-checks the run. Its results:
+  - active → `{abandoned: true, changed: true}`
+  - already abandoned → `{abandoned: true, changed: false}` (idempotent)
+  - completed → `{abandoned: false, changed: false, reason: run_completed}`, no change
+  - another learner's run → `not_your_run`
+
+  Completed stages keep their frozen rows. The open stage stays open and its assignment is **not** finalised.
+- `linked_start_run` takes the advisory lock **before** the active-run lookup, then locks the active row `FOR UPDATE`. A concurrent second start returns the run the first one created (`created: false`). A start that waits behind a close creates a fresh retake after a commit, or returns the still-active run after a rollback. It never returns a closing or closed run.
+- `linked__run_guard` (trigger): a run's binding never changes, and a completed or abandoned run never changes again (defence in depth).
+
+**Overlap tests** (`supabase/tests/linked-ld-overlap.integration.sql` + `run-linked-ld-overlap.sh`): **97 ok**. Each test uses two real backends via dblink, impersonated as PostgREST does. The holder runs `BEGIN; action` and the other session's call is sent asynchronously. The harness waits until `pg_stat_activity` shows that backend blocked on a lock (bounded at 5 s), then commits or rolls back the holder. Remote sessions use `lock_timeout` 6 s, `statement_timeout` 20 s and `deadlock_timeout` 200 ms, so a hang or deadlock becomes a FAIL. Coverage:
+- S1: abandon held, then complete A/B/C.
+- S2: complete held, then abandon A/B/C.
+- S3: rollback paths both ways, idempotent abandon, double complete.
+- S4: double start, double start after an abandon, 15 unsequenced bursts.
+- S5: start racing an abandon or C-complete (commit and rollback), and start-first.
+- S6: retake isolation after each close type.
+- S7: record against complete, abandon and start in both orders, plus multi-call transactions. No deadlocks (`pg_stat_database.deadlocks = 0`).
+- S8: fault injection for the guarded C transition, and the run guard.
+- S9: static lock-order checks.
+
+Final state for each commit order:
+
+| Holder → waiter | Result |
+| --- | --- |
+| abandon → complete (A, B or C) | run **abandoned**; the complete returns `run_not_active`; stage open, no freeze, assignment `in_progress` |
+| complete A/B → abandon | stage completed + frozen + assignment completed, then run **abandoned**; no later stage |
+| complete C → abandon | run **completed**; abandon `run_completed`, no change |
+| abandon / complete C → start | start waits; after commit: new run (run_no + 1); after rollback: same active run |
+| start → abandon / complete C | start returns the run (active at that moment); the close then applies |
+| start → start | one run; second caller gets the same id, `created: false` |
+
+**Mutations** (`evidence/phase4/mutations/`, `mutate.py`, `KEEP_GOING=1`; restored: 97 + 195 ok):
+
+| Mutation | Overlap checks that fail |
+| --- | --- |
+| complete without the run lock | 13 (S1/A, S1/B, S2/A, S2/B + static). S1/C still passes because the guarded C UPDATE holds. |
+| ... and without the re-check | 13 (plus 1 in the main suite) |
+| start without the advisory lock | 5: S4a, S4b, S4c duplicate key + static |
+| start without `FOR UPDATE` (advisory lock kept) | 1, static only. Redundant: every closer also takes the advisory lock, so the start already waits. |
+| C transition unguarded | 1: S8 gets an LD410 error from the run guard instead of a clean `run_not_active` |
+| ... and no run guard | 4: S8 flips the run to completed |
+
+The main suite is **195 ok** before and after. Browser QA on the updated preview (`evidence/phase4/browser-qa-*`, headless, `capped`, one flow at a time): `viewer-qa.mjs` 17/17 and `viewer-qa-phase3.mjs` 15/15, locally and through `/p83ld`.
+The preview DB (`ldprev-db`) got the updated migration, and `linked_preview_reset()` was run, so earlier preview runs are gone. No rollback file yet: as with phases 1 to 3, it comes with the real migration PR.
