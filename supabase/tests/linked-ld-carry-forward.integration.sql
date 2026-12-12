@@ -409,4 +409,14 @@ begin
   perform t.ok(src !~ $re$->>?\s*'ordered_by'$re$ and src !~ $re$payload\s*->>?\s*'(actor|origin)'$re$, 'static: no linked_* function reads an ordered_by field or a payload actor/origin');
 end $$;
 
+-- =============================================================================================== 12. linked rooms stay protected (unchanged by phase 2)
+do $$
+declare ok boolean; rid bigint;
+begin
+  foreach rid in array array[36, 37, 38, 39, 40, 41] loop
+    begin delete from public.rooms where id = rid; ok := false; exception when others then ok := true; end;
+    perform t.ok(ok and exists (select 1 from public.rooms where id = rid), format('room %s cannot be deleted while a linked chain uses it', rid));
+  end loop;
+end $$;
+
 select 'linked-ld carry-forward suite: all ok';

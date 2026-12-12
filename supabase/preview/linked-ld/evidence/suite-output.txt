@@ -146,6 +146,12 @@ migration applied twice: ok
   ok: actor: nurse facts take the actor from origin
   ok: actor: credit follows origin (learner yes, team no) regardless of payload
   ok: static: no linked_* function reads an ordered_by field or a payload actor/origin
+  ok: room 36 cannot be deleted while a linked chain uses it
+  ok: room 37 cannot be deleted while a linked chain uses it
+  ok: room 38 cannot be deleted while a linked chain uses it
+  ok: room 39 cannot be deleted while a linked chain uses it
+  ok: room 40 cannot be deleted while a linked chain uses it
+  ok: room 41 cannot be deleted while a linked chain uses it
 linked-ld carry-forward suite: all ok
-ok-count: 147
+ok-count: 153
 fail-count: 0

@@ -1,6 +1,6 @@
 # Linked L&D stays (04 and 05, A → B → C): server carry-forward, private synthetic preview
 
-**Status: phase 1. Authored on branch `feat/linked-ld-carry-forward`. Not applied to any shared or production database.**
+**Status: phase 2 (private synthetic preview). Branch `feat/linked-ld-carry-forward`. Not applied to any shared or production database.**
 Every handoff string, patient-state string and clinical rule here is a **PLACEHOLDER** until Connor supplies the wording and rules.
 
 ## What already existed (main `d08fe44`)
@@ -57,12 +57,40 @@ The suite covers:
 - `preview-reset.sql`: **preview database only**. Wipes linked runs so the demos can be replayed.
 - `gateway.mjs` + `viewer.html`: a minimal private test viewer. It runs the four scripted demos (`POST /viewer/api/demo/{04-learner,04-team,05-ordered,05-held}`) plus manual stage actions as the synthetic super admin. It binds 127.0.0.1 only. No public or tailnet URL in phase 1.
   Run: `ACCOUNTS=<p85 accounts.json> PORT=55664 REST=<postgrest url> node gateway.mjs`.
-- `evidence/`: captured suite output (114 checks) and the viewer demo run on a disposable p85-schema clone (all four C paths, reload identical, retake = run 2).
+- `viewer-qa.mjs`: headless browser QA of the viewer page (`EXPECT=bug|fixed`).
+- `evidence/`: captured suite output and the viewer demo run on a disposable p85-schema clone (all four C paths, reload identical, retake = run 2).
+
+## Phase 2 (2026-12-12)
+**Blocker fixed: historical stages are read-only.** On the phase-1 viewer, with B open, selecting completed A and pressing "Sign a note" wrote the note into B (the button always targeted the open attempt). Reproduced in a headless browser (`evidence/browser-qa-bug/`), then fixed in both halves:
+- **Server** (`linked__record`, checked first, replays included): a write lands only in the **open stage of an active run**. Completed stage → `stage_not_open`; any stage of an abandoned/completed run or a stale id from before a retake → `run_not_active`. Applies to learner (`linked_record`) and team/faculty (`linked_record_as`) writes. A replay of an existing event id into a closed stage is rejected too (`already_recorded: true`, nothing written). `linked_complete_stage` also refuses stages of a non-active run (an abandoned run can no longer be "completed" through its open stage).
+- **Viewer**: writes target the attempt of the *selected* tab and only when that tab is the open, latest stage of the active run. Completed and abandoned tabs render a read-only panel with no write controls. Changing learner or chain, or starting a retake, clears the tab, the draft note and cached stage data; in-flight responses from a previous selection are dropped.
+- **Frozen A**: tests assert A's `frozen_sha` and a recomputed sha of A's live ledger rows are identical before and after every write attempt (UI and direct calls), and after abandon + retake.
+- **Mutation check**: removing the guard makes 15 checks fail (`evidence/mutation-guard-removed.txt`, run with `KEEP_GOING=1`); restored: all pass.
+
+**Team narrative vs actual team orders** are separate sections in both views:
+- `emr.team_narrative` / `nurse_context.team_narrative`: the variant handoff text (`opening_note`, `team_care`), flagged `kind: narrative`, `counts_as_order: false`, `credit_eligible: false`. It never creates an order, never feeds variant conditions, never earns credit (tested with a narrative-only variant that *says* the team gave a dose: no order, no MAR, no credit, C falls to `c-default`).
+- `emr.team_orders` / `nurse_context.team_orders`: ledger rows with origin team/faculty/system only.
+- Unchanged per Connor: nurse sees result **status only** (no values) and signed-note **titles only**.
+
+**Actor is never inferred from `ordered_by`.** Actor = the server-set ledger `origin`. Orders now expose `origin` explicitly; nurse facts and credit use it. `ordered_by` in the output is a display alias of origin, never read back. Tests: payload `ordered_by`/`actor`/`origin` claims change nothing; a static check confirms no `linked_*` function reads an `ordered_by` field or a payload actor/origin.
+
+**Later integration (documented only, nothing built against shared data):** verified learner actions should be fed from `medical_orders` by **source id** and the **authenticated assignment owner** first, then the MAR (`mar_administration_events`) by **order id**. Never infer the actor from `medical_orders.ordered_by`. `ledger.source_ref` holds the source id.
+
+**Room protections unchanged:** rooms 36–41 cannot be deleted while a chain uses them (FK `on delete restrict`; checked in section 12). The room-lifecycle suite (`room-lifecycle.integration.sql`) still passes on its own scratch DB.
+
+### Counts
+- SQL suite: 114 (phase 1) → **153** (all ok). New: write-target guard (abandoned, stale-after-retake, completed-while-B-open, team writes, replays), frozen-hash before/after, narrative vs team orders, actor-from-origin, room protection.
+- Browser QA of the viewer page (`viewer-qa.mjs`, headless Chrome, one worker): old build `EXPECT=bug` 2/2 (bug reproduced); fixed build `EXPECT=fixed` 17/17 locally and 17/17 through the Funnel URL (`evidence/browser-qa-fixed/`, `evidence/browser-qa-funnel/`, screenshots included).
+
+### Private viewer
+`https://skribert.tail12cdf0.ts.net/p83ld` (also `/p83ld/`, `/p83ld/viewer`, `/p83ld/viewer/`: all serve the page; no redirects). It is on the public Tailscale Funnel like `/p83g` and `/p83ui`: a path proxied to the localhost-bound gateway on `127.0.0.1:55664`, backed by the disposable `ldprev-db` / `ldprev-rest` containers. Synthetic data only; sign in with the p85 synthetic Super Admin. `/viewer/api/*` (except `meta`) needs that Super Admin token.
+The page shows build evidence (migration, suite, demo, gateway and viewer sha256; suite, mutation and browser-QA counts) and offers: 04 learner vs team, 05 ordered vs started-then-held, C side by side for each, reload stability, retake isolation, and the read-only history check, plus manual control with read-only historical tabs.
 
 ## Teardown
 Teardown only ever touches throwaway containers:
 - `docker rm -f ld-scratch-pg` (test DB)
 - `docker rm -f ldprev-db ldprev-rest` (viewer DB, if started)
-- stop the `gateway.mjs` process
+- stop the `gateway.mjs` process (`kill $(cat ~/ldprev-viewer/gw.pid)`)
+- remove only the viewer route: `tailscale funnel --https=443 --set-path /p83ld off` (leave the other routes alone; check `tailscale funnel status` afterwards)
 
 Nothing was applied to a shared project, so there is nothing to roll back there. A rollback file comes with the real migration PR.
