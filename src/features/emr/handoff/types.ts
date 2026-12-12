@@ -1,4 +1,5 @@
 // A → B → C handoff path. Interface only: every string here is a placeholder supplied by Super Admin inputs.
+import type { SupportState } from '../monitoring/types';
 
 export const STAGE_IDS = ['A', 'B', 'C'] as const;
 export type StageId = (typeof STAGE_IDS)[number];
@@ -13,10 +14,31 @@ export interface TeamCareEntry {
   minutesBeforeStart: number;
 }
 
+/**
+ * One charted observation, entered by a Super Admin for the moment a stage opens. Any value can be left blank (not recorded).
+ * It is never filled in from the monitor, from an order, or from another stage.
+ */
+export interface OpeningVitals {
+  /** How long before the stage opened it was taken. Orders and labels the row only. */
+  minutesBeforeStart: number;
+  sbp: number | null;
+  dbp: number | null;
+  hr: number | null;
+  rr: number | null;
+  tempC: number | null;
+  spo2: number | null;
+  /** What was documented as applied at that time. "unknown" when it was not documented; never taken from an order. */
+  support: SupportState;
+}
+
+export const blankVitals = (): OpeningVitals => ({ minutesBeforeStart: 0, sbp: null, dbp: null, hr: null, rr: null, tempC: null, spo2: null, support: { kind: 'unknown' } });
+
 /** What a Super Admin writes for one stage. */
 export interface StageAuthoring {
   openingNote: string;
   teamCare: TeamCareEntry[];
+  /** Absent in content saved before the flowsheet existed: treated as blank. */
+  openingVitals?: OpeningVitals;
 }
 
 export interface HandoffStageConfig {
@@ -39,6 +61,8 @@ export interface LearnerStageContent {
   openingNote: string;
   /** Oldest first. */
   teamCare: TeamCareEntry[];
+  /** Frozen with the rest of the stage when it opens. */
+  openingVitals?: OpeningVitals;
   /**
    * The stage's monitoring settings exactly as they were when the stage opened. Opaque here: only the monitoring tab
    * reads it. Saved with the stage, so editing the monitoring config later never changes a stage that is already open

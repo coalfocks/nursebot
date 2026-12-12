@@ -11,7 +11,7 @@ function Field({ label, children, hint }: { label: string; children: React.React
 }
 
 /** Edits one support state. Flow and FiO₂ can be left blank, which means "not documented" (nothing is filled in for the author). */
-function SupportEditor({ label, value, onChange, allowUnknown }: { label: string; value: SupportState; onChange: (s: SupportState) => void; allowUnknown: boolean }) {
+export function SupportEditor({ label, value, onChange, allowUnknown }: { label: string; value: SupportState; onChange: (s: SupportState) => void; allowUnknown: boolean }) {
   const kind = value.kind;
   return (
     <div className="grid items-end gap-3 md:grid-cols-4">

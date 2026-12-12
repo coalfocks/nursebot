@@ -5,6 +5,7 @@ import {
   MAX_ACTION_CHARS, MAX_SIGN_OUT_CHARS, MIN_SIGN_OUT_CHARS, addAction, advance, ensureSnapshot, initialState, isStageComplete,
   loadState, saveState, signOutStage, type KeyValueStorage,
 } from './state';
+import VitalsFlowsheet, { type FlowsheetRow } from './VitalsFlowsheet';
 import { STAGE_IDS, type HandoffSource, type HandoffState, type LearnerStageContent, type StageId, type StageProgress, type TeamCareEntry } from './types';
 
 export interface HandoffMonitoringArgs {
@@ -20,6 +21,8 @@ export interface HandoffPathProps {
   now?: () => number;
   /** Renders the monitoring tab for the stage that is open. Earlier stages are not re-opened. */
   renderMonitoring?: (args: HandoffMonitoringArgs) => ReactNode;
+  /** The monitor's live reading for the open stage, shown in the flowsheet card but kept apart from charted rows. */
+  renderLiveReading?: (args: HandoffMonitoringArgs) => ReactNode;
 }
 
 type EntryKind = 'team_care' | 'opening_note' | 'learner_action' | 'sign_out';
@@ -58,7 +61,7 @@ function StageRecord({ content, progress }: { content: LearnerStageContent | nul
   );
 }
 
-export default function HandoffPath({ patientId, source, storage, now = Date.now, renderMonitoring }: HandoffPathProps) {
+export default function HandoffPath({ patientId, source, storage, now = Date.now, renderMonitoring, renderLiveReading }: HandoffPathProps) {
   const [state, setState] = useState<HandoffState>(() => {
     const saved = loadState(storage, patientId);
     if (saved) return saved;
@@ -115,6 +118,9 @@ export default function HandoffPath({ patientId, source, storage, now = Date.now
   };
 
   const earlier = state.stages.slice(0, index);
+  // Only stages that have opened. Each row comes from that stage's frozen snapshot, never from a stage ahead.
+  const flowsheetRows: FlowsheetRow[] = state.stages.map((p, i) => ({ stageId: STAGE_IDS[i], vitals: p.snapshot?.openingVitals ?? null, isCurrent: i === index }));
+  const monitoringArgs = { patientId, stageId, stageIndex: index, attemptId, clock, monitoring: current.snapshot?.monitoring };
   const nextId = STAGE_IDS[index + 1];
 
   return (
@@ -151,17 +157,22 @@ export default function HandoffPath({ patientId, source, storage, now = Date.now
       <div className="space-y-4 rounded-lg border-2 border-blue-200 bg-white p-4" data-testid={`current-${stageId}`}>
         <h3 className="text-base font-bold text-slate-900">Stage {stageId}{complete ? ' · signed out' : ''}</h3>
 
-        {!current.snapshot ? <p role="status" className="text-sm text-slate-600">Opening Stage {stageId}…</p> : (
-          <section aria-label="Handed over to you" className="space-y-2">
-            <h4 className="text-sm font-semibold text-slate-800">Handed over to you <span className="font-normal text-slate-500">(read-only)</span></h4>
-            <ul className="space-y-2">
-              {current.snapshot.teamCare.map((c) => <Entry key={c.id} kind="team_care" meta={careMeta(c)}><strong>{c.role}:</strong> {c.text}</Entry>)}
-              <Entry kind="opening_note">{current.snapshot.openingNote}</Entry>
-            </ul>
-          </section>
-        )}
+        <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(16rem,21rem)]">
+          <div>
+            {!current.snapshot ? <p role="status" className="text-sm text-slate-600">Opening Stage {stageId}…</p> : (
+              <section aria-label="Handed over to you" className="space-y-2">
+                <h4 className="text-sm font-semibold text-slate-800">Handed over to you <span className="font-normal text-slate-500">(read-only)</span></h4>
+                <ul className="space-y-2">
+                  {current.snapshot.teamCare.map((c) => <Entry key={c.id} kind="team_care" meta={careMeta(c)}><strong>{c.role}:</strong> {c.text}</Entry>)}
+                  <Entry kind="opening_note">{current.snapshot.openingNote}</Entry>
+                </ul>
+              </section>
+            )}
+          </div>
+          {current.snapshot && <VitalsFlowsheet rows={flowsheetRows} live={renderLiveReading?.(monitoringArgs)} />}
+        </div>
 
-        {current.snapshot && renderMonitoring?.({ patientId, stageId, stageIndex: index, attemptId, clock, monitoring: current.snapshot.monitoring })}
+        {current.snapshot && renderMonitoring?.(monitoringArgs)}
 
         <section aria-label="Your actions" className="space-y-2">
           <h4 className="text-sm font-semibold text-slate-800">Your actions in Stage {stageId}</h4>

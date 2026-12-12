@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { isSuperAdmin, type Profile } from '../../../lib/roles';
 import { newId } from '../monitoring/config';
 import { MAX_NOTE_CHARS, MAX_TEAM_CARE_CHARS, MAX_TEAM_CARE_ENTRIES, validateHandoffPatient } from './source';
-import type { HandoffPatientConfig, StageId, TeamCareEntry } from './types';
+import { SupportEditor } from '../monitoring/OximetryAuthoring';
+import { blankVitals, type HandoffPatientConfig, type OpeningVitals, type StageId, type TeamCareEntry } from './types';
 
 export interface HandoffAuthoringProps {
   profile: Profile | null | undefined;
@@ -39,6 +40,7 @@ export default function HandoffAuthoring({ profile, patients, loadPatient, saveP
     setStatus({ kind: 'idle' });
   };
   const setCare = (id: StageId, careId: string, patch: Partial<TeamCareEntry>) => patchStage(id, (s) => ({ ...s, authoring: { ...s.authoring, teamCare: s.authoring.teamCare.map((c) => (c.id === careId ? { ...c, ...patch } : c)) } }));
+  const setVitals = (id: StageId, patch: Partial<OpeningVitals>) => patchStage(id, (s) => ({ ...s, authoring: { ...s.authoring, openingVitals: { ...(s.authoring.openingVitals ?? blankVitals()), ...patch } } }));
   const save = async () => {
     if (!draft || errors.length) return;
     try { await savePatient(draft); setSaved(structuredClone(draft)); setStatus({ kind: 'saved', message: 'Saved. Learners see this the next time a stage opens; a stage already open keeps the content it opened with.' }); }
@@ -66,6 +68,7 @@ export default function HandoffAuthoring({ profile, patients, loadPatient, saveP
                 <textarea rows={3} className={inputCls} value={s.authoring.openingNote} maxLength={MAX_NOTE_CHARS + 200}
                   onChange={(e) => patchStage(s.id, (st) => ({ ...st, authoring: { ...st.authoring, openingNote: e.target.value } }))} />
               </label>
+              <VitalsEditor stageId={s.id} vitals={s.authoring.openingVitals ?? blankVitals()} onChange={(p) => setVitals(s.id, p)} />
               <div>
                 <h4 className="text-sm font-semibold text-slate-800">Intervening team care</h4>
                 <p className="text-xs text-slate-500">What the team did between the previous sign-out and this stage opening. Shown to the learner as team care, never as their own action.</p>
@@ -96,5 +99,31 @@ export default function HandoffAuthoring({ profile, patients, loadPatient, saveP
         </>
       )}
     </section>
+  );
+}
+
+const VITAL_FIELDS: { key: 'sbp' | 'dbp' | 'hr' | 'rr' | 'tempC' | 'spo2'; label: string; step?: string }[] = [
+  { key: 'sbp', label: 'Systolic BP (mmHg)' }, { key: 'dbp', label: 'Diastolic BP (mmHg)' }, { key: 'hr', label: 'HR (bpm)' },
+  { key: 'rr', label: 'RR (/min)' }, { key: 'tempC', label: 'Temp (°C)', step: '0.1' }, { key: 'spo2', label: 'SpO₂ (%)' },
+];
+
+/** The charted opening observation for one stage. Blank means "not recorded"; nothing is filled in from the monitor or from an order. */
+function VitalsEditor({ stageId, vitals, onChange }: { stageId: StageId; vitals: OpeningVitals; onChange: (patch: Partial<OpeningVitals>) => void }) {
+  return (
+    <div className="space-y-3 rounded border border-slate-200 bg-slate-50 p-3" data-testid={`vitals-editor-${stageId}`}>
+      <h4 className="text-sm font-semibold text-slate-800">Opening observation (vitals flowsheet)</h4>
+      <p className="text-xs text-slate-500">One charted row for when this stage opens. Leave a value blank if it was not recorded. The applied support is what was documented as in place, not what was ordered.</p>
+      <div className="grid gap-3 sm:grid-cols-3 md:grid-cols-4">
+        <label className="block text-xs font-medium text-slate-600">Minutes before stage
+          <input type="number" className={inputCls} value={Number.isNaN(vitals.minutesBeforeStart) ? '' : vitals.minutesBeforeStart} onChange={(e) => onChange({ minutesBeforeStart: e.target.value.trim() === '' ? NaN : Number(e.target.value) })} />
+        </label>
+        {VITAL_FIELDS.map((f) => (
+          <label key={f.key} className="block text-xs font-medium text-slate-600">{f.label}
+            <input type="number" step={f.step} className={inputCls} value={vitals[f.key] ?? ''} onChange={(e) => onChange({ [f.key]: e.target.value.trim() === '' ? null : Number(e.target.value) })} />
+          </label>
+        ))}
+      </div>
+      <SupportEditor label="Applied support at that time" value={vitals.support} onChange={(support) => onChange({ support })} allowUnknown />
+    </div>
   );
 }

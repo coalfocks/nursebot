@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { HANDOFF_MONITORING_CONFIGS, HANDOFF_PATIENTS } from './handoffFixtures';
-import { validateHandoffPatient } from '../features/emr/handoff/source';
+import { validateHandoffPatient, validateVitals } from '../features/emr/handoff/source';
 import { validateConfig } from '../features/emr/monitoring/config';
 import { supportAt } from '../features/emr/monitoring/oximetry';
 import { fetalStartMode } from '../features/emr/monitoring/fetalConnection';
@@ -60,5 +60,19 @@ describe('handoff oximetry continuity across the six synthetic stages', () => {
     const startOfC = sampleStage(b, 0, 0).spo2[0];
     expect(endOfB).toBe(startOfC);
     expect(sampleStage(b, 0, 0).supportSegments[0].support).toEqual(supportAt(a.oximetry!, a.stageDurationSec));
+  });
+});
+
+describe('handoff opening observations (flowsheet fixtures)', () => {
+  it('every stage has a valid placeholder observation, and the charted SpO2 and support match where that stage\'s monitor starts', () => {
+    HANDOFF_PATIENTS.forEach((p) => p.stages.forEach((s) => {
+      const v = s.authoring.openingVitals!;
+      expect(v, `${p.id}-${s.id}`).toBeTruthy(); expect(validateVitals(v, 'x')).toEqual([]);
+      const ox = HANDOFF_MONITORING_CONFIGS[s.monitoringStageId].oximetry!;
+      expect(v.spo2).toBe(ox.startSpo2); expect(v.support).toEqual(ox.startSupport);
+    }));
+  });
+  it('an undocumented start stays "unknown" in the chart rather than becoming a device or room air', () => {
+    expect(HANDOFF_PATIENTS[1].stages[0].authoring.openingVitals!.support).toEqual({ kind: 'unknown' });
   });
 });

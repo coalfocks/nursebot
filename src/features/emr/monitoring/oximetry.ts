@@ -84,7 +84,7 @@ export function buildOxygenTimeline(o: OximetryConfig, nowSec: number): OxygenTi
 
 const inRange = (v: unknown, lo: number, hi: number) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
 
-function supportProblems(s: SupportState | undefined, label: string, allowUnknown: boolean): string[] {
+export function supportProblems(s: SupportState | undefined, label: string, allowUnknown: boolean): string[] {
   if (!s) return [`${label}: choose a support state.`];
   if (s.kind === 'room_air') return [];
   if (s.kind === 'unknown') return allowUnknown ? [] : [`${label}: an order cannot be "unknown".`];

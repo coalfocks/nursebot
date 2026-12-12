@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import HandoffPath from './HandoffPath';
 import HandoffAuthoring from './HandoffAuthoring';
-import { createLocalHandoffSource, validateHandoffPatient } from './source';
+import { createLocalHandoffSource, validateHandoffPatient, validateVitals } from './source';
 import { stateKey } from './state';
 import type { HandoffPatientConfig, HandoffSource } from './types';
 import type { Profile } from '../../../lib/roles';
@@ -11,9 +11,9 @@ const store = () => { const m = new Map<string, string>(); return { getItem: (k:
 const patient = (): HandoffPatientConfig => ({
   id: 'pt', learnerLabel: 'Synthetic patient',
   stages: [
-    { id: 'A', monitoringStageId: 'm-A', authoring: { openingNote: 'OPENING-A', teamCare: [{ id: 'ca', role: 'Team X', text: 'CARE-A', minutesBeforeStart: 10 }] } },
-    { id: 'B', monitoringStageId: 'm-B', authoring: { openingNote: 'OPENING-B', teamCare: [{ id: 'cb2', role: 'Team X', text: 'CARE-B-LATE', minutesBeforeStart: 5 }, { id: 'cb1', role: 'Team Y', text: 'CARE-B-EARLY', minutesBeforeStart: 50 }] } },
-    { id: 'C', monitoringStageId: 'm-C', authoring: { openingNote: 'OPENING-C', teamCare: [{ id: 'cc', role: 'Team X', text: 'CARE-C', minutesBeforeStart: 20 }] } },
+    { id: 'A', monitoringStageId: 'm-A', authoring: { openingNote: 'OPENING-A', teamCare: [{ id: 'ca', role: 'Team X', text: 'CARE-A', minutesBeforeStart: 10 }], openingVitals: { minutesBeforeStart: 10, sbp: 111, dbp: 71, hr: 81, rr: 15, tempC: 36.6, spo2: 97, support: { kind: 'room_air' } } } },
+    { id: 'B', monitoringStageId: 'm-B', authoring: { openingVitals: { minutesBeforeStart: 0, sbp: 122, dbp: 74, hr: null, rr: 18, tempC: null, spo2: 94, support: { kind: 'device', device: 'nasal_cannula', flowLpm: 2, fio2Pct: null } }, openingNote: 'OPENING-B', teamCare: [{ id: 'cb2', role: 'Team X', text: 'CARE-B-LATE', minutesBeforeStart: 5 }, { id: 'cb1', role: 'Team Y', text: 'CARE-B-EARLY', minutesBeforeStart: 50 }] } },
+    { id: 'C', monitoringStageId: 'm-C', authoring: { openingVitals: { minutesBeforeStart: 5, sbp: 133, dbp: 79, hr: 99, rr: 19, tempC: 37.4, spo2: 91, support: { kind: 'unknown' } }, openingNote: 'OPENING-C', teamCare: [{ id: 'cc', role: 'Team X', text: 'CARE-C', minutesBeforeStart: 20 }] } },
   ],
 });
 const spied = () => { const inner = createLocalHandoffSource(patient); const calls: [number, number][] = []; const source: HandoffSource = { getMeta: inner.getMeta, getStage: (i, p) => { calls.push([i, p]); return inner.getStage(i, p); } }; return { source, calls }; };
@@ -198,6 +198,82 @@ describe('HandoffPath (learner)', () => {
   });
 });
 
+describe('Vitals flowsheet', () => {
+  it('shows the current stage opening observation beside the note, read-only, with nothing from later stages', async () => {
+    const { container } = mount();
+    await screen.findByText('OPENING-A');
+    const sheet = await screen.findByTestId('vitals-flowsheet');
+    expect(within(sheet).getAllByTestId(/^flowsheet-/)).toHaveLength(1);
+    const row = within(sheet).getByTestId('flowsheet-A');
+    expect(row.textContent).toMatch(/Stage A · opening observation · this stage/); expect(row.textContent).toMatch(/10 min before the stage/);
+    expect(within(row).getByTestId('v-bp').textContent).toBe('111/71 mmHg'); expect(within(row).getByTestId('v-hr').textContent).toBe('81 bpm');
+    expect(within(row).getByTestId('v-rr').textContent).toBe('15 /min'); expect(within(row).getByTestId('v-temp').textContent).toBe('36.6 °C');
+    expect(within(row).getByTestId('v-spo2').textContent).toBe('97%'); expect(within(row).getByTestId('v-support').textContent).toBe('Room air');
+    expect(sheet.querySelector('input, textarea, select, button')).toBeNull(); // read-only
+    expect(container.textContent).not.toMatch(/122\/74|133\/79|OPENING-B|OPENING-C/); // later stages' values are not on the page
+  });
+  it('adds one row per opened stage, keeps earlier rows read-only and frozen, and never shows a stage ahead', async () => {
+    const cfg = patient(); const source = createLocalHandoffSource(() => cfg); const storage = store();
+    render(<HandoffPath patientId="pt" source={source} storage={storage} />);
+    await screen.findByText('OPENING-A');
+    signOut('Sign-out A text', 'A');
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue to Stage B' }));
+    await screen.findByText('OPENING-B');
+    const sheet = screen.getByTestId('vitals-flowsheet');
+    expect(within(sheet).getAllByTestId(/^flowsheet-/).map((e) => e.dataset.testid)).toEqual(['flowsheet-A', 'flowsheet-B']);
+    const b = within(sheet).getByTestId('flowsheet-B');
+    expect(within(b).getByTestId('v-bp').textContent).toBe('122/74 mmHg'); expect(within(b).getByTestId('v-hr').textContent).toBe('Not recorded'); expect(within(b).getByTestId('v-temp').textContent).toBe('Not recorded');
+    expect(within(b).getByTestId('v-support').textContent).toBe('Nasal cannula · 2 L/min'); // flow shown, FiO2 not invented
+    expect(b.textContent).toMatch(/as the stage opened/);
+    expect(screen.getByTestId('flowsheet-A').textContent).not.toMatch(/this stage/);
+    expect(sheet.textContent).not.toMatch(/133\/79|Stage C/);
+    // an author edit after the stage opened does not change a row the learner already has
+    cfg.stages[0].authoring.openingVitals!.hr = 140; cfg.stages[1].authoring.openingVitals!.sbp = 200;
+    screen.getByTestId('vitals-flowsheet');
+  });
+  it('keeps a stage observation as it opened across a reload, even if the author edits it', async () => {
+    const cfg = patient(); const source = createLocalHandoffSource(() => cfg); const storage = store();
+    const view = render(<HandoffPath patientId="pt" source={source} storage={storage} />);
+    await screen.findByText('OPENING-A');
+    cfg.stages[0].authoring.openingVitals!.hr = 140;
+    view.unmount();
+    render(<HandoffPath patientId="pt" source={source} storage={storage} />);
+    await screen.findByText('OPENING-A');
+    expect(within(screen.getByTestId('flowsheet-A')).getByTestId('v-hr').textContent).toBe('81 bpm');
+  });
+  it('shows an unknown support state as not documented, and says so when no observation was charted', async () => {
+    const cfg = patient(); cfg.stages[0].authoring.openingVitals!.support = { kind: 'unknown' };
+    cfg.stages[0].authoring.openingVitals!.spo2 = null;
+    render(<HandoffPath patientId="pt" source={createLocalHandoffSource(() => cfg)} storage={store()} />);
+    await screen.findByText('OPENING-A');
+    expect(screen.getByTestId('v-support').textContent).toBe('Support not documented'); expect(screen.getByTestId('v-spo2').textContent).toBe('Not recorded');
+    const none = patient(); delete none.stages[0].authoring.openingVitals;
+    render(<HandoffPath patientId="pt2" source={createLocalHandoffSource(() => none)} storage={store()} />);
+    expect(await screen.findByText('No observation charted.')).toBeTruthy();
+  });
+  it('puts the live monitor reading in its own block under the flowsheet rows, not inside any charted row', async () => {
+    const live = vi.fn(() => <div data-testid="live-slot">LIVE</div>);
+    render(<HandoffPath patientId="pt" source={createLocalHandoffSource(patient)} storage={store()} renderLiveReading={live} />);
+    await screen.findByText('OPENING-A');
+    const sheet = screen.getByTestId('vitals-flowsheet');
+    expect(within(sheet).getByTestId('live-slot')).toBeTruthy();
+    expect(within(screen.getByTestId('flowsheet-A')).queryByTestId('live-slot')).toBeNull();
+    expect(screen.getByTestId('flowsheet-A').textContent).not.toMatch(/LIVE/);
+  });
+  it('validates opening observations: ranges, blanks allowed, diastolic below systolic, support', () => {
+    const ok = { minutesBeforeStart: 5, sbp: 120, dbp: 70, hr: 80, rr: 16, tempC: 36.8, spo2: 98, support: { kind: 'room_air' } as const };
+    expect(validateVitals(ok, 'x')).toEqual([]);
+    expect(validateVitals({ ...ok, sbp: null, dbp: null, hr: null, rr: null, tempC: null, spo2: null, support: { kind: 'unknown' } }, 'x')).toEqual([]); // everything blank is fine
+    expect(validateVitals({ ...ok, spo2: 120 }, 'x').join(' ')).toMatch(/SpO₂ must be 50 to 100/);
+    expect(validateVitals({ ...ok, hr: 5 }, 'x').join(' ')).toMatch(/heart rate/);
+    expect(validateVitals({ ...ok, dbp: 130 }, 'x').join(' ')).toMatch(/diastolic BP must be lower/);
+    expect(validateVitals({ ...ok, minutesBeforeStart: 9999 }, 'x').join(' ')).toMatch(/minutes before/);
+    expect(validateVitals({ ...ok, support: { kind: 'device', device: 'nasal_cannula', flowLpm: 500, fio2Pct: null } }, 'x').join(' ')).toMatch(/flow must be/);
+    const p = patient(); p.stages[1].authoring.openingVitals!.tempC = 99;
+    expect(validateHandoffPatient(p).join(' ')).toMatch(/Stage B opening observation: temperature/);
+  });
+});
+
 describe('HandoffAuthoring (Super Admin)', () => {
   const as = (role: string) => ({ id: 'u', role } as unknown as Profile);
   const patients = [{ id: 'pt', label: 'Synthetic patient' }];
@@ -226,6 +302,23 @@ describe('HandoffAuthoring (Super Admin)', () => {
     const saved = (save.mock.calls[0] as unknown as [HandoffPatientConfig])[0];
     expect(saved.stages[1].authoring.openingNote).toBe('New B note'); expect(saved.stages[1].authoring.teamCare).toHaveLength(3);
     expect(saved.stages[0].authoring.openingNote).toBe('OPENING-A'); // other stages untouched
+  });
+  it('lets a Super Admin enter a timestamped opening observation per stage, with applied support, and saves it', async () => {
+    const save = vi.fn(async () => {});
+    render(<HandoffAuthoring profile={as('super_admin')} patients={patients} loadPatient={async () => patient()} savePatient={save} />);
+    const editor = await screen.findByTestId('vitals-editor-B');
+    fireEvent.change(within(editor).getByLabelText('HR (bpm)'), { target: { value: '90' } });
+    fireEvent.change(within(editor).getByLabelText('Diastolic BP (mmHg)'), { target: { value: '150' } });
+    expect(screen.getByRole('alert').textContent).toMatch(/diastolic BP must be lower than systolic/);
+    expect((screen.getByRole('button', { name: 'Save patient' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(within(editor).getByLabelText('Diastolic BP (mmHg)'), { target: { value: '80' } });
+    fireEvent.change(within(editor).getByLabelText('Minutes before stage'), { target: { value: '12' } });
+    fireEvent.change(within(editor).getByLabelText('Applied support at that time'), { target: { value: 'unknown' } });
+    fireEvent.change(within(editor).getByLabelText('Temp (°C)'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save patient' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    const v = (save.mock.calls[0] as unknown as [HandoffPatientConfig])[0].stages[1].authoring.openingVitals!;
+    expect(v).toMatchObject({ minutesBeforeStart: 12, hr: 90, dbp: 80, sbp: 122, tempC: null, spo2: 94, support: { kind: 'unknown' } });
   });
   it('validates patient content', () => {
     const p = patient();
