@@ -188,6 +188,22 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback 
   // Prioritize actual data over status - if feedback exists, show it
   const hasFeedbackData = assignment.communication_score != null || assignment.mdm_score != null;
 
+  // A finished run can be deliberately unscored (no first page, or no learner actions
+  // after it). Say so instead of showing nothing or a generation error.
+  const unscoredRun = assignment as { technical_incomplete?: boolean | null; feedback_debrief?: unknown };
+  if (!hasFeedbackData && assignment.feedback_status === 'completed' && unscoredRun.technical_incomplete) {
+    return (
+      <div className="bg-white shadow rounded-lg p-6 space-y-3">
+        <h2 className="text-lg font-semibold text-gray-900">No score assigned</h2>
+        <p className="text-sm text-gray-600">
+          {(unscoredRun.feedback_debrief as { reason?: unknown } | null)?.reason === 'no_learner_activity'
+            ? 'No learner actions were recorded after the first nurse page, so this attempt was not scored.'
+            : 'This attempt could not be scored because the first nurse page was not recorded.'}
+        </p>
+      </div>
+    );
+  }
+
   // If we have feedback data, show it (even if status says failed)
   if (!hasFeedbackData) {
     // No feedback data yet - show error if failed

@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.38.4';
+import { mayRerunFor, resolveCaller } from '../_shared/admin-auth.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -69,6 +70,15 @@ Deno.serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
     );
 
+    // Only a verified administrator (or the service role) may rerun assessments; verified again per assignment below.
+    const caller = await resolveCaller(req, supabaseClient);
+    if (caller.kind === 'none') {
+      return new Response(JSON.stringify({ error: 'Authentication required' }), { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    }
+    if (caller.kind === 'user' && caller.role !== 'super_admin' && caller.role !== 'school_admin') {
+      return new Response(JSON.stringify({ error: 'Administrator access required' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    }
+
     console.log('Fetching assignments to rerun based on criteria:', {
       assignment_ids: assignment_ids?.length || 0,
       room_ids: room_ids?.length || 0,
@@ -78,7 +88,7 @@ Deno.serve(async (req) => {
     // Build query to fetch assignments
     let query = supabaseClient
       .from('student_room_assignments')
-      .select('id, room_id, student_id, status, feedback_status')
+      .select('id, room_id, student_id, school_id, status, feedback_status')
       .eq('status', 'completed'); // Only rerun explicitly completed assignments
 
     // Apply filters based on request
@@ -118,6 +128,10 @@ Deno.serve(async (req) => {
       );
     }
 
+    if (!(await mayRerunFor(caller, supabaseClient, assignments))) {
+      return new Response(JSON.stringify({ error: 'Not authorized to rerun one or more of these assignments' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    }
+
     console.log(`Found ${assignments.length} assignments to rerun`);
 
     const assignmentIds = assignments.map(a => a.id);
@@ -138,7 +152,7 @@ Deno.serve(async (req) => {
         
         // Call the generate-feedback function for each assignment
         const { data, error: generateError } = await supabaseClient.functions.invoke('generate-feedback', {
-          body: { assignmentId: assignment.id, commentsOnly: comments_only === true, forceRegrade: full_regrade === true }
+          body: { assignmentId: assignment.id, commentsOnly: comments_only === true, forceRegrade: full_regrade === true, adminRerun: true }
         });
 
         if (generateError) {
@@ -155,13 +169,8 @@ Deno.serve(async (req) => {
           
           // Update the assignment status to failed
           if (!comments_only) {
-            await supabaseClient
-              .from('student_room_assignments')
-              .update({
-                feedback_status: 'failed',
-                feedback_error: failureMessage
-              })
-              .eq('id', assignment.id);
+            // Guarded: a row that already holds a saved result is never marked failed.
+            await supabaseClient.rpc('commit_feedback_result', { p_assignment_id: assignment.id, p_mode: 'failed', p_run: null, p_patch: { feedback_error: failureMessage }, p_overwrite: false });
           }
         } else {
           if (data?.runId) runIds.push(data.runId);
@@ -176,13 +185,7 @@ Deno.serve(async (req) => {
         // Update the assignment status to failed
         try {
           if (comments_only) continue;
-          await supabaseClient
-            .from('student_room_assignments')
-            .update({
-              feedback_status: 'failed',
-              feedback_error: error instanceof Error ? error.message : 'Unexpected error'
-            })
-            .eq('id', assignment.id);
+          await supabaseClient.rpc('commit_feedback_result', { p_assignment_id: assignment.id, p_mode: 'failed', p_run: null, p_patch: { feedback_error: error instanceof Error ? error.message : 'Unexpected error' }, p_overwrite: false });
         } catch (updateError) {
           console.error(`Failed to update error status for assignment ${assignment.id}:`, updateError);
         }

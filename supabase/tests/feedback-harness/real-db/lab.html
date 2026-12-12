@@ -1,0 +1,105 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PR 83 guard lab (synthetic, throwaway DB)</title>
+<style>
+ body{font:14px/1.45 system-ui,sans-serif;max-width:980px;margin:24px auto;padding:0 12px;color:#1e293b}
+ h1{font-size:20px} .banner{background:#fef9c3;border:1px solid #facc15;padding:8px 12px;border-radius:6px}
+ fieldset{border:1px solid #cbd5e1;border-radius:6px;margin:12px 0;padding:8px 12px} legend{font-weight:600}
+ label{display:block;margin:2px 0} button{padding:8px 14px;border-radius:6px;border:1px solid #2563eb;background:#2563eb;color:#fff;font-weight:600;cursor:pointer}
+ button.alt{background:#fff;color:#2563eb} button:disabled{opacity:.5}
+ table{border-collapse:collapse;width:100%;margin:8px 0} td,th{border:1px solid #cbd5e1;padding:4px 8px;text-align:left} th{background:#f1f5f9}
+ .ok{color:#15803d;font-weight:600}.bad{color:#b91c1c;font-weight:600} pre{background:#f8fafc;border:1px solid #e2e8f0;padding:8px;overflow:auto}
+ .cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:700px){.cols{grid-template-columns:1fr}}
+</style>
+<h1>Room 210 / PR 83: guarded v87 candidate vs. deployed v87</h1>
+<div id=info class=banner>Loading candidate hashes...</div>
+<p class="banner">Synthetic data only. Each run creates a fresh throwaway row in a disposable Postgres and runs the real <code>generate-feedback</code> code against a stubbed model. No Supabase project, no OpenAI, no real attempts. Nothing here is deployed.</p>
+<div class="cols">
+<div>
+<fieldset><legend>1. Review that already exists</legend>
+ <label><input type=radio name=start value=saved checked> Saved review, scores 3/5 and 2/5</label>
+ <label><input type=radio name=start value=unscored> Not scored yet (pending)</label>
+ <label><input type=radio name=start value=failed> Previously failed</label>
+ <label><input type=radio name=start value=no_activity> Saved "no learner activity" record (no scores)</label>
+ <label><input type=radio name=start value=grade_only> Legacy grade-only row (grade 7, no scores)</label>
+ <label><input type=radio name=start value=grade_zero> Legacy grade-only row (grade 0)</label>
+ <label><input type=radio name=start value=debrief_only> Saved debrief only (no scores)</label></fieldset>
+<fieldset><legend>2. What the attempt contains</legend>
+ <label><input type=radio name=attempt value=activity checked> Learner activity (messages, orders)</label>
+ <label><input type=radio name=attempt value=opener> Genuinely empty opener (only the first nurse page)</label>
+ <label><input type=radio name=attempt value=staff_note> Empty opener + staff notes only (H&amp;P by a physician, unknown-author note) after the page</label>
+ <label><input type=radio name=attempt value=late_message> Empty opener + a learner message dated AFTER completion</label>
+ <label><input type=radio name=attempt value=late_all> Empty opener + late learner message, note and bedside action (all after completion)</label>
+ <label><input type=radio name=attempt value=learner_note> Empty opener + the learner's own EMR note (author = learner name), in window</label>
+ <label><input type=radio name=attempt value=completion_note> Empty opener + the learner's note submitted at completion</label>
+ <label><input type=radio name=attempt value=mixed> Mixed: staff note + two in-window learner messages + one late message</label>
+ <label><input type=checkbox id=transferred> Learner transferred to school B after this attempt (assignment stays in school A; "School admin, same school" is school A)</label></fieldset>
+</div><div>
+<fieldset><legend>3. Who is calling</legend>
+ <label><input type=radio name=caller value=learner checked> The learner (own login)</label>
+ <label><input type=radio name=caller value=super> Super admin</label>
+ <label><input type=radio name=caller value=adminA> School admin, same school as the learner</label>
+ <label><input type=radio name=caller value=adminB> School admin, a different school</label>
+ <label><input type=radio name=caller value=anonymous> No credentials</label></fieldset>
+<fieldset><legend>4. Request</legend>
+ <label><input type=radio name=request value=ordinary checked> Ordinary retry / first grade</label>
+ <label><input type=radio name=request value=force_regrade> Sends forceRegrade (intentional full regrade)</label>
+ <label><input type=radio name=request value=comments_only> Sends commentsOnly (comments rerun)</label>
+ <label><input type=radio name=request value=rerun_assessments> Calls rerun-assessments (the admin tool)</label></fieldset>
+<fieldset><legend>5. While the request is running</legend>
+ <label><input type=radio name=midflight value=none checked> Nothing else happens</label>
+ <label><input type=radio name=midflight value=other_result> Another result (3/5 + 2/5) is saved</label>
+ <label><input type=radio name=midflight value=second_request> A second identical request overlaps</label></fieldset>
+<fieldset><legend>6. Model</legend>
+ <label><input type=radio name=model value=ok checked> Works</label>
+ <label><input type=radio name=model value=fails> Fails (500)</label>
+ <label><input type=radio name=model value=stalls> Stalls past the 90 s deadline (the run takes about 100 s)</label></fieldset>
+</div></div>
+<button id=runFixed>Run with the fix</button> <button id=runBoth class=alt>Compare: before fix vs. with fix</button>
+<p id=status></p><div id=out></div>
+<script>
+const base = location.pathname.replace(/[^/]*$/, '');
+const val = n => document.querySelector(`input[name=${n}]:checked`).value;
+const cell = v => v === null || v === undefined ? '<i>none</i>' : String(v);
+function render(r, title) {
+  if (r.error) return `<h3>${title}</h3><p class=bad>${r.error}</p>`;
+  const rows = ['status','error','c','m','grade','ti','reason','runs'];
+  const bad = r.verdict.some(v => /was changed|ROW CHANGED|history row was added/.test(v));
+  return `<h3>${title}</h3><p>While running: ${r.midflight}. Model calls: ${r.model_calls}. Columns: c = communication score, m = MDM score, ti = technical incomplete, runs = history rows.</p>
+  <table><tr><th></th><th>Before request</th><th>After request</th></tr>${rows.map(k => `<tr><td>${k}</td><td>${cell(r.before[k])}</td><td>${cell(r.after[k])}</td></tr>`).join('')}</table>
+  <p class="${bad ? 'bad' : 'ok'}">${r.verdict.join(' ')}</p>
+  <details><summary>Scoring evidence saved (event ids)</summary><pre>${JSON.stringify(r.scoring_evidence_ids || [], null, 1)}</pre></details><details><summary>Response(s)</summary><pre>${JSON.stringify(r.responses, null, 2).replace(/</g,'&lt;')}</pre></details>`;
+}
+async function run(which) {
+  const p = { start: val('start'), attempt: val('attempt'), caller: val('caller'), request: val('request'), midflight: val('midflight'), model: val('model'), transferred: document.getElementById('transferred').checked };
+  const started = await (await fetch(base + 'api/run', { method: 'POST', body: JSON.stringify({ ...p, which }) })).json();
+  if (!started.job) return started;
+  for (;;) {
+    await new Promise(r => setTimeout(r, 1500));
+    const j = await (await fetch(base + 'api/job?id=' + started.job)).json();
+    if (j.status === 'done') return j.result;
+    if (j.status !== 'running') return { error: j.error || 'run failed' };
+  }
+}
+async function go(both) {
+  document.querySelectorAll('button').forEach(b => b.disabled = true);
+  document.getElementById('status').textContent = 'Running (a few seconds; about 100 s for the timeout option)...';
+  try {
+    const parts = [];
+    if (both) parts.push(render(await run('before'), 'Deployed v87 as it runs today (read-only copy)'));
+    parts.push(render(await run('fixed'), 'With the fix'));
+    document.getElementById('out').innerHTML = parts.join('<hr>');
+    document.getElementById('status').textContent = '';
+  } catch (e) { document.getElementById('status').textContent = String(e); }
+  document.querySelectorAll('button').forEach(b => b.disabled = false);
+}
+runFixed.onclick = () => go(false); runBoth.onclick = () => go(true);
+fetch(base + 'api/info').then(r => r.json()).then(i => {
+  const c = i.candidate.hashes, short = h => h.slice(0, 16);
+  const suite = i.suite ? `Last full suite on this exact candidate: <b>${i.suite.passed}/${i.suite.total}</b> checks passed.` : '';
+  info.innerHTML = `<b>Candidate (guarded v87 scorer + paired rerun handler + migration), ${i.candidate.files_verified} files verified against the manifest at startup.</b><br>
+  generate-feedback/index.ts <code>${short(c['functions/generate-feedback/index.ts'])}…</code> &nbsp; rerun-assessments/index.ts <code>${short(c['functions/rerun-assessments/index.ts'])}…</code> &nbsp; migration 20261212180000 <code>${short(c['20261212180000_feedback_guarded_commit.sql'])}…</code><br>
+  Deployed read-only copy: generate-feedback v87 <code>${short(i.deployed_read_only_copy.generate_feedback_v87)}…</code>, rerun-assessments v11 <code>${short(i.deployed_read_only_copy.rerun_assessments_v11)}…</code><br>${suite}
+  <details><summary>All candidate hashes (sha256)</summary><pre>${Object.entries(c).map(([p, h]) => h + '  ' + p).join('\n')}</pre></details>`;
+});
+</script>

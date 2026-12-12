@@ -14,4 +14,14 @@ describe('failed feedback recovery', () => {
     render(<FeedbackSidebar assignment={{ id: 'assignment', status: 'completed', feedback_status: 'failed', communication_score: null, mdm_score: null } as never} onRetryFeedback={() => {}} retryingFeedback />);
     expect(screen.getByRole('button', { name: 'Retrying feedback…' })).toBeDisabled();
   });
+  it('explains an unscored attempt with no learner actions instead of an error', () => {
+    render(<FeedbackSidebar assignment={{ id: 'assignment', status: 'completed', feedback_status: 'completed', technical_incomplete: true, feedback_debrief: { reason: 'no_learner_activity' }, communication_score: null, mdm_score: null } as never} />);
+    expect(screen.getByText('No score assigned')).toBeInTheDocument();
+    expect(screen.getByText(/No learner actions were recorded after the first nurse page/)).toBeInTheDocument();
+    expect(screen.queryByText('Something went wrong generating feedback')).toBeNull();
+  });
+  it('keeps the first-page message for a technically incomplete attempt', () => {
+    render(<FeedbackSidebar assignment={{ id: 'assignment', status: 'completed', feedback_status: 'completed', technical_incomplete: true, feedback_debrief: {}, communication_score: null, mdm_score: null } as never} />);
+    expect(screen.getByText(/first nurse page was not recorded/)).toBeInTheDocument();
+  });
 });
