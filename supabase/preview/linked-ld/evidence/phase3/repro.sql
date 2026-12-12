@@ -11,11 +11,11 @@ begin
   a := (select id from linked_case_stage_attempts where run_id=run and stage_index=1);
   perform pg_temp.call(L, format('select linked_complete_stage(%L)', a));
   r := pg_temp.call(L, format('select linked_open_stage(%L, 2)', run)); a := (r->>'attempt_id')::uuid;
-  raise notice '04 B variant=% note=%', r->>'variant_key', (select snapshot->'handoff'->>'opening_note' from linked_case_stage_attempts where id=a);
+  raise notice '04 B variant=% note=% | history=%', r->>'variant_key', (select snapshot->'handoff'->>'opening_note' from linked_case_stage_attempts where id=a), coalesce((select opening_history->>'text' from linked_case_stage_attempts where id=a), '(column absent before fix)');
   perform pg_temp.call(L, format('select linked_record(%L, %L, %L, %L, %L, null, %L::jsonb)', a, 'repro-b-key', 'order', 'ordered', 'ld04-key-order', '{"label":"[Placeholder] Key order 04"}'));
   perform pg_temp.call(L, format('select linked_complete_stage(%L)', a));
   r := pg_temp.call(L, format('select linked_open_stage(%L, 3)', run)); a := (r->>'attempt_id')::uuid;
-  raise notice '04 C variant=% note=%', r->>'variant_key', (select snapshot->'handoff'->>'opening_note' from linked_case_stage_attempts where id=a);
+  raise notice '04 C variant=% note=% | history=%', r->>'variant_key', (select snapshot->'handoff'->>'opening_note' from linked_case_stage_attempts where id=a), coalesce((select opening_history->>'text' from linked_case_stage_attempts where id=a), '(column absent before fix)');
   -- ROOM 05: ordered+started in A, held in B
   run := (pg_temp.call(L, format('select linked_start_run(%L)', c05)) ->> 'run_id')::uuid;
   a := (select id from linked_case_stage_attempts where run_id=run and stage_index=1);
@@ -23,10 +23,10 @@ begin
   perform pg_temp.call(L, format('select linked_record(%L, %L, %L, %L, null, %L)', a, 'repro-a-start', 'mar', 'started', 'repro-a-key'));
   perform pg_temp.call(L, format('select linked_complete_stage(%L)', a));
   r := pg_temp.call(L, format('select linked_open_stage(%L, 2)', run)); a := (r->>'attempt_id')::uuid;
-  raise notice '05 B variant=% note=%', r->>'variant_key', (select snapshot->'handoff'->>'opening_note' from linked_case_stage_attempts where id=a);
+  raise notice '05 B variant=% note=% | history=%', r->>'variant_key', (select snapshot->'handoff'->>'opening_note' from linked_case_stage_attempts where id=a), coalesce((select opening_history->>'text' from linked_case_stage_attempts where id=a), '(column absent before fix)');
   perform pg_temp.call(L, format('select linked_record(%L, %L, %L, %L, null, %L)', a, 'repro-b-hold', 'mar', 'held', 'repro-a-key'));
   perform pg_temp.call(L, format('select linked_complete_stage(%L)', a));
   r := pg_temp.call(L, format('select linked_open_stage(%L, 3)', run)); a := (r->>'attempt_id')::uuid;
-  raise notice '05 C variant=% note=%', r->>'variant_key', (select snapshot->'handoff'->>'opening_note' from linked_case_stage_attempts where id=a);
+  raise notice '05 C variant=% note=% | history=%', r->>'variant_key', (select snapshot->'handoff'->>'opening_note' from linked_case_stage_attempts where id=a), coalesce((select opening_history->>'text' from linked_case_stage_attempts where id=a), '(column absent before fix)');
   raise notice '05 C MAR=%', (select jsonb_agg(jsonb_build_object('stage',m->>'stage','event',m->>'event','origin',m->>'origin')) from jsonb_array_elements(pg_temp.call(L, format('select linked_stage_context(%L)', a))->'emr'->'mar') m);
 end $$;

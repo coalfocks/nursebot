@@ -12,6 +12,7 @@
  .carried{background:#eff6ff}pre{background:#f8fafc;border:1px solid #e2e8f0;padding:6px;overflow:auto;font-size:12px}ul{margin:4px 0 4px 18px;padding:0}
  .tabs button.on{background:#2563eb;color:#fff}
  .readonly{background:#f1f5f9;border:1px dashed #64748b;padding:6px 10px;border-radius:6px;margin:6px 0}
+ .handoff{background:#f0fdf4;border:1px solid #22c55e;border-radius:6px;padding:4px 10px;margin:6px 0}.hist{font-family:ui-monospace,monospace;font-size:12px;background:#fff;border:1px solid #bbf7d0;padding:4px 6px;margin:2px 0;white-space:pre-wrap}
  .ph{background:#fde68a;color:#78350f;font-weight:700;border-radius:4px;padding:0 4px;font-size:11px}
  .narr{background:#fff7ed;border-left:4px solid #fb923c;padding:4px 8px;margin:4px 0}.teamord{background:#ecfeff;border-left:4px solid #06b6d4;padding:4px 8px;margin:4px 0}
  #meta td{font-family:ui-monospace,monospace;font-size:12px}
@@ -25,10 +26,14 @@
 <div>
  <b>04</b> <button data-demo="04-learner">Learner A1 places the key order</button> <button data-demo="04-team">Team places it (Learner A2 then tries)</button> <button data-compare="04-learner|04-team">Compare C: 04 learner vs team</button><br>
  <b>05</b> <button data-demo="05-ordered">Ordered only (A1)</button> <button data-demo="05-held">Ordered, then started and held in B (A2)</button> <button data-compare="05-ordered|05-held">Compare C: 05 ordered vs started&rarr;held</button><br>
+ <b>Phase 3 (Connor's A2 retakes)</b> <button data-demo="04-b-first">04: no order in A, first order in B (+ team order)</button> <button data-demo="05-a-start-b-hold">05: ordered + started in A, held in B</button><br>
  <b>Checks</b> <button data-check="reload">Reload stability (C read 3&times;)</button> <button data-check="retake">Retake isolation</button> <button data-check="readonly">Read-only history: write into completed A while B is open</button>
  &nbsp; <button id="reset">Reset all runs</button> <span id="msg" class="muted"></span>
 </div>
 <div id="demoOut"></div>
+<h2>History placeholder per subject (faculty-editable) <span class="ph">PLACEHOLDER</span></h2>
+<p class="muted">Synthetic wording only. <code>{history}</code> is filled when Stage B / C opens, from THIS learner's current run through the last completed stage (grouped by order id, ledger order). Edits apply to stages opened afterwards; already-opened text is frozen.</p>
+<div id="tpl"></div>
 <h2>2. Manual control</h2>
 <p class="muted">Only the <b>open</b> stage of the <b>active</b> run is writable. Completed and abandoned stages are read-only here and the server rejects writes to them whatever tab is shown. Changing learner or chain, or starting a retake, clears the selected tab, drafts and cached stage data.</p>
 <div>Act as: <select id="who"><option value="a1">Learner A1</option><option value="a2">Learner A2</option></select>
@@ -53,9 +58,21 @@ $('go').onclick = async () => {
   if (!r.access_token) { $('msg').textContent = 'Login failed'; return; }
   T = r.access_token; P = await api('/viewer/api/people');
   if (!P.a1) { alert('Super Admin only'); return; }
-  $('login').style.display = 'none'; $('app').style.display = ''; load();
+  $('login').style.display = 'none'; $('app').style.display = ''; load(); loadTpl();
 };
 
+// Opening handoff = order history generated from the ledger at open (frozen, sha256) + faculty-selected patient-state variant (separate).
+function handoffBlock(c) {
+  const h = c && c.opening_handoff; if (!h) return '';
+  const ord = (o) => `<li><b>Order ${esc(o.order_id)}</b>: ${o.entries.map((e) => `${esc(e.stage)} &mdash; ${esc(e.actor)} <b>${esc(e.status_text)}</b>`).join('; ')}</li>`;
+  const subj = (h.history?.subjects || []).map((s) => `<div><b>${esc(s.subject_label)}</b> <span class="muted">(${esc(s.subject_key)})</span> ${s.no_order ? '<span class="tag">no order</span>' : ''}
+     <div class="hist" data-subject="${esc(s.subject_key)}">${esc(s.text)}</div>
+     <div class="muted">Learner-placed orders:</div><ul>${(s.learner_orders || []).map(ord).join('') || '<li class="muted">none</li>'}</ul>
+     <div class="muted">Team-placed orders (actor = team, never learner credit):</div><ul>${(s.team_orders || []).map(ord).join('') || '<li class="muted">none</li>'}</ul></div>`).join('');
+  return `<div class="handoff" data-stage="${esc(c.stage.label)}"><h3>Opening handoff for Stage ${esc(c.stage.label)} ${PH} <span class="tag">from ledger: ${esc((h.history?.covered_stages || []).join('+') || 'none')}</span> <span class="tag">frozen at open</span></h3>
+    <div class="muted">history sha256 <code class="hsha">${esc(h.history_sha || '')}</code></div>${subj}
+    <div class="muted">Patient state (faculty condition, variant ${esc(h.variant_key || 'none')}): ${esc(h.patient_state?.summary || '')}</div></div>`;
+}
 function ctxHtml(c, title) {
   if (!c) return '<p class="bad">no context</p>';
   const nc = c.nurse_context, of = nc.opening_facts || {}, nar = c.emr.team_narrative || {};
@@ -65,6 +82,7 @@ function ctxHtml(c, title) {
   const n = c.emr.notes.map((x) => `<li>${esc(x.title)} <span class="muted">signed in ${esc(x.from_stage)} by ${esc(x.signed_by)}${x.carried ? ' (carried)' : ''}</span></li>`).join('');
   const cr = (c.credit_evidence || []).map((x) => esc(x.event_id)).join(', ');
   return `<div class="card"><h3>${esc(title || '')} Stage ${esc(c.stage.label)} &middot; room ${esc(c.stage.room_id)} &middot; <span class="tag">${esc(c.stage.status)}</span> &middot; run ${esc(c.run_no)}${c.stage.frozen_sha ? ' &middot; frozen ' + esc(c.stage.frozen_sha.slice(0, 12)) : ''}</h3>
+  ${handoffBlock(c)}
   <h3>EMR orders</h3><table><tr><th>Order (event id)</th><th>State</th><th>Source</th><th>Doses</th></tr>${o || '<tr><td colspan=4 class="muted">none</td></tr>'}</table>
   <h3>MAR events (an order is not a dose)</h3><table><tr><th>Order</th><th>When</th><th>Event</th><th>By</th></tr>${m || '<tr><td colspan=4 class="muted">none</td></tr>'}</table>
   <h3>Released results (chart only)</h3><ul>${r || '<li class="muted">none</li>'}</ul><h3>Signed notes</h3><ul>${n || '<li class="muted">none</li>'}</ul>
@@ -99,9 +117,23 @@ document.addEventListener('input', (e) => { if (e.target.id === 'noteTitle') dra
 for (const id of ['who', 'chain']) document.addEventListener('change', (e) => { if (e.target.id === id) { clearManual(); load(); } });
 function clearManual() { gen++; cur = { run: null, attempts: [], ctx: {}, tab: 1 }; draft = ''; last = ''; $('manual').innerHTML = ''; $('manual').dataset.who = ''; $('stable').textContent = ''; }
 const checkHtml = (r) => `<h3>Check: ${esc(r.check)} &rarr; ${r.pass ? '<span class="ok">PASS</span>' : '<span class="bad">FAIL</span>'}</h3><table><tr><th>Step</th><th>Expected</th><th>Server answer / observation</th><th></th></tr>${r.rows.map((x) => `<tr><td>${esc(x.step)}</td><td>${esc(x.expect || '')}</td><td><code>${esc(typeof x.got === 'string' ? x.got : JSON.stringify(x.got))}</code></td><td>${x.ok === undefined ? '' : x.ok ? '<span class="ok">ok</span>' : '<span class="bad">no</span>'}</td></tr>`).join('')}</table>${r.extra ? '<div class="cols">' + r.extra.map((c) => '<div>' + ctxHtml(c.ctx, c.title) + '</div>').join('') + '</div>' : ''}`;
-const demoHtml = (r, name) => `<h3>Demo ${esc(name)}: steps</h3><table><tr><th>Step</th><th>Server answer</th></tr>${r.steps.map((s) => '<tr><td>' + esc(s.step) + '</td><td><code>' + esc(JSON.stringify(s.result)) + '</code></td></tr>').join('')}</table>
+const marTable = (c) => `<table><tr><th>Order</th><th>Stage</th><th>Event</th><th>By</th></tr>${(c?.emr?.mar || []).map((x) => `<tr><td>${esc(x.order_event_id)}</td><td>${esc(x.stage)}</td><td><b>${esc(x.event)}</b></td><td>${esc(x.origin)}</td></tr>`).join('') || '<tr><td colspan=4 class="muted">no MAR events</td></tr>'}</table>`;
+const ordTable = (c) => `<table><tr><th>Order (event id)</th><th>Placed</th><th>By (origin)</th><th>State</th></tr>${(c?.emr?.orders || []).map((x) => `<tr><td>${esc(x.event_id)}</td><td>${esc(x.from_stage)}</td><td>${esc(x.origin)}</td><td>${esc(x.state)}</td></tr>`).join('') || '<tr><td colspan=4 class="muted">no orders</td></tr>'}</table>`;
+const sideBySide = (r) => `<h3>Ledger-derived opening handoffs, side by side with the MAR / ledger (run ${esc(r.contexts.C?.run_no)}, learner ${r.learner === 'a1' ? 'A1' : 'A2'})</h3>
+ <div class="cols" id="sbs"><div>${handoffBlock(r.contexts.B)}</div><div>${handoffBlock(r.contexts.C)}</div></div>
+ <div class="cols"><div><b>Ledger orders as of C (A+B)</b>${ordTable(r.contexts.C)}</div><div><b>MAR as of C (A+B)</b>${marTable(r.contexts.C)}</div></div>`;
+const demoHtml = (r, name) => `${sideBySide(r)}<h3>Demo ${esc(name)}: steps</h3><table><tr><th>Step</th><th>Server answer</th></tr>${r.steps.map((s) => '<tr><td>' + esc(s.step) + '</td><td><code>' + esc(JSON.stringify(s.result)) + '</code></td></tr>').join('')}</table>
  <div class="cols"><div>${ctxHtml(r.contexts.A)}</div><div>${ctxHtml(r.contexts.B)}</div></div><div>${ctxHtml(r.contexts.C)}</div>`;
 
+async function loadTpl() {
+  const rows = await api('/viewer/api/templates');
+  $('tpl').innerHTML = '<table><tr><th>Chain</th><th>Subject</th><th>Label</th><th>Placeholder template (must contain {history})</th><th>"No order" text</th><th></th></tr>' + (rows || []).map((t, i) => `<tr data-row="${i}"><td>${esc(t.linked_case_chains?.chain_key)}</td><td>${esc(t.subject_key)}</td><td><input class="tl" value="${esc(t.subject_label)}" size="12"></td><td><input class="tt" value="${esc(t.template)}" size="56"> <span class="ph">${esc(t.wording)}</span></td><td><input class="tn" value="${esc(t.no_order_text)}" size="10"></td><td><button class="tsave" data-chain="${esc(t.linked_case_chains?.chain_key)}" data-subject="${esc(t.subject_key)}">Save</button></td></tr>`).join('') + '</table><span id="tplmsg" class="muted"></span>';
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('.tsave'); if (!b) return; const tr = b.closest('tr');
+  const r = await api('/viewer/api/templates', { method: 'POST', body: JSON.stringify({ chain: b.dataset.chain, subject: b.dataset.subject, label: tr.querySelector('.tl').value, template: tr.querySelector('.tt').value, no_order_text: tr.querySelector('.tn').value }) });
+  $('tplmsg').textContent = 'Server answer: ' + JSON.stringify(r) + (r.saved ? ' (applies to stages opened from now on)' : '');
+});
 async function load() {
   const g = ++gen, who = $('who').value, chain = $('chain').value;
   const chains = await get('faculty', 'linked_case_chains?select=id,chain_key'); const cid = chains.find((c) => c.chain_key === chain)?.id;

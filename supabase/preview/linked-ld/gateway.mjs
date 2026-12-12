@@ -44,12 +44,18 @@ async function demo(chain, path) {
   attempts.A = await att(1);
   const label = chain === 'LD-04' ? '[Placeholder] Key order 04' : '[Placeholder] Key order 05';
   let keyId = null, i = 0;
-  for (const s of path.A ?? []) { const id = `${s.by === 'faculty' ? 'team' : 'learner'}-A-${++i}`; if (s.kind === 'order') keyId = id;
-    note('A: ' + s.text, s.by === 'faculty' ? await rpc('faculty', 'linked_record_as', { p_attempt: attempts.A, p_origin: s.origin, p_event_id: id, p_kind: s.kind, p_event: s.event, p_subject: subject, p_payload: { label } })
-      : await rpc(L, 'linked_record', { p_attempt: attempts.A, p_event_id: id, p_kind: s.kind, p_event: s.event, p_subject: subject, p_payload: { label } })); }
+  // One step = an order (new event id) or a MAR event on the latest key order. by: 'learner' (linked_record) or 'faculty' (linked_record_as, origin team).
+  const step = async (stage, s) => {
+    const id = `${s.by === 'faculty' ? 'team' : 'learner'}-${stage}-${++i}`;
+    const args = { p_attempt: attempts[stage], p_event_id: id, p_kind: s.kind, p_event: s.event, p_subject: s.kind === 'order' ? subject : null, p_parent_event_id: s.kind === 'order' ? null : keyId, p_payload: s.kind === 'order' ? { label } : {} };
+    const r = s.by === 'faculty' ? await rpc('faculty', 'linked_record_as', { ...args, p_origin: s.origin ?? 'team' }) : await rpc(L, 'linked_record', args);
+    if (s.kind === 'order' && r?.recorded && s.by !== 'faculty') keyId = id; else if (s.kind === 'order' && r?.recorded && !keyId) keyId = id;
+    note(`${stage}: ${s.text}`, r);
+  };
+  for (const s of path.A ?? []) await step('A', s);
   note('A: complete', await rpc(L, 'linked_complete_stage', { p_attempt: attempts.A }));
   note('open B', await rpc(L, 'linked_open_stage', { p_run: run, p_stage: 2 })); attempts.B = await att(2);
-  for (const s of path.B ?? []) note('B: ' + s.text, await rpc(L, 'linked_record', { p_attempt: attempts.B, p_event_id: `learner-B-${++i}`, p_kind: s.kind, p_event: s.event, p_parent_event_id: keyId, p_payload: {} }));
+  for (const s of path.B ?? []) await step('B', s);
   note('B: complete', await rpc(L, 'linked_complete_stage', { p_attempt: attempts.B }));
   note('open C', await rpc(L, 'linked_open_stage', { p_run: run, p_stage: 3 })); attempts.C = await att(3);
   const contexts = {}; for (const k of ['A', 'B', 'C']) contexts[k] = await rpc(L, 'linked_stage_context', { p_attempt: attempts[k] });
@@ -117,6 +123,9 @@ const meta = () => {
     'SQL suite (evidence/suite-output.txt)': `${countIn('supabase/preview/linked-ld/evidence/suite-output.txt', /ok-count: (\d+)/)} ok, ${countIn('supabase/preview/linked-ld/evidence/suite-output.txt', /fail-count: (\d+)/)} failed`,
     'mutation: write guard removed (evidence/mutation-guard-removed.txt)': `${countIn('supabase/preview/linked-ld/evidence/mutation-guard-removed.txt', /fail-count: (\d+)/)} checks fail`,
     'browser QA of this page (evidence/browser-qa-fixed)': qa,
+    'phase 3: opening handoff history': 'generated from THIS run\'s ledger through the last completed stage, frozen at open (sha256); per-subject PLACEHOLDER template',
+    'phase 3 mutations (evidence/phase3/mutations)': (() => { try { return fs.readdirSync(new URL('supabase/preview/linked-ld/evidence/phase3/mutations/', repo)).filter((f) => f.endsWith('.txt')).map((f) => `${f.replace('.txt', '')}: ${countIn('supabase/preview/linked-ld/evidence/phase3/mutations/' + f, /fail-count: (\d+)/)} fail`).join('; '); } catch { return 'n/a'; } })(),
+    'phase 3 browser QA (evidence/phase3/browser-qa)': (() => { try { const r = JSON.parse(fs.readFileSync(new URL('supabase/preview/linked-ld/evidence/phase3/browser-qa/results.json', repo))).results; return `${r.filter((x) => x.ok).length}/${r.length} passed`; } catch { return 'n/a'; } })(),
     'git head (at gateway start)': process.env.GIT_HEAD ?? 'n/a',
   };
 };
@@ -125,6 +134,9 @@ const DEMOS = {
   '04-team': ['LD-04', { as: 'a2', A: [{ text: 'the TEAM places the key order', by: 'faculty', origin: 'team', kind: 'order', event: 'ordered' }] }],
   '05-ordered': ['LD-05', { as: 'a1', A: [{ text: 'the learner places the key order', by: 'learner', kind: 'order', event: 'ordered' }] }],
   '05-held': ['LD-05', { as: 'a2', A: [{ text: 'the learner places the key order', by: 'learner', kind: 'order', event: 'ordered' }], B: [{ text: 'MAR: started', kind: 'mar', event: 'started' }, { text: 'MAR: held', kind: 'mar', event: 'held' }] }],
+  // Connor's hosted A2 retake examples (phase 3): the opening handoff history must come from THIS run's ledger.
+  '04-b-first': ['LD-04', { as: 'a2', A: [], B: [{ text: 'the LEARNER places the FIRST key order (none in A)', by: 'learner', kind: 'order', event: 'ordered' }, { text: 'the TEAM places its own key order', by: 'faculty', origin: 'team', kind: 'order', event: 'ordered' }] }],
+  '05-a-start-b-hold': ['LD-05', { as: 'a2', A: [{ text: 'the learner places the key order', by: 'learner', kind: 'order', event: 'ordered' }, { text: 'MAR: started (in A)', kind: 'mar', event: 'started' }], B: [{ text: 'MAR: held (in B)', kind: 'mar', event: 'held' }] }],
 };
 
 http.createServer(async (req, res) => {
@@ -139,6 +151,12 @@ http.createServer(async (req, res) => {
       if (!u || u.role !== 'super_admin') return send(res, 403, { error: 'forbidden' });
       if (url.pathname === '/viewer/api/people') return send(res, 200, Object.fromEntries(Object.entries(people()).map(([k, v]) => [k, { id: v.id, email: v.email, token: tokenFor(v) }])));
       if (url.pathname === '/viewer/api/reset' && req.method === 'POST') { const r = await db('/rpc/linked_preview_reset', { method: 'POST', body: '{}' }); return send(res, r.ok ? 200 : 500, { ok: r.ok }); }
+      if (url.pathname === '/viewer/api/templates' && req.method === 'GET') return send(res, 200, (await db('/linked_case_history_templates?select=subject_key,subject_label,template,no_order_text,wording,updated_at,linked_case_chains(chain_key)&order=subject_key')).data);
+      if (url.pathname === '/viewer/api/templates' && req.method === 'POST') {
+        const b = JSON.parse((await readBody(req, 8192)).toString() || '{}'); const cid = await chainId(String(b.chain ?? ''));
+        if (!cid) return send(res, 400, { saved: false, reason: 'no_such_chain' });
+        return send(res, 200, await rpc('faculty', 'linked_set_history_template', { p_chain: cid, p_subject: String(b.subject ?? ''), p_label: String(b.label ?? ''), p_template: String(b.template ?? ''), p_no_order_text: String(b.no_order_text ?? 'no order') }));
+      }
       const ck = url.pathname.match(/^\/viewer\/api\/check\/(reload|retake|readonly)$/); if (ck && req.method === 'POST') return send(res, 200, await check(ck[1]));
       const d = url.pathname.match(/^\/viewer\/api\/demo\/([a-z0-9-]+)$/); if (d && req.method === 'POST' && DEMOS[d[1]]) return send(res, 200, await demo(DEMOS[d[1]][0], DEMOS[d[1]][1]));
       return send(res, 404, { error: 'not_found' });
