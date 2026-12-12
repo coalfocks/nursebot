@@ -27,9 +27,12 @@ export interface ContractionPattern {
   firstStartSec: number;
   intervalSec: number;
   durationSec: number;
-  /** Peak pressure above resting tone, mmHg. */
-  peakMmHg: number;
-  restingToneMmHg: number;
+  /** External TOCO reads relative activity, not pressure: units are 0-100 on the strip, not mmHg.
+   *  mmHg is reserved for a true internal-pressure (IUPC) channel, which this module does not have. */
+  /** Peak height above the resting level, in relative TOCO units. */
+  peakActivity: number;
+  /** Resting level, in relative TOCO units. */
+  restingActivity: number;
   /** Stop after this many contractions; null = keep going for the whole stage. */
   count: number | null;
 }
@@ -67,7 +70,9 @@ export interface LearnerWindow {
   fromSec: number;
   toSec: number;
   stepSec: number;
-  /** One value per step starting at fromSec; null = signal loss. fhr/toco are empty when fetal channels are off. */
+  /** Set only once the attempt clock has passed the end of the stage: the last sample time. Nothing is recorded after it. */
+  traceEndedAtSec?: number;
+  /** One value per step starting at fromSec; null = signal loss. fhr/toco are empty when fetal channels are off. toco is relative activity (0-100), not mmHg. */
   fhr: (number | null)[];
   toco: (number | null)[];
   maternal: (number | null)[];

@@ -77,9 +77,66 @@ describe('EmrMonitoringTab (learner)', () => {
   });
 });
 
+describe('trace end', () => {
+  const stage2 = defaultConfig({ stageDurationSec: 1800, fhr: { baselineBpm: 150, variability: 'minimal' } });
+  it('stops at the last sample at 42:24 of a 30-minute stage, says Trace ended, and keeps history', async () => {
+    const { storage, clock, source } = setup(stage2, 2544); // 42:24
+    render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} />);
+    await waitFor(() => expect(screen.getByTestId('live-badge').textContent).toMatch(/Trace ended/));
+    expect(screen.getByTestId('live-badge').textContent).not.toMatch(/Live/);
+    expect(screen.getByTestId('attempt-clock').textContent).toMatch(/42:24/); // the attempt clock keeps running
+    expect(screen.getByTestId('trace-ended').textContent).toMatch(/Trace ended at 30:00/);
+    // the traces are not blank: the last 10 minutes of recorded samples are drawn
+    await waitFor(() => expect(screen.getByTestId('trace-fhr').getAttribute('d')).toMatch(/^M/));
+    expect(screen.getByTestId('trace-toco').getAttribute('d')).toMatch(/^M/);
+    expect(screen.getByTestId('trace-maternal').getAttribute('d')).toMatch(/^M/);
+    expect(screen.getByTestId('trace-end-marker')).toBeTruthy();
+    const slider = screen.getByLabelText('Scroll tracing') as HTMLInputElement;
+    expect(slider.value).toBe('1800'); expect(slider.max).toBe('1800'); // thumb sits at the end of the trace, not at the attempt clock
+    expect(screen.getByRole('img', { name: /20:00 to 30:00, trace ended/ })).toBeTruthy();
+    // history stays available
+    fireEvent.click(screen.getByRole('button', { name: /^« 5 min$/ }));
+    await waitFor(() => expect(screen.getByTestId('live-badge').textContent).toMatch(/Reviewing history/));
+    expect(screen.getByText(/The trace ended at 30:00/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Return to end of trace' }));
+    await waitFor(() => expect(screen.getByTestId('live-badge').textContent).toMatch(/Trace ended/));
+  });
+  it('switches from Live to Trace ended when the clock crosses the end while the tab is open', async () => {
+    const { storage, clock, source, advance } = setup(stage2, 1795);
+    render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={20} />);
+    await waitFor(() => expect(screen.getByTestId('live-badge').textContent).toMatch(/Live/));
+    expect(screen.queryByTestId('trace-ended')).toBeNull();
+    await act(async () => { advance(10); await new Promise((r) => setTimeout(r, 80)); });
+    await waitFor(() => expect(screen.getByTestId('live-badge').textContent).toMatch(/Trace ended/));
+    expect(screen.getByTestId('trace-fhr').getAttribute('d')).toMatch(/^M/);
+  });
+  it('reads relative activity for external TOCO, never mmHg', async () => {
+    const { storage, clock, source } = setup(defaultConfig(), 200);
+    const { container } = render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} />);
+    await screen.findByTestId('monitoring-chart');
+    await waitFor(() => expect(screen.getByTestId('trace-toco').getAttribute('d')).toMatch(/^M/));
+    expect(container.textContent).toMatch(/external TOCO.*relative activity/);
+    expect(container.textContent).not.toMatch(/mmHg/);
+  });
+  it('postpartum rooms keep maternal pulse with FHR and TOCO off', async () => {
+    const { storage, clock, source } = setup(defaultConfig({ fetalChannelsEnabled: false, contractions: null }), 300);
+    const { container } = render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} />);
+    await screen.findByTestId('monitoring-chart');
+    await waitFor(() => expect(screen.getByTestId('trace-maternal').getAttribute('d')).toMatch(/^M/));
+    expect(screen.queryByTestId('panel-fhr')).toBeNull(); expect(screen.queryByTestId('panel-toco')).toBeNull();
+    expect(container.textContent).not.toMatch(/mmHg|FHR/);
+  });
+});
+
 describe('MonitoringAuthoring (Super Admin)', () => {
   const as = (role: string) => ({ id: 'u', role } as unknown as Profile);
   const stages = [{ id: 'a', label: 'Stage A' }, { id: 'b', label: 'Stage B' }];
+  it('labels TOCO controls as relative activity, not mmHg', async () => {
+    render(<MonitoringAuthoring profile={as('super_admin')} stages={stages} loadConfig={async () => defaultConfig()} saveConfig={vi.fn()} />);
+    expect(await screen.findByLabelText(/Peak above rest \(relative activity\)/)).toBeTruthy();
+    expect(screen.getByLabelText(/Resting level \(relative activity\)/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/mmHg/);
+  });
   it('refuses everyone except Super Admins and never loads a config for them', () => {
     for (const role of ['student', 'school_admin', 'test_user']) {
       const load = vi.fn(); const { unmount } = render(<MonitoringAuthoring profile={as(role)} stages={stages} loadConfig={load} saveConfig={vi.fn()} />);

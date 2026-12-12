@@ -24,6 +24,8 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
   const [nowSec, setNowSec] = useState(() => Math.floor(clock.elapsedSec()));
   const [reviewEnd, setReviewEnd] = useState<number | null>(null); // null = live
   const [win, setWin] = useState<LearnerWindow | null>(null);
+  // Set once the source reports the clock has passed the end of the stage. The clock keeps running; the trace does not.
+  const [endedAt, setEndedAt] = useState<number | null>(null);
   const [hoverSec, setHoverSec] = useState<number | null>(null);
   const [marks, setMarks] = useState<LearnerMark[]>(() => loadMarks(attemptId, storage));
   const [markLabel, setMarkLabel] = useState('');
@@ -40,60 +42,65 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
     return () => { clearInterval(id); document.removeEventListener('visibilitychange', sync); window.removeEventListener('focus', sync); };
   }, [clock, tickMs]);
 
-  const reviewing = reviewEnd != null && reviewEnd < nowSec;
-  const viewEnd = reviewing ? (reviewEnd as number) : nowSec;
+  const liveEnd = endedAt ?? nowSec; // newest sample the learner can look at
+  const ended = endedAt != null;
+  const reviewing = reviewEnd != null && reviewEnd < liveEnd;
+  const viewEnd = reviewing ? (reviewEnd as number) : liveEnd;
   const viewStart = viewEnd - VIEW_WINDOW_SEC;
 
   useEffect(() => {
     if (!meta?.enabled) return;
     const id = ++request.current;
     source.getWindow({ fromSec: Math.max(0, viewStart), toSec: viewEnd })
-      .then((w) => { if (id === request.current) { setWin(w); setError(''); } })
+      .then((w) => { if (id === request.current) { setWin(w); setError(''); if (w.traceEndedAtSec != null) setEndedAt(w.traceEndedAtSec); } })
       .catch((e) => { if (id === request.current) setError(String(e?.message ?? e)); });
   }, [source, meta?.enabled, viewStart, viewEnd]);
 
   const goLive = useCallback(() => setReviewEnd(null), []);
-  const scrollBy = (delta: number) => setReviewEnd(() => Math.min(nowSec, Math.max(Math.min(VIEW_WINDOW_SEC, nowSec), viewEnd + delta)));
+  const scrollBy = (delta: number) => setReviewEnd(() => Math.min(liveEnd, Math.max(Math.min(VIEW_WINDOW_SEC, liveEnd), viewEnd + delta)));
   const addMark = () => {
     const next = [...marks, { id: `m-${Date.now()}-${marks.length}`, atSec: nowSec, label: markLabel.trim() || `Mark ${marks.length + 1}` }];
     setMarks(next); saveMarks(attemptId, storage, next); setMarkLabel('');
   };
   const removeMark = (id: string) => { const next = marks.filter((m) => m.id !== id); setMarks(next); saveMarks(attemptId, storage, next); };
-  const jumpToMark = (m: LearnerMark) => setReviewEnd(Math.min(nowSec, Math.max(Math.min(VIEW_WINDOW_SEC, nowSec), m.atSec + 60)));
+  const jumpToMark = (m: LearnerMark) => setReviewEnd(Math.min(liveEnd, Math.max(Math.min(VIEW_WINDOW_SEC, liveEnd), m.atSec + 60)));
 
   if (!meta) return <p className="text-sm text-slate-600" role="status">{error || 'Loading monitoring…'}</p>;
   if (!meta.enabled) return <p className="rounded border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">Monitoring is not used in this room.</p>;
+  // Never draw an empty strip labeled Live while the first answer is in flight, or while the clock is ahead of a trace that has ended.
+  if (!win) return <p className="text-sm text-slate-600" role="status">{error || 'Loading monitoring…'}</p>;
 
   const idx = hoverSec != null && win ? hoverSec - win.fromSec : -1;
   const at = (arr: (number | null)[]) => (idx >= 0 && idx < arr.length ? arr[idx] : undefined);
   const show = (v: number | null | undefined, unit: string) => (v === undefined ? '' : v === null ? 'signal lost' : `${v} ${unit}`);
-  const sliderMin = Math.min(VIEW_WINDOW_SEC, nowSec);
+  const sliderMin = Math.min(VIEW_WINDOW_SEC, liveEnd);
 
   return (
     <section className="space-y-3" aria-label="Monitoring">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-3">
-          <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${reviewing ? 'bg-amber-100 text-amber-900' : 'bg-green-100 text-green-800'}`} data-testid="live-badge">
-            <span className={`h-2 w-2 rounded-full ${reviewing ? 'bg-amber-500' : 'animate-pulse bg-green-600'}`} />{reviewing ? 'Reviewing history' : 'Live'}
+          <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${reviewing ? 'bg-amber-100 text-amber-900' : ended ? 'bg-slate-200 text-slate-800' : 'bg-green-100 text-green-800'}`} data-testid="live-badge">
+            <span className={`h-2 w-2 rounded-full ${reviewing ? 'bg-amber-500' : ended ? 'bg-slate-500' : 'animate-pulse bg-green-600'}`} />{reviewing ? 'Reviewing history' : ended ? 'Trace ended' : 'Live'}
           </span>
           <span className="text-sm text-slate-700" data-testid="attempt-clock">Attempt time <strong className="tabular-nums">{formatElapsed(nowSec)}</strong></span>
         </div>
         {reviewing && (
-          <button type="button" onClick={goLive} className="rounded-md bg-green-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-green-700">Return to live</button>
+          <button type="button" onClick={goLive} className="rounded-md bg-green-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-green-700">{ended ? 'Return to end of trace' : 'Return to live'}</button>
         )}
       </div>
-      {reviewing && <p role="status" className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">Showing the tracing up to {formatElapsed(viewEnd)}. Live is at {formatElapsed(nowSec)}.</p>}
+      {reviewing && <p role="status" className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">Showing the tracing up to {formatElapsed(viewEnd)}. {ended ? `The trace ended at ${formatElapsed(liveEnd)}.` : `Live is at ${formatElapsed(liveEnd)}.`}</p>}
+      {ended && <p role="status" data-testid="trace-ended" className="rounded border border-slate-300 bg-slate-50 p-2 text-sm text-slate-800">Trace ended at {formatElapsed(liveEnd)}. The monitor recorded nothing after that. You can still scroll back through the tracing.</p>}
       {!meta.fetalChannelsEnabled && <p className="text-sm text-slate-600">Fetal monitoring is not used in this room. Maternal pulse only.</p>}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-      <MonitoringChart window={win} viewStartSec={viewStart} viewEndSec={viewEnd} fetal={meta.fetalChannelsEnabled} marks={marks} hoverSec={hoverSec} onHover={setHoverSec} reviewing={reviewing} />
+      <MonitoringChart window={win} viewStartSec={viewStart} viewEndSec={viewEnd} fetal={meta.fetalChannelsEnabled} marks={marks} hoverSec={hoverSec} onHover={setHoverSec} reviewing={reviewing} endedAtSec={endedAt} />
       <p className="min-h-[1.25rem] text-xs tabular-nums text-slate-600" data-testid="hover-readout">
-        {hoverSec != null && win && (<>At {formatElapsed(hoverSec)}{meta.fetalChannelsEnabled && <> · FHR {show(at(win.fhr), 'bpm')} · TOCO {show(at(win.toco), 'mmHg')}</>} · Maternal pulse {show(at(win.maternal), 'bpm')}</>)}
+        {hoverSec != null && win && (<>At {formatElapsed(hoverSec)}{meta.fetalChannelsEnabled && <> · FHR {show(at(win.fhr), 'bpm')} · TOCO {show(at(win.toco), 'relative')}</>} · Maternal pulse {show(at(win.maternal), 'bpm')}</>)}
       </p>
       <div className="flex flex-wrap items-center gap-2" aria-label="Review history">
         <button type="button" onClick={() => scrollBy(-PAGE_SEC * 5)} disabled={viewEnd <= sliderMin} className="rounded border border-slate-300 px-2 py-1 text-sm disabled:opacity-40">&laquo; 5 min</button>
         <button type="button" onClick={() => scrollBy(-PAGE_SEC)} disabled={viewEnd <= sliderMin} className="rounded border border-slate-300 px-2 py-1 text-sm disabled:opacity-40">&lsaquo; 1 min</button>
-        <input type="range" aria-label="Scroll tracing" min={sliderMin} max={Math.max(sliderMin, nowSec)} value={viewEnd} disabled={nowSec <= sliderMin}
-          onChange={(e) => { const v = Number(e.target.value); setReviewEnd(v >= nowSec ? null : v); }} className="min-w-[10rem] flex-1" />
+        <input type="range" aria-label="Scroll tracing" min={sliderMin} max={Math.max(sliderMin, liveEnd)} value={viewEnd} disabled={liveEnd <= sliderMin}
+          onChange={(e) => { const v = Number(e.target.value); setReviewEnd(v >= liveEnd ? null : v); }} className="min-w-[10rem] flex-1" />
         <button type="button" onClick={() => scrollBy(PAGE_SEC)} disabled={!reviewing} className="rounded border border-slate-300 px-2 py-1 text-sm disabled:opacity-40">1 min &rsaquo;</button>
         <button type="button" onClick={() => scrollBy(PAGE_SEC * 5)} disabled={!reviewing} className="rounded border border-slate-300 px-2 py-1 text-sm disabled:opacity-40">5 min &raquo;</button>
       </div>

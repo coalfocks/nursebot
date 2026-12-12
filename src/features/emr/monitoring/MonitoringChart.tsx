@@ -6,7 +6,7 @@ export const VIEW_WINDOW_SEC = 600;
 const W = 1000, GUTTER = 56, RIGHT = 12, PLOT_W = W - GUTTER - RIGHT;
 const PANELS = {
   fhr: { h: 240, min: 60, max: 210, step: 30, unit: 'bpm', label: 'Fetal heart rate', color: '#0f172a' },
-  toco: { h: 120, min: 0, max: 100, step: 25, unit: 'mmHg', label: 'Contractions (TOCO)', color: '#7c3aed' },
+  toco: { h: 120, min: 0, max: 100, step: 25, unit: 'relative activity', label: 'Contractions (external TOCO)', color: '#7c3aed' },
   maternal: { h: 90, min: 40, max: 160, step: 40, unit: 'bpm', label: 'Maternal pulse', color: '#be123c' },
 } as const;
 type PanelKey = keyof typeof PANELS;
@@ -21,6 +21,8 @@ export interface ChartProps {
   hoverSec: number | null;
   onHover: (sec: number | null) => void;
   reviewing: boolean;
+  /** Set when the trace has ended: draws an end marker if it is inside the view. */
+  endedAtSec?: number | null;
 }
 
 export const xFor = (sec: number, start: number, end: number) => GUTTER + ((sec - start) / (end - start)) * PLOT_W;
@@ -39,7 +41,7 @@ function pathFor(values: (number | null)[], fromSec: number, start: number, end:
   return d;
 }
 
-export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, marks, hoverSec, onHover, reviewing }: ChartProps) {
+export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, marks, hoverSec, onHover, reviewing, endedAtSec = null }: ChartProps) {
   const panels = (fetal ? ['fhr', 'toco', 'maternal'] : ['maternal']) as PanelKey[];
   const layout = useMemo(() => {
     let y = 4;
@@ -58,7 +60,7 @@ export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, 
       viewBox={`0 0 ${W} ${totalH}`}
       className="block w-full select-none rounded-md border border-slate-300 bg-white"
       role="img"
-      aria-label={`Monitoring tracing from ${formatElapsed(Math.max(0, viewStartSec))} to ${formatElapsed(viewEndSec)}${reviewing ? ', reviewing history' : ', live'}`}
+      aria-label={`Monitoring tracing from ${formatElapsed(Math.max(0, viewStartSec))} to ${formatElapsed(viewEndSec)}${reviewing ? ', reviewing history' : endedAtSec != null ? ', trace ended' : ', live'}`}
       data-testid="monitoring-chart"
       onMouseMove={(e) => {
         const rect = e.currentTarget.getBoundingClientRect();
@@ -100,6 +102,12 @@ export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, 
           </g>
         );
       })}
+      {endedAtSec != null && endedAtSec >= viewStartSec && endedAtSec <= viewEndSec && (
+        <g data-testid="trace-end-marker">
+          <line x1={xFor(endedAtSec, viewStartSec, viewEndSec)} x2={xFor(endedAtSec, viewStartSec, viewEndSec)} y1={4} y2={bottom} stroke="#475569" strokeWidth={2} />
+          <text x={xFor(endedAtSec, viewStartSec, viewEndSec) - 6} y={16} fontSize={11} fontWeight={600} textAnchor="end" fill="#334155">Trace ended</text>
+        </g>
+      )}
       {hoverSec != null && <line x1={xFor(hoverSec, viewStartSec, viewEndSec)} x2={xFor(hoverSec, viewStartSec, viewEndSec)} y1={4} y2={bottom} stroke="#0ea5e9" strokeWidth={1} />}
       <g data-testid="time-axis">
         {ticks.map((s, i) => (

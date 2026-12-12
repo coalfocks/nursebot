@@ -12,7 +12,7 @@ export const FIXTURE_CONFIGS: Record<string, AuthorConfig> = {
   'stage-1': defaultConfig({
     seed: 1101, stageDurationSec: 2400,
     fhr: { baselineBpm: 140, variability: 'moderate' },
-    contractions: { firstStartSec: 60, intervalSec: 180, durationSec: 80, peakMmHg: 65, restingToneMmHg: 10, count: null },
+    contractions: { firstStartSec: 60, intervalSec: 180, durationSec: 80, peakActivity: 65, restingActivity: 10, count: null },
     events: [
       { id: 's1-acc', kind: 'acceleration', startSec: 20, durationSec: 40, amplitudeBpm: 18 },
       { id: 's1-late1', kind: 'late_decel', startSec: 0, durationSec: 100, amplitudeBpm: 30, contractionIndex: 4 },
@@ -25,7 +25,7 @@ export const FIXTURE_CONFIGS: Record<string, AuthorConfig> = {
     seed: 2202, stageDurationSec: 1800,
     fhr: { baselineBpm: 150, variability: 'minimal' },
     maternal: { baselineBpm: 104, variabilityBpm: 8 },
-    contractions: { firstStartSec: 45, intervalSec: 120, durationSec: 70, peakMmHg: 80, restingToneMmHg: 12, count: null },
+    contractions: { firstStartSec: 45, intervalSec: 120, durationSec: 70, peakActivity: 80, restingActivity: 12, count: null },
     events: [
       { id: 's2-var1', kind: 'variable_decel', startSec: 0, durationSec: 60, amplitudeBpm: 60, contractionIndex: 2 },
       { id: 's2-var2', kind: 'variable_decel', startSec: 0, durationSec: 75, amplitudeBpm: 70, contractionIndex: 4 },

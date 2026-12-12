@@ -66,7 +66,7 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
         <>
           <div className="grid gap-4 rounded-md border border-slate-200 p-4 md:grid-cols-2">
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.enabled} onChange={(e) => set({ enabled: e.target.checked })} />Show the Monitoring tab for this stage</label>
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.fetalChannelsEnabled} onChange={(e) => set({ fetalChannelsEnabled: e.target.checked })} />Fetal channels on (FHR and contraction strip). Turn off for postpartum rooms.</label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.fetalChannelsEnabled} onChange={(e) => set({ fetalChannelsEnabled: e.target.checked })} />Fetal channels on (FHR and external TOCO strip). Turn off for postpartum rooms; maternal pulse stays.</label>
             <NumberInput label="Stage length (seconds)" value={draft.stageDurationSec} onChange={(n) => set({ stageDurationSec: n })} />
             <NumberInput label="Seed (same seed = same tracing for every learner)" value={draft.seed} onChange={(n) => set({ seed: n })} />
             <NumberInput label="Maternal pulse baseline (bpm)" value={draft.maternal.baselineBpm} onChange={(n) => set({ maternal: { ...draft.maternal, baselineBpm: n } })} />
@@ -87,14 +87,14 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
 
               <fieldset className="rounded-md border border-slate-200 p-4">
                 <legend className="px-1 text-sm font-semibold text-slate-800">Contractions</legend>
-                <label className="mb-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.contractions != null} onChange={(e) => set({ contractions: e.target.checked ? { firstStartSec: 90, intervalSec: 240, durationSec: 90, peakMmHg: 60, restingToneMmHg: 10, count: null } : null })} />Contractions in this stage</label>
+                <label className="mb-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.contractions != null} onChange={(e) => set({ contractions: e.target.checked ? { firstStartSec: 90, intervalSec: 240, durationSec: 90, peakActivity: 60, restingActivity: 10, count: null } : null })} />Contractions in this stage</label>
                 {draft.contractions && (
                   <div className="grid gap-4 md:grid-cols-3">
                     <NumberInput label="First starts at (s)" value={draft.contractions.firstStartSec} onChange={(n) => set({ contractions: { ...draft.contractions!, firstStartSec: n } })} />
                     <NumberInput label="Every (s, start to start)" value={draft.contractions.intervalSec} onChange={(n) => set({ contractions: { ...draft.contractions!, intervalSec: n } })} />
                     <NumberInput label="Each lasts (s)" value={draft.contractions.durationSec} onChange={(n) => set({ contractions: { ...draft.contractions!, durationSec: n } })} />
-                    <NumberInput label="Peak above rest (mmHg)" value={draft.contractions.peakMmHg} onChange={(n) => set({ contractions: { ...draft.contractions!, peakMmHg: n } })} />
-                    <NumberInput label="Resting tone (mmHg)" value={draft.contractions.restingToneMmHg} onChange={(n) => set({ contractions: { ...draft.contractions!, restingToneMmHg: n } })} />
+                    <NumberInput label="Peak above rest (relative activity)" value={draft.contractions.peakActivity} onChange={(n) => set({ contractions: { ...draft.contractions!, peakActivity: n } })} />
+                    <NumberInput label="Resting level (relative activity)" value={draft.contractions.restingActivity} onChange={(n) => set({ contractions: { ...draft.contractions!, restingActivity: n } })} />
                     <Field label="Count (blank = whole stage)"><input type="number" className={inputCls} value={draft.contractions.count ?? ''} onChange={(e) => set({ contractions: { ...draft.contractions!, count: e.target.value === '' ? null : Number(e.target.value) } })} /></Field>
                   </div>
                 )}
@@ -137,7 +137,7 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
                 <div key={g.id} className="grid items-end gap-3 rounded border border-slate-100 bg-slate-50 p-3 md:grid-cols-4" data-testid="gap-row">
                   <Field label={`Gap ${i + 1} channel`}>
                     <select className={inputCls} value={g.channel} onChange={(e) => setGap(g.id, { channel: e.target.value as GapChannel })}>
-                      {draft.fetalChannelsEnabled && <><option value="fhr">Fetal heart rate</option><option value="toco">Contractions (TOCO)</option></>}
+                      {draft.fetalChannelsEnabled && <><option value="fhr">Fetal heart rate</option><option value="toco">Contractions (external TOCO)</option></>}
                       <option value="maternal">Maternal pulse</option>{draft.fetalChannelsEnabled && <option value="all">All channels</option>}
                     </select>
                   </Field>

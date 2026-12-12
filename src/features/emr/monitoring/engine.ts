@@ -134,8 +134,8 @@ export function sampleStage(config: AuthorConfig, fromSec: number, toSec: number
       if (inGap(config, 'toco', t)) toco.push(null);
       else {
         const p = config.contractions;
-        let pressure = p ? p.restingToneMmHg : 8;
-        if (p) for (const c of contractions) { const u = (t - c.startSec) / p.durationSec; if (u > 0 && u < 1) pressure += p.peakMmHg * contractionShape(u); }
+        let pressure = p ? p.restingActivity : 8;
+        if (p) for (const c of contractions) { const u = (t - c.startSec) / p.durationSec; if (u > 0 && u < 1) pressure += p.peakActivity * contractionShape(u); }
         pressure += 0.8 * fractalNoise(config.seed, 'toco', t, [[9, 0.6], [2.5, 0.4]]);
         toco.push(Math.round(clamp(pressure, 0, 120)));
       }
@@ -159,8 +159,10 @@ export function buildLearnerWindow(config: AuthorConfig, nowSec: number, request
   const now = Math.max(0, Math.floor(nowSec));
   const to = Math.min(Math.floor(request.toSec), now, config.stageDurationSec);
   const from = Math.max(0, Math.floor(request.fromSec), to - MAX_WINDOW_SEC);
-  if (!config.enabled || to < from) return { fromSec: from, toSec: from, stepSec: 1, fhr: [], toco: [], maternal: [] };
-  return sampleStage(config, from, to, 1);
+  // Only revealed once it has happened: before the end nothing tells a learner how long the stage is.
+  const ended = now >= config.stageDurationSec ? { traceEndedAtSec: config.stageDurationSec } : {};
+  if (!config.enabled || to < from) return { fromSec: from, toSec: from, stepSec: 1, fhr: [], toco: [], maternal: [], ...ended };
+  return { ...sampleStage(config, from, to, 1), ...ended };
 }
 
 export function createLocalLearnerSource(getConfig: () => AuthorConfig, clock: AttemptClock): LearnerMonitoringSource {

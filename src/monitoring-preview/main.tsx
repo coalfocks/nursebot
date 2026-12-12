@@ -8,6 +8,7 @@ import { validateConfig } from '../features/emr/monitoring/config';
 import type { AuthorConfig } from '../features/emr/monitoring/types';
 import type { Profile } from '../lib/roles';
 import { FIXTURE_CONFIGS, PREVIEW_STAGES } from './fixtures';
+import { STAGE_KEY, migrateLegacy, readStoredStage } from './previewState';
 
 // Authoring is code-split: a learner session never downloads it.
 const MonitoringAuthoring = lazy(() => import('../features/emr/monitoring/MonitoringAuthoring'));
@@ -15,10 +16,9 @@ const MonitoringAuthoring = lazy(() => import('../features/emr/monitoring/Monito
 type Role = 'student' | 'school_admin' | 'super_admin';
 const ROLE_LABELS: Record<Role, string> = { student: 'Learner', school_admin: 'School admin', super_admin: 'Super Admin' };
 const CONFIG_KEY = (stage: string) => `emr-monitoring-preview:config:${stage}`;
-
 // Stand-in for the server. Production keeps configs server-side and answers learners through a clamped RPC.
 const readConfig = (stage: string): AuthorConfig => {
-  try { const raw = localStorage.getItem(CONFIG_KEY(stage)); if (raw) return JSON.parse(raw) as AuthorConfig; } catch { /* fall back to the fixture */ }
+  try { const raw = localStorage.getItem(CONFIG_KEY(stage)); if (raw) return migrateLegacy(JSON.parse(raw) as AuthorConfig); } catch { /* fall back to the fixture */ }
   return FIXTURE_CONFIGS[stage];
 };
 
@@ -31,12 +31,13 @@ function useHashRoute() {
 function App() {
   const [role, setRole] = useState<Role>(() => (localStorage.getItem('emr-monitoring-preview:role') as Role) || 'student');
   const [hash, go] = useHashRoute();
-  const [stage, setStage] = useState(PREVIEW_STAGES[0].id);
+  const [stage, setStageState] = useState(() => readStoredStage(localStorage, PREVIEW_STAGES));
   const [version, setVersion] = useState(0);
   const profile = useMemo(() => ({ id: `preview-${role}`, role } as unknown as Profile), [role]);
   const attemptId = `preview-attempt-${stage}`;
   const clock = useMemo(() => createAttemptClock(attemptId, localStorage), [attemptId]);
   const source = useMemo(() => createLocalLearnerSource(() => readConfig(stage), clock), [stage, clock]);
+  const setStage = (id: string) => { localStorage.setItem(STAGE_KEY, id); setStageState(id); };
   const pickRole = (r: Role) => { localStorage.setItem('emr-monitoring-preview:role', r); setRole(r); };
   const loadConfig = useCallback(async (s: string) => structuredClone(readConfig(s)), []);
   const saveConfig = useCallback(async (s: string, c: AuthorConfig) => {

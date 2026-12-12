@@ -26,7 +26,7 @@ export const defaultConfig = (overrides: Partial<AuthorConfig> = {}): AuthorConf
   stageDurationSec: 1800,
   fhr: { baselineBpm: 140, variability: 'moderate' },
   maternal: { baselineBpm: 84, variabilityBpm: 6 },
-  contractions: { firstStartSec: 90, intervalSec: 240, durationSec: 90, peakMmHg: 60, restingToneMmHg: 10, count: null },
+  contractions: { firstStartSec: 90, intervalSec: 240, durationSec: 90, peakActivity: 60, restingActivity: 10, count: null },
   events: [],
   gaps: [],
   ...overrides,
@@ -59,8 +59,8 @@ export function validateConfig(config: AuthorConfig): string[] {
     if (!inRange(c.durationSec, 30, 180)) errors.push('Contraction length must be 30 to 180 seconds.');
     if (!inRange(c.intervalSec, 60, 900)) errors.push('Contraction interval must be 60 to 900 seconds.');
     else if (inRange(c.durationSec, 30, 180) && c.intervalSec < c.durationSec + 15) errors.push('Contraction interval must be at least 15 seconds longer than the contraction.');
-    if (!inRange(c.peakMmHg, 10, 100)) errors.push('Contraction peak must be 10 to 100 mmHg.');
-    if (!inRange(c.restingToneMmHg, 0, 30)) errors.push('Resting tone must be 0 to 30 mmHg.');
+    if (!inRange(c.peakActivity, 10, 100)) errors.push('Contraction peak must be 10 to 100 relative units.');
+    if (!inRange(c.restingActivity, 0, 30)) errors.push('Resting level must be 0 to 30 relative units.');
     if (c.count != null && (!Number.isInteger(c.count) || c.count < 1 || c.count > 500)) errors.push('Contraction count must be 1 to 500, or blank for the whole stage.');
   }
   const seen = new Set<string>();

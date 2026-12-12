@@ -26,8 +26,8 @@ describe('signal engine', () => {
     expect(range(marked)).toBeGreaterThan(range(mod));
     expect(range(mod)).toBeGreaterThan(range(sampleStage(defaultConfig({ fhr: { baselineBpm: 140, variability: 'minimal' } }), 0, 599)));
   });
-  it('places contractions on schedule and TOCO peaks at the configured pressure', () => {
-    const c = defaultConfig({ contractions: { firstStartSec: 60, intervalSec: 200, durationSec: 100, peakMmHg: 70, restingToneMmHg: 10, count: 3 } });
+  it('places contractions on schedule and TOCO peaks at the configured relative activity', () => {
+    const c = defaultConfig({ contractions: { firstStartSec: 60, intervalSec: 200, durationSec: 100, peakActivity: 70, restingActivity: 10, count: 3 } });
     expect(listContractions(c).map((x) => x.startSec)).toEqual([60, 260, 460]);
     const w = sampleStage(c, 0, 700);
     const peak = Math.max(...(w.toco as number[]));
@@ -36,7 +36,7 @@ describe('signal engine', () => {
     expect(w.toco[100]).toBeGreaterThan(40);
   });
   it('a late decel nadir follows the contraction peak; an early decel nadir coincides with it', () => {
-    const base = defaultConfig({ fhr: { baselineBpm: 140, variability: 'absent' }, contractions: { firstStartSec: 100, intervalSec: 300, durationSec: 100, peakMmHg: 60, restingToneMmHg: 10, count: null } });
+    const base = defaultConfig({ fhr: { baselineBpm: 140, variability: 'absent' }, contractions: { firstStartSec: 100, intervalSec: 300, durationSec: 100, peakActivity: 60, restingActivity: 10, count: null } });
     const nadirAt = (kind: 'late_decel' | 'early_decel') => {
       const c: AuthorConfig = { ...base, events: [{ id: 'e', kind, startSec: 0, durationSec: 80, amplitudeBpm: 30, contractionIndex: 0 }] };
       const w = sampleStage(c, 0, 400); const min = Math.min(...(w.fhr as number[]));
@@ -86,6 +86,17 @@ describe('learner boundary', () => {
     const meta = createLocalLearnerSource(() => config, { attemptId: 'a', elapsedSec: () => 10 }).getMeta();
     return expect(meta).resolves.toEqual({ enabled: true, fetalChannelsEnabled: true });
   });
+  it('only says the trace ended once the clock has passed the end of the stage', () => {
+    const c = defaultConfig({ stageDurationSec: 1800 });
+    expect(buildLearnerWindow(c, 1799, { fromSec: 1200, toSec: 1799 }).traceEndedAtSec).toBeUndefined();
+    const atEnd = buildLearnerWindow(c, 1800, { fromSec: 1200, toSec: 1800 });
+    expect(atEnd.traceEndedAtSec).toBe(1800); expect(atEnd.toSec).toBe(1800);
+    // 42:24 into a 30-minute stage: the view asks for 1944-2544, nothing was recorded there, but the learner is told where the trace stopped.
+    const past = buildLearnerWindow(c, 2544, { fromSec: 1944, toSec: 2544 });
+    expect(past.traceEndedAtSec).toBe(1800); expect(past.fhr).toEqual([]);
+    const lastSamples = buildLearnerWindow(c, 2544, { fromSec: 1200, toSec: 1800 });
+    expect(lastSamples.toSec).toBe(1800); expect(lastSamples.fhr).toHaveLength(601);
+  });
   it('caps window size and returns nothing when disabled', () => {
     expect(buildLearnerWindow({ ...config, stageDurationSec: 14400 }, 14000, { fromSec: 0, toSec: 14000 }).fhr.length).toBeLessThanOrEqual(1801);
     expect(buildLearnerWindow({ ...config, enabled: false }, 300, { fromSec: 0, toSec: 300 }).fhr).toEqual([]);
@@ -127,7 +138,7 @@ describe('config validation', () => {
       { id: 'b', kind: 'variable_decel', startSec: 150, durationSec: 60, amplitudeBpm: 40 } ] });
     expect(validateConfig(overlap).join(' ')).toMatch(/overlaps/);
     expect(validateConfig(defaultConfig({ events: [{ id: 'a', kind: 'late_decel', startSec: 1750, durationSec: 120, amplitudeBpm: 30 }] })).join(' ')).toMatch(/inside the stage/);
-    expect(validateConfig(defaultConfig({ contractions: { firstStartSec: 0, intervalSec: 100, durationSec: 100, peakMmHg: 50, restingToneMmHg: 10, count: null } })).join(' ')).toMatch(/15 seconds longer/);
+    expect(validateConfig(defaultConfig({ contractions: { firstStartSec: 0, intervalSec: 100, durationSec: 100, peakActivity: 50, restingActivity: 10, count: null } })).join(' ')).toMatch(/15 seconds longer/);
     expect(validateConfig(defaultConfig({ events: [{ id: 'a', kind: 'early_decel', startSec: 0, durationSec: 80, amplitudeBpm: 20, contractionIndex: 99 }] })).join(' ')).toMatch(/does not exist/);
     expect(validateConfig(defaultConfig({ gaps: [{ id: 'g', channel: 'fhr', startSec: 1790, durationSec: 60 }] })).join(' ')).toMatch(/Signal gap 1/);
   });
