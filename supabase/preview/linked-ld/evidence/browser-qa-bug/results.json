@@ -1,0 +1,20 @@
+{
+ "expect": "bug",
+ "gateway": "http://127.0.0.1:55665",
+ "at": "2026-12-12T21:48:44.711Z",
+ "results": [
+  {
+   "name": "BUG REPRODUCED: \"Sign a note\" is enabled on the completed Stage A tab",
+   "ok": true
+  },
+  {
+   "name": "BUG REPRODUCED: the click wrote a signed note into open Stage B",
+   "ok": true,
+   "detail": {
+    "bNotes": 1,
+    "aNotes": 0,
+    "out": "Server answer: {\"id\":8,\"state\":\"signed\",\"recorded\":true,\"elapsed_sec\":0}"
+   }
+  }
+ ]
+}
