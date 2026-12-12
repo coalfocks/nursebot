@@ -23,14 +23,19 @@ export const psql = async (sql: string): Promise<string> => {
   return new TextDecoder().decode(r.stdout).trim();
 };
 
-export const model = { calls: 0, delayMs: 0, fail: false, badEvidence: false, mdmMaxTokens: [] as number[] };
+export const model = { calls: 0, delayMs: 0, fail: false, badEvidence: false, mdmMaxTokens: [] as number[], followPacket: false, zeros: false };
 const learnerIds = CONTROL.events.filter((e) => e.event_type === 'student_message').map((e) => e.event_id);
-const component = (score: number | null, feedback: string, evidence: string[]) => ({ score, feedback, evidence_event_ids: evidence, not_scored_reason: null });
+const component = (score: number | null, feedback: string, evidence: string[]) => model.zeros && !feedback.startsWith('Brief') && score !== null
+  ? { score: 0, feedback: 'No learner action is recorded for this component.', evidence_event_ids: [], not_scored_reason: null }
+  : { score, feedback, evidence_event_ids: evidence, not_scored_reason: null };
 const modelContent = (user: string) => {
-  if (user.includes('COMMUNICATION SECTION')) return { communication_breakdown: { focused_information_gathering: component(2, 'Asked for vitals and glucose.', [learnerIds[0]]), closed_loop_team_communication: component(2, 'Asked to be called with the recheck.', [learnerIds[1]]), efficiency_deduction: component(0, 'No deduction.', []) }, learning_objectives: 'Recognized and treated hypoglycemia.' };
-  if (user.includes('MEDICAL DECISION-MAKING SECTION')) return { clinical_reasoning_breakdown: { orders_monitoring_quality: component(2, 'Treated and planned a recheck.', [learnerIds[1]]), clinical_reasoning_documentation: component(1, 'Brief note.', [learnerIds[1]]), safety_deduction: component(0, 'No safety concern.', []) }, safety_result: { level: 'none', action: 'none', rationale: 'No unsafe action recorded.', evidence_event_ids: [] }, recommendations: ['Reassess after treatment.'] };
+  // followPacket: cite events that are really in the packet the function sent (QA of what reaches the scorer), instead of the fixed CONTROL ids.
+  const ids = model.followPacket ? [...user.matchAll(/^((?:chat|note|order|action|assignment-note|pm|lab|vital):?[^\s|]*) \| /gm)].map((m) => m[1]) : [];
+  const ev = ids.length ? [ids[0], ids[ids.length - 1]] : learnerIds;
+  if (user.includes('COMMUNICATION SECTION')) return { communication_breakdown: { focused_information_gathering: component(2, 'Asked for vitals and glucose.', [ev[0]]), closed_loop_team_communication: component(2, 'Asked to be called with the recheck.', [ev[1]]), efficiency_deduction: component(0, 'No deduction.', []) }, learning_objectives: 'Recognized and treated hypoglycemia.' };
+  if (user.includes('MEDICAL DECISION-MAKING SECTION')) return { clinical_reasoning_breakdown: { orders_monitoring_quality: component(2, 'Treated and planned a recheck.', [ev[1]]), clinical_reasoning_documentation: component(1, 'Brief note.', [ev[1]]), safety_deduction: component(0, 'No safety concern.', []) }, safety_result: { level: 'none', action: 'none', rationale: 'No unsafe action recorded.', evidence_event_ids: [] }, recommendations: ['Reassess after treatment.'] };
   if (model.badEvidence) return { strengths: [{ text: 'Checked glucose before treating.', evidence_event_ids: ['chat:does-not-exist'] }, { text: 'Treated promptly with dextrose.', evidence_event_ids: ['chat:does-not-exist'] }], improvements: [{ text: 'State a monitoring plan explicitly.', evidence_event_ids: ['chat:does-not-exist'] }, { text: 'Document the reassessment time.', evidence_event_ids: ['chat:does-not-exist'] }] };
-  return { strengths: [{ text: 'Checked glucose before treating.', evidence_event_ids: [learnerIds[0]] }, { text: 'Treated promptly with dextrose.', evidence_event_ids: [learnerIds[1]] }], improvements: [{ text: 'State a monitoring plan explicitly.', evidence_event_ids: [learnerIds[1]] }, { text: 'Document the reassessment time.', evidence_event_ids: [learnerIds[1]] }] };
+  return { strengths: [{ text: 'Checked glucose before treating.', evidence_event_ids: [ev[0]] }, { text: 'Treated promptly with dextrose.', evidence_event_ids: [ev[1]] }], improvements: [{ text: 'State a monitoring plan explicitly.', evidence_event_ids: [ev[1]] }, { text: 'Document the reassessment time.', evidence_event_ids: [ev[1]] }] };
 };
 
 type Handler = (req: Request) => Response | Promise<Response>;
