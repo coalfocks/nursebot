@@ -32,6 +32,7 @@ import StudentWalkthroughVideos from './pages/StudentWalkthroughVideos';
 import StudentLearningGate from './components/StudentLearningGate';
 import AdminAnalytics from './pages/AdminAnalytics';
 import AdminUsers from './pages/AdminUsers';
+import AdminFeedbackPrompts from './pages/AdminFeedbackPrompts';
 import ErrorBoundary from './components/ErrorBoundary';
 import { hasAdminAccess, isStudent, isSuperAdmin, isTestUser } from './lib/roles';
 
@@ -245,6 +246,10 @@ function App() {
         <Route
           path="/superadmin/users"
           element={user?.id && superAdmin ? <AdminUsers /> : <Navigate to="/dashboard" replace />}
+        />
+        <Route
+          path="/superadmin/feedback-prompts"
+          element={user?.id && superAdmin ? <AdminFeedbackPrompts /> : <Navigate to="/dashboard" replace />}
         />
         <Route
           path="/admin/walkthrough-videos"
