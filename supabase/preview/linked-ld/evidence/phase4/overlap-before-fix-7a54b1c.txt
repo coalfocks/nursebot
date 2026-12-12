@@ -1,0 +1,152 @@
+migration: git show 7a54b1c:supabase/migrations/20261212200000_linked_case_runs_carry_forward.sql (d0f632b15b005dcd)
+  info: S1/A: wait=done abandon/complete/retry [{"abandoned": true}, {"changed": true, "completed": true, "frozen_sha": "6b7ee5d111581fc1a708858d80ecf1e0be4b035df96af0b7eb8b0c87b6741642", "frozen_rows": 1, "run_completed": false}, {"changed": false, "completed": true, "frozen_sha": "6b7ee5d111581fc1a708858d80ecf1e0be4b035df96af0b7eb8b0c87b6741642", "frozen_rows": 1}]
+  info: S1/A: final {"run": "abandoned", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}
+  FAIL: S1/A: the complete waits behind the uncommitted abandon (it does not read a stale "active")
+  ok: S1/A: no error, no deadlock, no lock timeout
+  FAIL: S1/A: abandon reports abandoned + changed
+  FAIL: S1/A: the waiting complete is rejected cleanly (run_not_active)
+  FAIL: S1/A: a later retry of that complete is rejected too
+  ok: S1/A: run ends ABANDONED (stage A complete never flips it)
+  FAIL: S1/A: stage A: no freeze row, assignment NOT finalised (still in_progress)
+  FAIL: S1/A: earlier frozen hashes and the ledger are unchanged
+  info: S1/B: wait=done abandon/complete/retry [{"abandoned": true}, {"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": false}, {"changed": false, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0}]
+  info: S1/B: final {"run": "abandoned", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}
+  FAIL: S1/B: the complete waits behind the uncommitted abandon (it does not read a stale "active")
+  ok: S1/B: no error, no deadlock, no lock timeout
+  FAIL: S1/B: abandon reports abandoned + changed
+  FAIL: S1/B: the waiting complete is rejected cleanly (run_not_active)
+  FAIL: S1/B: a later retry of that complete is rejected too
+  ok: S1/B: run ends ABANDONED (stage B complete never flips it)
+  FAIL: S1/B: stage B: no freeze row, assignment NOT finalised (still in_progress)
+  FAIL: S1/B: earlier frozen hashes and the ledger are unchanged
+  info: S1/C: wait=blocked abandon/complete/retry [{"abandoned": true}, {"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": true}, {"changed": false, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0}]
+  info: S1/C: final {"run": "completed", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}
+  ok: S1/C: the complete waits behind the uncommitted abandon (it does not read a stale "active")
+  ok: S1/C: no error, no deadlock, no lock timeout
+  FAIL: S1/C: abandon reports abandoned + changed
+  FAIL: S1/C: the waiting complete is rejected cleanly (run_not_active)
+  FAIL: S1/C: a later retry of that complete is rejected too
+  FAIL: S1/C: run ends ABANDONED (stage C complete never flips it)
+  FAIL: S1/C: stage C: no freeze row, assignment NOT finalised (still in_progress)
+  FAIL: S1/C: earlier frozen hashes and the ledger are unchanged
+  info: S2/A: wait=done complete/abandon [{"changed": true, "completed": true, "frozen_sha": "5df8330cec89266799233336f39b7d67c64de99ee8f4081822845227e6743e46", "frozen_rows": 1, "run_completed": false}, {"abandoned": true}]
+  info: S2/A: final {"run": "abandoned", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}
+  FAIL: S2/A: the abandon waits behind the uncommitted complete
+  ok: S2/A: no error, no deadlock, no lock timeout
+  ok: S2/A: the complete commits
+  ok: S2/A: stage frozen and its assignment completed
+  FAIL: S2/A: then the abandon applies: run abandoned, the completed stage stays frozen, no later stage opened
+  info: S2/B: wait=done complete/abandon [{"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": false}, {"abandoned": true}]
+  info: S2/B: final {"run": "abandoned", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}
+  FAIL: S2/B: the abandon waits behind the uncommitted complete
+  ok: S2/B: no error, no deadlock, no lock timeout
+  ok: S2/B: the complete commits
+  ok: S2/B: stage frozen and its assignment completed
+  FAIL: S2/B: then the abandon applies: run abandoned, the completed stage stays frozen, no later stage opened
+  info: S2/C: wait=blocked complete/abandon [{"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": true}, {"abandoned": false}]
+  info: S2/C: final {"run": "completed", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}
+  ok: S2/C: the abandon waits behind the uncommitted complete
+  ok: S2/C: no error, no deadlock, no lock timeout
+  ok: S2/C: the complete commits
+  ok: S2/C: stage frozen and its assignment completed
+  FAIL: S2/C: the abandon of a COMPLETED run is rejected (run_completed) and changes nothing
+  FAIL: S2/C: a later abandon is rejected too; finished_at unchanged
+  ok: S3a: rolled-back complete of B: no freeze, assignment in_progress, run active
+  ok: S3a: B then completes normally
+  ok: S3b: rolled-back abandon: run still active, not finished
+  ok: S3b: the run is still completable (C completes, run completed)
+  info: S3c: wait=blocked [{"abandoned": true}, {"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": true}, {"run": "completed", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}]
+  ok: S3c: abandon rolled back -> the waiting complete of C proceeds and completes the run
+  info: S3d: wait=blocked [{"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": true}, {"abandoned": true}, {"run": "abandoned", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "in_progress", "att": "open", "frozen": false}], "finished": true}]
+  ok: S3d: complete rolled back -> the waiting abandon proceeds; C not frozen, its assignment not finalised
+  FAIL: S3e: second abandon = {abandoned: true, changed: false}; finished_at unchanged
+  FAIL: S3e: abandoning another learner's run is rejected (not_your_run)
+  ok: S3f: double complete: one freeze, the second waits and returns the same sha (changed = false)
+  duplicate key value violates unique constraint "linked_case_runs_chain_id_learner_id_run_no_key"
+  info: S4a: wait=blocked [{"run_id": "43675864-41ce-42bb-8798-ba2eab13f077", "run_no": 1, "stage1": {"stage": "A", "opened": true, "status": "open", "created": true, "attempt_id": "b56f7510-61c7-423d-8b09-24b64a72a0ae", "variant_key": null}, "created": true, "started": true}, {"error": "ERROR:  duplicate key value violates unique constraint \"linked_case_runs_chain_id_learner_id_run_no_key\"\nDETAIL:  Key (chain_id, learner_id, run_no)=(c0000004-0000-4000-8000-000000000004, b0000000-0000-4000-8000-000000000212, 1) already exists.\nCONTEXT:  SQL statement \"insert into public.linked_case_runs (chain_id, learner_id, school_id, patient_id, run_no) values (p_chain, uid, prof.school_id, c.patient_id, n) returning *\"\nPL/pgSQL function linked_start_run(uuid) line 12 at SQL statement"}]
+  ok: S4a: the second start waits for the first (serialised per learner + chain)
+  FAIL: S4a: no duplicate-key error (or any error)
+  FAIL: S4a: first creates run 1, second returns the SAME run (created = false)
+  ok: S4a: exactly one run, one active run, one stage-A attempt
+  duplicate key value violates unique constraint "linked_case_runs_chain_id_learner_id_run_no_key"
+  FAIL: S4b: double start after abandon -> exactly one new run (run 2), both callers get it
+  duplicate key value violates unique constraint "linked_case_runs_chain_id_learner_id_run_no_key"
+  info: S4c: round 1 [{"error": "ERROR:  duplicate key value violates unique constraint \"linked_case_runs_chain_id_learner_id_run_no_key\"\nDETAIL:  Key (chain_id, learner_id, run_no)=(c0000004-0000-4000-8000-000000000004, b0000000-0000-4000-8000-000000000213, 1) already exists.\nCONTEXT:  SQL statement \"insert into public.linked_case_runs (chain_id, learner_id, school_id, patient_id, run_no) values (p_chain, uid, prof.school_id, c.patient_id, n) returning *\"\nPL/pgSQL function linked_start_run(uuid) line 12 at SQL statement"}, {"run_id": "b0d12daf-e37a-4744-9f06-8d10ba7cbb5f", "run_no": 1, "stage1": {"stage": "A", "opened": true, "status": "open", "created": true, "attempt_id": "2a311abf-837c-4453-bd03-9b3e1fcb0a98", "variant_key": null}, "created": true, "started": true}]
+  info: S4c: round 2 [{"run_id": "b0d12daf-e37a-4744-9f06-8d10ba7cbb5f", "run_no": 1, "created": false, "started": true}, {"run_id": "b0d12daf-e37a-4744-9f06-8d10ba7cbb5f", "run_no": 1, "created": false, "started": true}]
+  duplicate key value violates unique constraint "linked_case_runs_chain_id_learner_id_run_no_key"
+  info: S4c: round 3 [{"run_id": "589478b5-3c39-4bcb-88da-76c583969010", "run_no": 2, "stage1": {"stage": "A", "opened": true, "status": "open", "created": true, "attempt_id": "b9cd609d-5eae-49f6-99a2-fc55e64ef938", "variant_key": null}, "created": true, "started": true}, {"error": "ERROR:  duplicate key value violates unique constraint \"linked_case_runs_chain_id_learner_id_run_no_key\"\nDETAIL:  Key (chain_id, learner_id, run_no)=(c0000004-0000-4000-8000-000000000004, b0000000-0000-4000-8000-000000000213, 2) already exists.\nCONTEXT:  SQL statement \"insert into public.linked_case_runs (chain_id, learner_id, school_id, patient_id, run_no) values (p_chain, uid, prof.school_id, c.patient_id, n) returning *\"\nPL/pgSQL function linked_start_run(uuid) line 12 at SQL statement"}]
+  duplicate key value violates unique constraint "linked_case_runs_chain_id_learner_id_run_no_key"
+  info: S4c: round 4 [{"run_id": "9a354535-91b4-4560-86f4-8d803aca7e1f", "run_no": 3, "stage1": {"stage": "A", "opened": true, "status": "open", "created": true, "attempt_id": "1878d395-52c8-4f4c-a33a-2d519a6030e7", "variant_key": null}, "created": true, "started": true}, {"error": "ERROR:  duplicate key value violates unique constraint \"linked_case_runs_chain_id_learner_id_run_no_key\"\nDETAIL:  Key (chain_id, learner_id, run_no)=(c0000004-0000-4000-8000-000000000004, b0000000-0000-4000-8000-000000000213, 3) already exists.\nCONTEXT:  SQL statement \"insert into public.linked_case_runs (chain_id, learner_id, school_id, patient_id, run_no) values (p_chain, uid, prof.school_id, c.patient_id, n) returning *\"\nPL/pgSQL function linked_start_run(uuid) line 12 at SQL statement"}]
+  duplicate key value violates unique constraint "linked_case_runs_chain_id_learner_id_run_no_key"
+  info: S4c: round 5 [{"run_id": "ede56bd0-2e63-40a7-8962-0d6e872f507e", "run_no": 4, "stage1": {"stage": "A", "opened": true, "status": "open", "created": true, "attempt_id": "8d9b942e-74a3-44a5-8184-7572a07d9cee", "variant_key": null}, "created": true, "started": true}, {"error": "ERROR:  duplicate key value violates unique constraint \"linked_case_runs_chain_id_learner_id_run_no_key\"\nDETAIL:  Key (chain_id, learner_id, run_no)=(c0000004-0000-4000-8000-000000000004, b0000000-0000-4000-8000-000000000213, 4) already exists.\nCONTEXT:  SQL statement \"insert into public.linked_case_runs (chain_id, learner_id, school_id, patient_id, run_no) values (p_chain, uid, prof.school_id, c.patient_id, n) returning *\"\nPL/pgSQL function linked_start_run(uuid) line 12 at SQL statement"}]
+  duplicate key value violates unique constraint "linked_case_runs_chain_id_learner_id_run_no_key"
+  info: S4c: round 6 [{"run_id": "36ca4caa-fc14-4b38-9f26-ca2c4c046389", "run_no": 5, "stage1": {"stage": "A", "opened": true, "status": "open", "created": true, "attempt_id": "59e9eb16-f9bd-47c6-a0e7-4f6a28887390", "variant_key": null}, "created": true, "started": true}, {"error": "ERROR:  duplicate key value violates unique constraint \"linked_case_runs_chain_id_learner_id_run_no_key\"\nDETAIL:  Key (chain_id, learner_id, run_no)=(c0000004-0000-4000-8000-000000000004, b0000000-0000-4000-8000-000000000213, 5) already exists.\nCONTEXT:  SQL statement \"insert into public.linked_case_runs (chain_id, learner_id, school_id, patient_id, run_no) values (p_chain, uid, prof.school_id, c.patient_id, n) returning *\"\nPL/pgSQL function linked_start_run(uuid) line 12 at SQL statement"}]
+  duplicate key value violates unique constraint "linked_case_runs_chain_id_learner_id_run_no_key"
+  info: S4c: round 7 [{"run_id": "937320c8-7a32-494e-afb2-deed1ba24def", "run_no": 6, "stage1": {"stage": "A", "opened": true, "status": "open", "created": true, "attempt_id": "9fe84df5-6b4c-46ea-8252-4e2f97f00f06", "variant_key": null}, "created": true, "started": true}, {"error": "ERROR:  duplicate key value violates unique constraint \"linked_case_runs_chain_id_learner_id_run_no_key\"\nDETAIL:  Key (chain_id, learner_id, run_no)=(c0000004-0000-4000-8000-000000000004, b0000000-0000-4000-8000-000000000213, 6) already exists.\nCONTEXT:  SQL statement \"insert into public.linked_case_runs (chain_id, learner_id, school_id, patient_id, run_no) values (p_chain, uid, prof.school_id, c.patient_id, n) returning *\"\nPL/pgSQL function linked_start_run(uuid) line 12 at SQL statement"}]
+  duplicate key value violates unique constraint "linked_case_runs_chain_id_learner_id_run_no_key"
+  info: S4c: round 8 [{"error": "ERROR:  duplicate key value violates unique constraint \"linked_case_runs_chain_id_learner_id_run_no_key\"\nDETAIL:  Key (chain_id, learner_id, run_no)=(c0000004-0000-4000-8000-000000000004, b0000000-0000-4000-8000-000000000213, 7) already exists.\nCONTEXT:  SQL statement \"insert into public.linked_case_runs (chain_id, learner_id, school_id, patient_id, run_no) values (p_chain, uid, prof.school_id, c.patient_id, n) returning *\"\nPL/pgSQL function linked_start_run(uuid) line 12 at SQL statement"}, {"run_id": "39861cca-e74c-4248-a7db-d4c98d88aab7", "run_no": 7, "stage1": {"stage": "A", "opened": true, "status": "open", "created": true, "attempt_id": "eab29b07-142c-4120-9cca-de422308da29", "variant_key": null}, "created": true, "started": true}]
+  info: S4c: round 9 [{"run_id": "39861cca-e74c-4248-a7db-d4c98d88aab7", "run_no": 7, "created": false, "started": true}, {"run_id": "39861cca-e74c-4248-a7db-d4c98d88aab7", "run_no": 7, "created": false, "started": true}]
+  duplicate key value violates unique constraint "linked_case_runs_chain_id_learner_id_run_no_key"
+  info: S4c: round 10 [{"error": "ERROR:  duplicate key value violates unique constraint \"linked_case_runs_chain_id_learner_id_run_no_key\"\nDETAIL:  Key (chain_id, learner_id, run_no)=(c0000004-0000-4000-8000-000000000004, b0000000-0000-4000-8000-000000000213, 8) already exists.\nCONTEXT:  SQL statement \"insert into public.linked_case_runs (chain_id, learner_id, school_id, patient_id, run_no) values (p_chain, uid, prof.school_id, c.patient_id, n) returning *\"\nPL/pgSQL function linked_start_run(uuid) line 12 at SQL statement"}, {"run_id": "7f980ce9-dd30-4a1f-a256-ee92cb20fcec", "run_no": 8, "stage1": {"stage": "A", "opened": true, "status": "open", "created": true, "attempt_id": "15a71c21-ec61-470c-a53e-97b0e2d5c557", "variant_key": null}, "created": true, "started": true}]
+  info: S4c: round 11 [{"run_id": "7f980ce9-dd30-4a1f-a256-ee92cb20fcec", "run_no": 8, "created": false, "started": true}, {"run_id": "7f980ce9-dd30-4a1f-a256-ee92cb20fcec", "run_no": 8, "created": false, "started": true}]
+  duplicate key value violates unique constraint "linked_case_runs_chain_id_learner_id_run_no_key"
+  info: S4c: round 12 [{"run_id": "85d449f8-21c7-4890-9c66-8675e1c31a08", "run_no": 9, "stage1": {"stage": "A", "opened": true, "status": "open", "created": true, "attempt_id": "1f109162-3731-4160-93aa-f7b128315815", "variant_key": null}, "created": true, "started": true}, {"error": "ERROR:  duplicate key value violates unique constraint \"linked_case_runs_chain_id_learner_id_run_no_key\"\nDETAIL:  Key (chain_id, learner_id, run_no)=(c0000004-0000-4000-8000-000000000004, b0000000-0000-4000-8000-000000000213, 9) already exists.\nCONTEXT:  SQL statement \"insert into public.linked_case_runs (chain_id, learner_id, school_id, patient_id, run_no) values (p_chain, uid, prof.school_id, c.patient_id, n) returning *\"\nPL/pgSQL function linked_start_run(uuid) line 12 at SQL statement"}]
+  duplicate key value violates unique constraint "linked_case_runs_chain_id_learner_id_run_no_key"
+  info: S4c: round 13 [{"run_id": "0b655e95-9e23-449c-a5f0-79b8721af3c2", "run_no": 10, "stage1": {"stage": "A", "opened": true, "status": "open", "created": true, "attempt_id": "6f10db3d-0f69-4fde-b985-6a4cdf540421", "variant_key": null}, "created": true, "started": true}, {"error": "ERROR:  duplicate key value violates unique constraint \"linked_case_runs_chain_id_learner_id_run_no_key\"\nDETAIL:  Key (chain_id, learner_id, run_no)=(c0000004-0000-4000-8000-000000000004, b0000000-0000-4000-8000-000000000213, 10) already exists.\nCONTEXT:  SQL statement \"insert into public.linked_case_runs (chain_id, learner_id, school_id, patient_id, run_no) values (p_chain, uid, prof.school_id, c.patient_id, n) returning *\"\nPL/pgSQL function linked_start_run(uuid) line 12 at SQL statement"}]
+  duplicate key value violates unique constraint "linked_case_runs_chain_id_learner_id_run_no_key"
+  info: S4c: round 14 [{"run_id": "2253a70b-0ad5-4b26-832e-682fad917e7b", "run_no": 11, "stage1": {"stage": "A", "opened": true, "status": "open", "created": true, "attempt_id": "a66a92fc-743d-48a7-9c74-840601949963", "variant_key": null}, "created": true, "started": true}, {"error": "ERROR:  duplicate key value violates unique constraint \"linked_case_runs_chain_id_learner_id_run_no_key\"\nDETAIL:  Key (chain_id, learner_id, run_no)=(c0000004-0000-4000-8000-000000000004, b0000000-0000-4000-8000-000000000213, 11) already exists.\nCONTEXT:  SQL statement \"insert into public.linked_case_runs (chain_id, learner_id, school_id, patient_id, run_no) values (p_chain, uid, prof.school_id, c.patient_id, n) returning *\"\nPL/pgSQL function linked_start_run(uuid) line 12 at SQL statement"}]
+  duplicate key value violates unique constraint "linked_case_runs_chain_id_learner_id_run_no_key"
+  info: S4c: round 15 [{"run_id": "e12e272d-4b50-4a7b-b661-34b2cda7463f", "run_no": 12, "stage1": {"stage": "A", "opened": true, "status": "open", "created": true, "attempt_id": "20717ed9-1e67-4960-82b3-a158037fd049", "variant_key": null}, "created": true, "started": true}, {"error": "ERROR:  duplicate key value violates unique constraint \"linked_case_runs_chain_id_learner_id_run_no_key\"\nDETAIL:  Key (chain_id, learner_id, run_no)=(c0000004-0000-4000-8000-000000000004, b0000000-0000-4000-8000-000000000213, 12) already exists.\nCONTEXT:  SQL statement \"insert into public.linked_case_runs (chain_id, learner_id, school_id, patient_id, run_no) values (p_chain, uid, prof.school_id, c.patient_id, n) returning *\"\nPL/pgSQL function linked_start_run(uuid) line 12 at SQL statement"}]
+  FAIL: S4c: 15 simultaneous start bursts: every round one created + one same run, no errors
+  ok: S4c: run numbers are gapless (no lost/duplicate run_no)
+  info: S5/abandon-commit: wait=done [{"abandoned": true}, {"run_id": "58f9679a-11fc-4d92-baee-4b229e40f2c4", "run_no": 1, "created": false, "started": true}, {"run": "abandoned", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "in_progress", "att": "open", "frozen": false}], "finished": true}]
+  FAIL: S5/abandon-commit: the start waits for the closing transaction; no error
+  FAIL: S5/abandon-commit: after the close commits the start creates a FRESH retake (run 2), never the closing run
+  FAIL: S5/abandon-commit: old run closed coherently, exactly one active run
+  info: S5/abandon-rollback: wait=done [{"abandoned": true}, {"run_id": "7b5c4547-230e-44ec-a5ef-69d4076bdb23", "run_no": 1, "created": false, "started": true}, {"run": "active", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "in_progress", "att": "open", "frozen": false}], "finished": false}]
+  FAIL: S5/abandon-rollback: the start waits for the closing transaction; no error
+  ok: S5/abandon-rollback: after the close rolls back the start returns the still-active run
+  info: S5/complete-C-commit: wait=done [{"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": true}, {"run_id": "69f0e492-c0f0-4e53-9f7e-a9d75336466f", "run_no": 1, "created": false, "started": true}, {"run": "completed", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}]
+  FAIL: S5/complete-C-commit: the start waits for the closing transaction; no error
+  FAIL: S5/complete-C-commit: after the close commits the start creates a FRESH retake (run 2), never the closing run
+  FAIL: S5/complete-C-commit: old run closed coherently, exactly one active run
+  info: S5/complete-C-rollback: wait=done [{"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": true}, {"run_id": "7006faad-74ed-447b-b6c6-21b27121444b", "run_no": 1, "created": false, "started": true}, {"run": "active", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "in_progress", "att": "open", "frozen": false}], "finished": false}]
+  FAIL: S5/complete-C-rollback: the start waits for the closing transaction; no error
+  ok: S5/complete-C-rollback: after the close rolls back the start returns the still-active run
+  info: S5/start-first-abandon: wait=done [{"run_id": "6d58578f-019d-4231-9bbe-00652e1aa93c", "run_no": 1, "created": false, "started": true}, {"abandoned": true}, {"run": "abandoned", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "in_progress", "att": "open", "frozen": false}], "finished": true}]
+  FAIL: S5/start-first-abandon: the start returns the run while it is still active; the close waits for it; no error
+  ok: S5/start-first-abandon: then the close applies normally
+  info: S5/start-first-complete-C: wait=done [{"run_id": "c3a885d5-c57d-427e-927a-20c2547ba24c", "run_no": 1, "created": false, "started": true}, {"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": true}, {"run": "completed", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}]
+  FAIL: S5/start-first-complete-C: the start returns the run while it is still active; the close waits for it; no error
+  ok: S5/start-first-complete-C: then the close applies normally
+  FAIL: S6/abandon: the retake has a new run id, its own stage A and its own ledger
+  ok: S6/abandon: the old run's frozen hashes, attempts and ledger are unchanged by the retake
+  ok: S6/abandon: a write to the old run's stage C is rejected
+  FAIL: S6/abandon: nothing from the old run leaks into the retake
+  FAIL: S6/complete-C: the retake has a new run id, its own stage A and its own ledger
+  ok: S6/complete-C: the old run's frozen hashes, attempts and ledger are unchanged by the retake
+  ok: S6/complete-C: a write to the old run's stage C is rejected
+  FAIL: S6/complete-C: nothing from the old run leaks into the retake
+  ok: S7: record held -> complete waits, then freezes the note (1 row); no deadlock
+  ok: S7: complete held -> record waits, then stage_not_open, nothing written
+  ok: S7: abandon held -> record waits, then run_not_active, nothing written
+  ok: S7: record held -> abandon waits, then applies (note kept)
+  FAIL: S7: record held -> start waits, then returns the active run
+  ok: S7: abandon + start in one transaction vs a record: no deadlock; retake created; the record is rejected
+  FAIL: S7: record + complete C in one transaction vs an abandon: no deadlock; run completed; the abandon is rejected
+  ok: S7: other learners are never serialised behind this learner's lock
+  ok: S7: pg_stat_database reports zero deadlocks in this database
+  info: S8: injected [{"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": true}, {"run": "completed", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}]
+  FAIL: S8: run closed mid-complete -> the guarded C transition rejects cleanly (run_not_active)
+  FAIL: S8: ... and undoes the freeze and the assignment (all or nothing); the run is not completed
+  FAIL: S8: an abandoned run can never be flipped to completed (linked__run_guard)
+  FAIL: S8: a run's binding (learner) never changes
+  FAIL: S9: linked_complete_stage takes advisory(learner, chain) -> run FOR UPDATE through linked__lock_run
+  FAIL: S9: linked_abandon_run takes advisory(learner, chain) -> run FOR UPDATE through linked__lock_run
+  FAIL: S9: linked__record takes advisory(learner, chain) -> run FOR UPDATE through linked__lock_run
+  FAIL: S9: linked__open_stage takes advisory(learner, chain) -> run FOR UPDATE through linked__lock_run
+  FAIL: S9: linked_start_run takes the advisory lock BEFORE the active-run lookup (FOR UPDATE)
+  ok: S9: complete locks the run before the attempt (advisory -> run -> attempt)
+linked-ld overlap suite: done
+ok-count: 42
+fail-count: 55
