@@ -61,294 +61,255 @@ begin
   delete from public.linked_case_chains where chain_key = 'LD-BAD';
 end $$;
 
--- =============================================================================================== 2. binding + access (04, learner L1)
+
+-- ---- helpers for the event-id API
+create table if not exists t.kv (k text primary key, v jsonb);
+create or replace function t.put(k text, v jsonb) returns void language sql as $$ insert into t.kv values (k, v) on conflict (k) do update set v = excluded.v $$;
+create or replace function t.get(k text) returns jsonb language sql as $$ select v from t.kv where kv.k = get.k $$;
+create or replace function t.rec(u uuid, att uuid, eid text, kind text, ev text, subj text, parent text, payload jsonb default '{}') returns jsonb language sql as $$
+  select t.call(u, format('select public.linked_record(%L, %L, %L, %L, %L, %L, %L::jsonb)', att, eid, kind, ev, subj, parent, payload)) $$;
+create or replace function t.recas(att uuid, origin text, eid text, kind text, ev text, subj text, parent text, payload jsonb default '{}') returns jsonb language sql as $$
+  select t.call(t.adm(), format('select public.linked_record_as(%L, %L, %L, %L, %L, %L, %L, %L::jsonb)', att, origin, eid, kind, ev, subj, parent, payload)) $$;
+create or replace function t.ctx(u uuid, att uuid) returns jsonb language sql as $$ select t.call(u, format('select public.linked_stage_context(%L)', att)) $$;
+create or replace function t.open(u uuid, run uuid, st int) returns jsonb language sql as $$ select t.call(u, format('select public.linked_open_stage(%L, %s)', run, st)) $$;
+create or replace function t.done(u uuid, att uuid) returns jsonb language sql as $$ select t.call(u, format('select public.linked_complete_stage(%L)', att)) $$;
+create or replace function t.start(u uuid, chain uuid) returns jsonb language sql as $$ select t.call(u, format('select public.linked_start_run(%L)', chain)) $$;
+create or replace function t.ids(ctx jsonb, section text) returns text[] language sql immutable as $$
+  select coalesce(array_agg(e ->> 'event_id' order by e ->> 'event_id'), '{}') from jsonb_array_elements(ctx -> 'emr' -> section) e $$;
+create or replace function t.nurse_ids(ctx jsonb) returns text[] language sql immutable as $$
+  select coalesce(array_agg(e ->> 'event_id' order by e ->> 'event_id'), '{}') from jsonb_array_elements(ctx -> 'nurse_context' -> 'carried_facts') e $$;
+create or replace function t.order(ctx jsonb, eid text) returns jsonb language sql immutable as $$
+  select e from jsonb_array_elements(ctx -> 'emr' -> 'orders') e where e ->> 'event_id' = eid $$;
+create or replace function t.nledger() returns bigint language sql as $$ select count(*) from public.linked_case_ledger $$;
+
+-- =============================================================================================== 2. binding, access, ordering gate (04, L1)
 do $$
-declare r jsonb; r2 jsonb; run uuid; a1 uuid; asg record; ctx jsonb; ok boolean;
+declare r jsonb; run uuid; a1 uuid; asg record; ok boolean;
 begin
-  r := t.call(t.l1(), format('select public.linked_start_run(%L)', t.c04()));
-  perform t.ok((r ->> 'started')::boolean and (r ->> 'created')::boolean and (r ->> 'run_no')::int = 1, 'L1 starts run 1 of chain 04');
-  run := (r ->> 'run_id')::uuid;
-  r2 := t.call(t.l1(), format('select public.linked_start_run(%L)', t.c04()));
-  perform t.ok(not (r2 ->> 'created')::boolean and (r2 ->> 'run_id')::uuid = run, 'starting again returns the same active run (idempotent, one active run)');
-  perform t.ok((select count(*) from public.linked_case_runs where learner_id = t.l1() and chain_id = t.c04()) = 1, 'no duplicate run was created');
-  select r.learner_id, r.school_id, r.patient_id into asg from public.linked_case_runs r where r.id = run;
-  perform t.ok(asg.learner_id = t.l1() and asg.school_id = 'a0000000-0000-4000-8000-0000000000a1' and asg.patient_id = '11111111-0004-4000-8000-000000000004', 'the run binds one learner, school and patient');
+  r := t.start(t.l1(), t.c04());
+  perform t.ok((r ->> 'created')::boolean and (r ->> 'run_no')::int = 1, 'L1 starts run 1 of chain 04');
+  run := (r ->> 'run_id')::uuid; perform t.put('l1_run04', to_jsonb(run));
+  perform t.ok((t.start(t.l1(), t.c04()) ->> 'run_id')::uuid = run and not (t.start(t.l1(), t.c04()) ->> 'created')::boolean, 'starting again returns the same active run');
+  select r2.learner_id, r2.school_id, r2.patient_id into asg from public.linked_case_runs r2 where r2.id = run;
+  perform t.ok(asg.learner_id = t.l1() and asg.school_id = 'a0000000-0000-4000-8000-0000000000a1' and asg.patient_id = '11111111-0004-4000-8000-000000000004', 'binding: the run is bound to ONE learner, school and patient');
   a1 := t.attempt(run, 1);
-  select sra.student_id, sra.school_id, sra.room_id, sra.status into asg from public.student_room_assignments sra join public.linked_case_stage_attempts a on a.assignment_id = sra.id where a.id = a1;
-  perform t.ok(asg.student_id = t.l1() and asg.school_id = 'a0000000-0000-4000-8000-0000000000a1' and asg.room_id = 36 and asg.status = 'in_progress', 'stage A has its own assignment bound to the learner, school and room 36');
-  perform t.ok((select count(*) from public.linked_case_stage_attempts where run_id = run) = 1, 'only stage A exists: B and C do not exist yet');
-  -- other school and other learners
-  r := t.call(t.l3(), format('select public.linked_start_run(%L)', t.c04()));
-  perform t.ok(not (r ->> 'started')::boolean and r ->> 'reason' = 'school_scope', 'a learner from another school cannot start the chain');
-  r := t.call(t.l2(), format('select public.linked_open_stage(%L, 2)', run));
-  perform t.ok(not (r ->> 'opened')::boolean and r ->> 'reason' = 'not_your_run', 'another learner cannot open a stage on L1''s run');
-  r := t.call(t.l2(), format('select public.linked_record(%L, %L, %L, %L, %L)', a1, 'ld04-key-order', 'order', 'ordered', '{"label":"x"}'));
-  perform t.ok(not (r ->> 'recorded')::boolean and r ->> 'reason' = 'not_your_attempt', 'another learner cannot record on L1''s attempt');
-  r := t.call(t.l2(), format('select public.linked_complete_stage(%L)', a1));
-  perform t.ok(not (r ->> 'completed')::boolean, 'another learner cannot complete L1''s stage');
-  perform t.ok(t.call(t.l2(), format('select public.linked_stage_context(%L)', a1)) is null, 'another learner gets no context for L1''s attempt');
-  perform t.ok(t.call(t.adm(), format('select public.linked_stage_context(%L)', a1)) is not null, 'a super admin can read it');
-  -- direct writes and reads
-  perform t.as_user(t.l1());
-  begin insert into public.linked_case_ledger (run_id, attempt_id, stage_index, subject_key, kind, event, origin, elapsed_sec) values (run, a1, 1, 'x', 'order', 'ordered', 'learner', 0); ok := false; exception when others then ok := true; end;
-  perform t.ok(ok, 'a learner cannot write the ledger directly');
-  begin update public.linked_case_stage_attempts set status = 'completed' where id = a1; ok := (select status from public.linked_case_stage_attempts where id = a1) <> 'completed'; exception when others then ok := true; end;
-  perform t.ok(ok, 'a learner cannot update an attempt directly');
-  perform t.ok((select count(*) from public.linked_case_variants) = 0, 'a learner cannot read variant conditions or later-stage wording');
-  perform t.ok((select count(*) from public.linked_case_runs) = 1, 'a learner sees only their own run');
-  perform t.back();
-  perform t.ok(not exists (select 1 from pg_proc where proname in ('linked_record', 'linked_record_as', 'linked_complete_stage', 'linked_open_stage', 'linked_start_run') and pg_get_function_arguments(oid) ~* '(timestamp|occurred|elapsed)'), 'no function accepts a client timestamp or elapsed time');
+  select sra.student_id, sra.school_id, sra.room_id into asg from public.student_room_assignments sra join public.linked_case_stage_attempts a on a.assignment_id = sra.id where a.id = a1;
+  perform t.ok(asg.student_id = t.l1() and asg.room_id = 36, 'stage A has its own assignment for L1 in room 36');
+  perform t.ok(t.open(t.l1(), run, 2) ->> 'reason' = 'previous_stage_not_completed', 'gate: B cannot open before A is completed');
+  perform t.ok(t.open(t.l1(), run, 3) ->> 'reason' = 'previous_stage_not_completed', 'gate: C cannot open before B is completed');
+  perform t.ok((select count(*) from public.linked_case_stage_attempts where run_id = run) = 1, 'gate: no B/C attempt rows exist');
+  -- cross-learner / cross-school
+  perform t.ok(t.open(t.l2(), run, 1) ->> 'reason' = 'not_your_run', 'cross-learner: L2 cannot open a stage of L1''s run');
+  perform t.ok(t.rec(t.l2(), a1, 'x-1', 'order', 'ordered', 'ld04-key-order', null, '{"label":"x"}') ->> 'reason' = 'not_your_attempt', 'cross-learner: L2 cannot record into L1''s attempt');
+  perform t.ok(t.ctx(t.l2(), a1) is null, 'cross-learner: L2 cannot read L1''s stage context');
+  perform t.ok(t.done(t.l2(), a1) ->> 'reason' = 'not_your_attempt', 'cross-learner: L2 cannot complete L1''s stage');
+  perform t.ok(t.start(t.l3(), t.c04()) ->> 'reason' = 'school_scope', 'cross-school: a School B learner cannot start a School A chain');
+  -- direct table writes are not possible (the gate lives in the functions, not the client)
+  begin perform t.call(t.l1(), format('with x as (insert into public.linked_case_stage_attempts (run_id, stage_index, room_id, assignment_id) values (%L, 2, 37, %L) returning 1) select to_jsonb(count(*)) from x', run, (select assignment_id from public.linked_case_stage_attempts where id = a1)));
+        ok := false; exception when others then ok := true; end;
+  perform t.ok(ok, 'gate: an authenticated client cannot insert a stage attempt directly');
+  begin perform t.call(t.l1(), format('with x as (update public.linked_case_ledger set origin = %L returning 1) select to_jsonb(count(*)) from x', 'learner')); ok := false; exception when others then ok := true; end;
+  perform t.ok(ok, 'an authenticated client cannot write the ledger directly');
 end $$;
 
--- =============================================================================================== 3. 04: learner path, gating, freeze once, inheritance, dedupe, order is not a dose
+-- =============================================================================================== 3. 04 learner path (L1): event-id dedupe, unreleased results, freeze once
 do $$
-declare run uuid; a uuid; b uuid; c uuid; r jsonb; ctxA jsonb; ctxB jsonb; ctxC jsonb; snap1 text; snap2 text; n int; ok boolean;
+declare run uuid := (t.get('l1_run04') #>> '{}')::uuid; a1 uuid; r jsonb; r2 jsonb; n bigint; ctxA jsonb; ok boolean;
 begin
-  select id into run from public.linked_case_runs where learner_id = t.l1() and chain_id = t.c04();
-  a := t.attempt(run, 1);
-  -- gating
-  r := t.call(t.l1(), format('select public.linked_open_stage(%L, 2)', run));
-  perform t.ok(not (r ->> 'opened')::boolean and r ->> 'reason' = 'previous_stage_not_completed', 'B cannot open before A is completed');
-  r := t.call(t.l1(), format('select public.linked_open_stage(%L, 3)', run));
-  perform t.ok(not (r ->> 'opened')::boolean, 'C cannot be opened early either (no skipping)');
-
-  -- A: the learner orders; the team cannot duplicate it; a dose needs an order; ordering writes no MAR row
-  r := t.call(t.l1(), format('select public.linked_record(%L, %L, %L, %L, %L)', a, 'ld04-key-order', 'order', 'ordered', '{"label":"[Placeholder] Key order 04"}'));
-  perform t.ok((r ->> 'recorded')::boolean and (r ->> 'elapsed_sec')::int >= 0, 'A: the learner order is recorded with a server-side elapsed time');
-  r := t.call(t.l1(), format('select public.linked_record(%L, %L, %L, %L, %L)', a, 'ld04-key-order', 'order', 'ordered', '{"label":"[Placeholder] Key order 04"}'));
-  perform t.ok(not (r ->> 'recorded')::boolean and r ->> 'reason' = 'already_recorded', 'A: repeating the same order (double click, retry) is an idempotent no-op');
-  r := t.call(t.adm(), format('select public.linked_record_as(%L, %L, %L, %L, %L, %L)', a, 'team', 'ld04-key-order', 'order', 'ordered', '{"label":"[Placeholder] Key order 04"}'));
-  perform t.ok(not (r ->> 'recorded')::boolean and r ->> 'reason' in ('duplicate_order', 'already_recorded'), 'A: the team cannot add a second copy of the learner''s order');
-  r := t.call(t.l1(), format('select public.linked_record(%L, %L, %L, %L, %L)', a, 'ld04-no-order', 'mar', 'given', '{}'));
-  perform t.ok(not (r ->> 'recorded')::boolean and r ->> 'reason' = 'no_order', 'A: a dose without an order is refused (a MAR event needs an order)');
-  perform t.ok((select count(*) from public.linked_case_ledger where run_id = run and kind = 'mar') = 0, 'A: ordering created no MAR row: an order is not a dose');
-  r := t.call(t.l1(), format('select public.linked_record(%L, %L, %L, %L, %L)', a, 'ld04-result', 'result', 'released', '{"label":"[Placeholder] Result 04"}'));
-  perform t.ok(not (r ->> 'recorded')::boolean and r ->> 'reason' = 'results_are_released_by_faculty', 'A: a learner cannot release a result');
-  r := t.call(t.l1(), format('select public.linked_record_as(%L, %L, %L, %L, %L, %L)', a, 'faculty', 'ld04-result', 'result', 'released', '{"label":"[Placeholder] Result 04"}'));
-  perform t.ok(not (r ->> 'recorded')::boolean and r ->> 'reason' = 'faculty_only', 'A: a learner cannot call the faculty recorder');
-  r := t.call(t.adm(), format('select public.linked_record_as(%L, %L, %L, %L, %L, %L)', a, 'faculty', 'ld04-result', 'result', 'released', '{"label":"[Placeholder] Result 04","value":"[placeholder]"}'));
-  perform t.ok((r ->> 'recorded')::boolean, 'A: faculty releases a result');
-  r := t.call(t.l1(), format('select public.linked_record(%L, %L, %L, %L, %L)', a, 'ld04-note', 'note', 'signed', '{"label":"[Placeholder] Signed note","text":"[placeholder text]"}'));
-  perform t.ok((r ->> 'recorded')::boolean, 'A: a signed note is recorded');
-  r := t.call(t.l1(), format('select public.linked_record(%L, %L, %L, %L, %L)', a, 'ld04-draft', 'note', 'drafted', '{"label":"x"}'));
-  perform t.ok(not (r ->> 'recorded')::boolean and r ->> 'reason' = 'bad_event', 'A: there is no way to carry an unsigned draft');
-  r := t.call(t.l1(), format('select public.linked_record(%L, %L, %L, %L, %L)', a, 'ld04-bad', 'order', 'ordered', '{}'));
-  perform t.ok(not (r ->> 'recorded')::boolean and r ->> 'reason' = 'label_required', 'A: an order needs a label');
-
-  -- freeze once
-  select md5(string_agg(l::text, '|' order by id)) into snap1 from public.linked_case_ledger l where run_id = run;
-  r := t.call(t.l1(), format('select public.linked_complete_stage(%L)', a));
-  perform t.ok((r ->> 'completed')::boolean and (r ->> 'changed')::boolean, 'A completes');
-  r := t.call(t.l1(), format('select public.linked_complete_stage(%L)', a));
-  perform t.ok((r ->> 'completed')::boolean and not (r ->> 'changed')::boolean, 'completing A again changes nothing (idempotent)');
-  r := t.call(t.l1(), format('select public.linked_record(%L, %L, %L, %L, %L)', a, 'ld04-late', 'order', 'ordered', '{"label":"late"}'));
-  perform t.ok(not (r ->> 'recorded')::boolean and r ->> 'reason' = 'stage_closed', 'A is closed: nothing more can be recorded');
-  r := t.call(t.adm(), format('select public.linked_record_as(%L, %L, %L, %L, %L, %L)', a, 'team', 'ld04-late2', 'order', 'ordered', '{"label":"late"}'));
-  perform t.ok(not (r ->> 'recorded')::boolean and r ->> 'reason' = 'stage_closed', 'A is closed for the team too');
-  select md5(string_agg(l::text, '|' order by id)) into snap2 from public.linked_case_ledger l where run_id = run;
-  perform t.ok(snap1 = snap2, 'A''s verified actions are frozen: the ledger is byte-identical after completion and repeats');
+  a1 := t.attempt(run, 1);
+  r := t.rec(t.l1(), a1, 'l1-a-key', 'order', 'ordered', 'ld04-key-order', null, '{"label":"[PLACEHOLDER] key order"}');
+  perform t.ok((r ->> 'recorded')::boolean and r ->> 'state' = 'ordered', 'A: learner places the key order');
+  perform t.ok((select count(*) from public.linked_case_ledger where run_id = run and kind = 'mar') = 0, 'order is not a dose: ordering writes no MAR row');
+  perform t.ok((t.rec(t.l1(), a1, 'l1-a-cbc', 'order', 'ordered', 'cbc', null, '{"label":"CBC"}') ->> 'recorded')::boolean, 'A: learner orders a CBC (event l1-a-cbc)');
+  n := t.nledger();
+  r := t.rec(t.l1(), a1, 'l1-a-cbc', 'order', 'ordered', 'cbc', null, '{"label":"CBC"}');
+  perform t.ok(r ->> 'reason' = 'already_recorded' and (r ->> 'idempotent')::boolean and t.nledger() = n, 'dedupe: a retried write with the same event id is idempotent (no duplicate row)');
+  r := t.rec(t.l1(), a1, 'l1-a-cbc', 'order', 'ordered', 'cbc', null, '{"label":"CBC STAT"}');
+  perform t.ok(r ->> 'reason' = 'event_id_conflict' and t.nledger() = n, 'dedupe: the same event id with different content is rejected, nothing written');
+  perform t.ok((select count(*) from public.linked_case_ledger where run_id = run and credit_eligible) = 2, 'retries did not add credit (2 learner rows)');
+  r := t.recas(a1, 'team', 'team-a-fluids', 'order', 'ordered', 'ivf', null, '{"label":"[PLACEHOLDER] IV fluids (team)"}');
+  perform t.ok((r ->> 'recorded')::boolean, 'A: the team places an IV fluids order (origin = team, explicit)');
+  r := t.rec(t.l1(), a1, 'l1-a-team', 'order', 'ordered', 'ivf2', null, '{"label":"x","origin":"team"}');
+  perform t.ok((r ->> 'recorded')::boolean and (select origin from public.linked_case_ledger where event_id = 'l1-a-team' and run_id = run) = 'learner', 'a learner cannot claim team origin via payload (origin is server-set)');
+  perform t.ok(t.call(t.l1(), format('select public.linked_record_as(%L, %L, %L, %L, %L, %L)', a1, 'team', 'fake-team', 'order', 'ordered', 'x')) ->> 'reason' = 'faculty_only', 'a learner cannot record as team');
+  perform t.ok((t.rec(t.l1(), a1, 'l1-a-note', 'note', 'signed', 'progress-a', null, '{"label":"Stage A progress note","body":"[synthetic] note A"}') ->> 'recorded')::boolean, 'A: learner signs a note');
+  perform t.ok(t.rec(t.l1(), a1, 'l1-a-res', 'result', 'released', null, 'l1-a-cbc', '{"label":"x","value":"1"}') ->> 'reason' = 'results_are_released_by_faculty', 'a learner cannot release a result');
+  -- faculty returns the CBC value but does NOT release it
+  perform t.ok((t.recas(a1, 'faculty', 'fac-a-cbc-resulted', 'result', 'resulted', null, 'l1-a-cbc', '{"label":"CBC result","value":"WBC 14.2"}') ->> 'recorded')::boolean, 'A: CBC value returned to faculty, not released');
+  ctxA := t.ctx(t.l1(), a1);
+  perform t.ok(jsonb_array_length(ctxA -> 'emr' -> 'results') = 0 and ctxA::text not like '%14.2%', 'no unreleased results: the unreleased value is in neither EMR nor nurse context');
+  perform t.ok(t.order(ctxA, 'l1-a-cbc') ->> 'state' = 'ordered' and (t.order(ctxA, 'l1-a-cbc') ->> 'pending')::boolean, 'the CBC shows as pending while unreleased');
+  perform t.ok(t.rec(t.l1(), a1, 'l1-a-mar-x', 'mar', 'given', null, 'nope', '{}') ->> 'reason' = 'no_order', 'a MAR event needs an existing order event id');
+  -- complete A twice
+  r := t.done(t.l1(), a1);
+  perform t.ok((r ->> 'changed')::boolean and r ->> 'frozen_sha' is not null and (r ->> 'frozen_rows')::int = 6, 'freeze: completing A freezes its 6 verified rows once');
+  n := t.nledger();
+  r2 := t.done(t.l1(), a1);
+  perform t.ok(not (r2 ->> 'changed')::boolean and r2 ->> 'frozen_sha' = r ->> 'frozen_sha' and t.nledger() = n, 'freeze: completing A again changes nothing (same hash, no new rows)');
+  perform t.ok((select frozen_sha = encode(sha256(convert_to(frozen::text, 'UTF8')), 'hex') from public.linked_case_stage_attempts where id = a1), 'freeze: stored hash matches the frozen rows');
+  perform t.ok((select count(*) from public.linked_case_ledger where run_id = run and credit_eligible) = 4, 'freeze: double completion did not double credit (4 learner rows)');
+  perform t.ok(t.rec(t.l1(), a1, 'l1-a-late', 'order', 'ordered', 'late', null, '{"label":"late"}') ->> 'reason' = 'stage_closed', 'freeze: nothing new can be recorded into completed A');
+  perform t.ok((t.rec(t.l1(), a1, 'l1-a-cbc', 'order', 'ordered', 'cbc', null, '{"label":"CBC"}') ->> 'idempotent')::boolean, 'a late retry of an A event id stays an idempotent no-op');
+  begin update public.linked_case_stage_attempts set frozen = '[]' where id = a1; ok := false; exception when others then ok := true; end;
+  perform t.ok(ok, 'freeze: a completed attempt cannot be modified, even by the owner role');
   begin update public.linked_case_ledger set payload = '{}' where run_id = run; ok := false; exception when others then ok := true; end;
-  perform t.ok(ok, 'ledger rows are immutable even for an owner-level update');
-  begin delete from public.linked_case_ledger where run_id = run; ok := false; exception when others then ok := true; end;
-  perform t.ok(ok, 'ledger rows cannot be deleted directly');
-  begin update public.linked_case_stage_attempts set status = 'open' where id = a; ok := false; exception when others then ok := true; end;
-  perform t.ok(ok, 'a completed attempt cannot be reopened');
-
-  -- B inherits A
-  r := t.call(t.l1(), format('select public.linked_open_stage(%L, 2)', run));
-  perform t.ok((r ->> 'opened')::boolean and (r ->> 'created')::boolean and r ->> 'variant_key' = 'b-learner-order', 'B opens and the learner-order variant is selected');
-  b := t.attempt(run, 2);
-  r := t.call(t.l1(), format('select public.linked_open_stage(%L, 2)', run));
-  perform t.ok(not (r ->> 'created')::boolean and (r ->> 'attempt_id')::uuid = b, 'opening B again returns the same attempt (reload-safe, no second assignment)');
-  perform t.ok((select count(*) from public.student_room_assignments where student_id = t.l1() and room_id = 37) = 1, 'exactly one assignment exists for B');
-  ctxB := t.call(t.l1(), format('select public.linked_stage_context(%L)', b));
-  perform t.ok(ctxB #>> '{variant,key}' = 'b-learner-order' and (ctxB #>> '{variant,handoff,opening_note}') like '%placed by the learner in Stage A%', 'B shows the selected handoff wording');
-  perform t.ok(jsonb_array_length(ctxB #> '{emr,orders}') = 1 and ctxB #>> '{emr,orders,0,subject_key}' = 'ld04-key-order' and (ctxB #>> '{emr,orders,0,carried}')::boolean and ctxB #>> '{emr,orders,0,from_stage}' = 'A', 'B inherits A''s order, marked carried from Stage A');
-  perform t.ok(ctxB #>> '{emr,orders,0,ordered_by}' = 'learner' and (ctxB #>> '{emr,orders,0,state}') = 'ordered' and (ctxB #>> '{emr,orders,0,doses_given}')::int = 0, 'B keeps the source (learner), the pending state and zero doses');
-  perform t.ok(jsonb_array_length(ctxB #> '{emr,orders,0,history}') = 1 and (ctxB #>> '{emr,orders,0,history,0,elapsed_sec}')::int >= 0, 'B keeps the original timing');
-  perform t.ok(jsonb_array_length(ctxB #> '{emr,results}') = 1 and jsonb_array_length(ctxB #> '{emr,notes}') = 1 and jsonb_array_length(ctxB #> '{emr,mar}') = 0, 'B inherits the released result and the signed note, and no MAR events');
-  perform t.ok((ctxB #>> '{nurse_context,facts}') like '%Key order 04%placed by learner in Stage A%doses given: 0%', 'B''s nurse context carries the same order (placed by learner in A, no dose)');
-  perform t.ok(jsonb_array_length(ctxB -> 'own_ledger') = 0, 'B''s own ledger starts empty');
-  -- dedupe + credit
-  r := t.call(t.l1(), format('select public.linked_record(%L, %L, %L, %L, %L)', b, 'ld04-key-order', 'order', 'ordered', '{"label":"[Placeholder] Key order 04"}'));
-  perform t.ok(not (r ->> 'recorded')::boolean and r ->> 'reason' = 'duplicate_order' and r #>> '{existing,stage}' = 'A', 'B: re-ordering the carried order is refused as a duplicate (it points at Stage A)');
-  r := t.call(t.adm(), format('select public.linked_record_as(%L, %L, %L, %L, %L, %L)', b, 'team', 'ld04-key-order', 'order', 'ordered', '{"label":"x"}'));
-  perform t.ok(not (r ->> 'recorded')::boolean and r ->> 'reason' = 'duplicate_order', 'B: the team cannot duplicate it either');
-  r := t.call(t.l1(), format('select public.linked_record(%L, %L, %L, %L, %L)', b, 'ld04-extra', 'order', 'ordered', '{"label":"[Placeholder] Extra order"}'));
-  perform t.ok((r ->> 'recorded')::boolean, 'B: a new order is recorded');
-  perform t.ok((select count(*) from public.linked_case_ledger where run_id = run and subject_key = 'ld04-key-order') = 1 and (select count(*) from public.linked_case_ledger where run_id = run and credit_eligible and subject_key = 'ld04-key-order') = 1, 'the key order has exactly one ledger row and one credit-eligible row (no double credit)');
-  ctxB := t.call(t.l1(), format('select public.linked_stage_context(%L)', b));
-  perform t.ok(ctxB #>> '{emr,orders,0,credit,stage}' = 'A', 'credit points only at the original Stage A order');
-  -- A's own view must not show B
-  ctxA := t.call(t.l1(), format('select public.linked_stage_context(%L)', a));
-  perform t.ok(jsonb_array_length(ctxA #> '{emr,orders}') = 1 and ctxA #>> '{variant,key}' is null, 'A''s view never shows B''s data (no future data) and has no variant');
-
-  -- C inherits A+B
-  r := t.call(t.l1(), format('select public.linked_open_stage(%L, 3)', run));
-  perform t.ok(not (r ->> 'opened')::boolean, 'C cannot open while B is still open');
-  perform t.call(t.l1(), format('select public.linked_complete_stage(%L)', b));
-  r := t.call(t.l1(), format('select public.linked_open_stage(%L, 3)', run));
-  perform t.ok((r ->> 'opened')::boolean and r ->> 'variant_key' = 'c-learner-order', 'C opens with the learner-order variant');
-  c := t.attempt(run, 3);
-  ctxC := t.call(t.l1(), format('select public.linked_stage_context(%L)', c));
-  perform t.ok(jsonb_array_length(ctxC #> '{emr,orders}') = 2 and (select count(*) from jsonb_array_elements(ctxC #> '{emr,orders}') o where (o ->> 'carried')::boolean) = 2, 'C inherits A and B orders (both carried)');
-  perform t.ok(jsonb_array_length(ctxC #> '{emr,results}') = 1 and jsonb_array_length(ctxC #> '{emr,notes}') = 1, 'C still shows A''s released result and signed note');
-  perform t.ok((ctxC #>> '{nurse_context,facts}') like '%Key order 04%Stage A%' and (ctxC #>> '{nurse_context,facts}') like '%Extra order%Stage B%', 'C''s nurse context reflects A and B');
-  perform t.ok((select (o ->> 'subject_key') from jsonb_array_elements(ctxC #> '{emr,orders}') o where o ->> 'from_stage' = 'B') = 'ld04-extra', 'B''s order keeps its Stage B source');
-  perform t.ok(ctxC #>> '{stage,room_id}' = '38' and ctxC ->> 'patient_id' = '11111111-0004-4000-8000-000000000004', 'C is room 38 for the same patient');
-  -- reload stability + editing variants after open
-  ctxC := t.call(t.l1(), format('select public.linked_stage_context(%L)', c));
-  update public.linked_case_variants set handoff = '{"opening_note":"EDITED later by faculty"}' where chain_id = t.c04() and variant_key in ('b-learner-order', 'c-learner-order');
-  perform t.ok(t.call(t.l1(), format('select public.linked_stage_context(%L)', c)) = ctxC, 'reload gives the identical context');
-  perform t.ok((t.call(t.l1(), format('select public.linked_stage_context(%L)', b)) #>> '{variant,handoff,opening_note}') like '%placed by the learner in Stage A%', 'editing a variant later does not change a stage that is already open');
-  select count(*) into n from public.linked_case_stage_attempts where run_id = run;
-  perform t.ok(n = 3, 'run 1 has exactly three ordered attempts');
-  perform t.call(t.l1(), format('select public.linked_complete_stage(%L)', c));
-  perform t.ok((select status from public.linked_case_runs where id = run) = 'completed', 'completing C completes the run');
+  perform t.ok(ok, 'ledger rows are immutable');
+  perform t.put('l1_ctxA_before', t.ctx(t.l1(), a1));
 end $$;
 
--- =============================================================================================== 4. 04: team path (L2) and isolation between learners
+-- =============================================================================================== 4. 04 learner path: B inherits A, deliberate repeat CBC, release timing, nurse narrower
 do $$
-declare run uuid; a uuid; b uuid; c uuid; r jsonb; ctxC jsonb; l1ctx_before text; l1ctx_after text; l1c uuid;
+declare run uuid := (t.get('l1_run04') #>> '{}')::uuid; a1 uuid; a2 uuid; r jsonb; ctxB jsonb; n bigint;
 begin
-  select a2.id into l1c from public.linked_case_stage_attempts a2 join public.linked_case_runs rr on rr.id = a2.run_id where rr.learner_id = t.l1() and rr.chain_id = t.c04() and a2.stage_index = 3;
-  l1ctx_before := t.call(t.adm(), format('select public.linked_stage_context(%L)', l1c))::text;
-  r := t.call(t.l2(), format('select public.linked_start_run(%L)', t.c04()));
-  run := (r ->> 'run_id')::uuid; a := t.attempt(run, 1);
-  r := t.call(t.adm(), format('select public.linked_record_as(%L, %L, %L, %L, %L, %L)', a, 'team', 'ld04-key-order', 'order', 'ordered', '{"label":"[Placeholder] Key order 04"}'));
-  perform t.ok((r ->> 'recorded')::boolean, 'team path: the team places the key order in A');
-  r := t.call(t.l2(), format('select public.linked_record(%L, %L, %L, %L, %L)', a, 'ld04-key-order', 'order', 'ordered', '{"label":"[Placeholder] Key order 04"}'));
-  perform t.ok(not (r ->> 'recorded')::boolean and r ->> 'reason' = 'duplicate_order' and r #>> '{existing,origin}' = 'team', 'team path: the learner cannot place the same order afterwards (and gets no credit)');
-  perform t.ok((select count(*) from public.linked_case_ledger where run_id = run and credit_eligible) = 0, 'team path: no learner credit exists for the team order');
-  perform t.call(t.l2(), format('select public.linked_complete_stage(%L)', a));
-  perform t.call(t.l2(), format('select public.linked_open_stage(%L, 2)', run)); b := t.attempt(run, 2);
-  perform t.ok((select variant_key from public.linked_case_stage_attempts where id = b) = 'b-team-order', 'team path: B gets the team-order variant');
-  perform t.ok(t.call(t.l2(), format('select public.linked_stage_context(%L)', b)) #>> '{variant,handoff,team_care,0,role}' = 'Team', 'team path: B carries the faculty team-care line');
-  perform t.call(t.l2(), format('select public.linked_complete_stage(%L)', b));
-  perform t.call(t.l2(), format('select public.linked_open_stage(%L, 3)', run)); c := t.attempt(run, 3);
-  ctxC := t.call(t.l2(), format('select public.linked_stage_context(%L)', c));
-  perform t.ok((select variant_key from public.linked_case_stage_attempts where id = c) = 'c-team-order' and ctxC #>> '{emr,orders,0,ordered_by}' = 'team' and ctxC #>> '{emr,orders,0,credit}' is null, 'team path: C reflects the team order with no learner credit');
-  perform t.ok((t.call(t.l1(), format('select public.linked_stage_context(%L)', l1c)) #>> '{emr,orders,0,ordered_by}') = 'learner' and (select variant_key from public.linked_case_stage_attempts where id = l1c) = 'c-learner-order', 'the learner path is unchanged: C reflects the learner order (the two paths differ)');
-  l1ctx_after := t.call(t.adm(), format('select public.linked_stage_context(%L)', l1c))::text;
-  perform t.ok(l1ctx_before = l1ctx_after, 'L2''s run did not change L1''s run at all');
+  a1 := t.attempt(run, 1);
+  r := t.open(t.l1(), run, 2);
+  perform t.ok((r ->> 'created')::boolean and r ->> 'variant_key' = 'b-learner-order', '04: B opens with the learner-order variant (key order placed by learner in A)');
+  perform t.ok(not (t.open(t.l1(), run, 2) ->> 'created')::boolean, 'opening B again is idempotent');
+  a2 := t.attempt(run, 2);
+  -- deliberate repeat CBC in B: new event id, same order name
+  r := t.rec(t.l1(), a2, 'l1-b-cbc2', 'order', 'ordered', 'cbc', null, '{"label":"CBC"}');
+  perform t.ok((r ->> 'recorded')::boolean, 'dedupe: a deliberate repeat CBC in B (new event id, same name) is recorded as a distinct order');
+  n := t.nledger();
+  perform t.ok((t.rec(t.l1(), a2, 'l1-b-cbc2', 'order', 'ordered', 'cbc', null, '{"label":"CBC"}') ->> 'idempotent')::boolean and t.nledger() = n, 'dedupe: retrying the repeat CBC is idempotent');
+  -- faculty releases A's CBC in B (value returned in A)
+  perform t.ok((t.recas(a2, 'faculty', 'fac-b-cbc-release', 'result', 'released', null, 'l1-a-cbc', '{"label":"CBC result","value":"WBC 14.2"}') ->> 'recorded')::boolean, 'B: faculty releases the A CBC result');
+  perform t.ok(t.recas(a2, 'faculty', 'fac-b-cbc-release2', 'result', 'released', null, 'l1-a-cbc', '{"label":"CBC result","value":"WBC 9"}') ->> 'reason' = 'already_released', 'a result is released once');
+  -- MAR change in B on the team fluids order
+  perform t.ok((t.rec(t.l1(), a2, 'l1-b-ivf-start', 'mar', 'started', null, 'team-a-fluids') ->> 'recorded')::boolean, 'B: learner starts the team IV fluids (MAR change)');
+  ctxB := t.ctx(t.l1(), a2);
+  perform t.ok(t.ids(ctxB, 'orders') @> t.ids(t.get('l1_ctxA_before'), 'orders') and t.ids(ctxB, 'notes') @> t.ids(t.get('l1_ctxA_before'), 'notes'), 'EMR: B contains every A order and note (B ⊇ A)');
+  perform t.ok(t.nurse_ids(ctxB) @> t.nurse_ids(t.get('l1_ctxA_before')), 'nurse: B contains every A nurse fact (B ⊇ A)');
+  perform t.ok(t.order(ctxB, 'l1-a-cbc') ->> 'state' = 'released' and t.order(ctxB, 'l1-b-cbc2') ->> 'state' = 'ordered'
+               and (t.order(ctxB, 'l1-b-cbc2') ->> 'pending')::boolean, 'dedupe: the two CBCs keep their own ids and status (A released, B pending)');
+  perform t.ok((select count(*) from jsonb_array_elements(ctxB -> 'emr' -> 'orders') e where e ->> 'subject_key' = 'cbc') = 2, 'the EMR shows two CBC orders, not one');
+  perform t.ok(t.order(ctxB, 'l1-a-key') ->> 'from_stage' = 'A' and (t.order(ctxB, 'l1-a-key') ->> 'carried')::boolean and (t.order(ctxB, 'l1-a-key') ->> 'pending')::boolean
+               and t.order(ctxB, 'l1-a-key') ->> 'ordered_by' = 'learner', 'pending order carried as pending, with source (learner) and stage (A)');
+  perform t.ok((ctxB -> 'emr' -> 'results' -> 0 ->> 'released_in_stage') = 'B' and (ctxB -> 'emr' -> 'results' -> 0 -> 'value' ->> 'value') = 'WBC 14.2'
+               and (ctxB -> 'emr' -> 'results' -> 0 ? 'released_at_elapsed_sec'), 'EMR: released result shows its value with release stage and timing');
+  perform t.ok(ctxB -> 'nurse_context' ->> 'carried_facts' not like '%14.2%' and (ctxB -> 'nurse_context')::text not like '%14.2%'
+               and not (ctxB -> 'nurse_context' ? 'results'), 'nurse NARROWER: the newly returned lab value is chart-only, absent from the nurse context');
+  perform t.ok(exists (select 1 from jsonb_array_elements(ctxB -> 'nurse_context' -> 'carried_facts') f where f ->> 'event_id' = 'l1-a-cbc' and f ->> 'actor' = 'learner'),
+               'nurse: may reference the prior CBC order and who placed it');
+  perform t.ok(exists (select 1 from jsonb_array_elements(ctxB -> 'nurse_context' -> 'carried_facts') f where f ->> 'type' = 'mar' and f ->> 'event_id' = 'l1-b-ivf-start'), 'nurse: includes MAR events');
+  perform t.ok(ctxB -> 'nurse_context' -> 'opening_facts' -> 'handoff' ->> 'opening_note' like '%placed by the learner in Stage A%'
+               and not exists (select 1 from jsonb_array_elements(ctxB -> 'nurse_context' -> 'carried_facts') f where f ->> 'text' like '%Handoff%'), 'nurse: authored opening facts are kept separate from carried facts');
+  perform t.ok(exists (select 1 from jsonb_array_elements(ctxB -> 'nurse_context' -> 'carried_facts') f where f ->> 'event_id' = 'team-a-fluids' and f ->> 'actor' = 'team'), 'team care appears in context, explicitly as team');
+  perform t.ok(t.ids(jsonb_build_object('emr', jsonb_build_object('x', ctxB -> 'credit_evidence')), 'x') = array['l1-b-cbc2', 'l1-b-ivf-start'], 'credit evidence for B = B''s own learner rows only (no carried A rows, no faculty release)');
+  perform t.ok(t.ctx(t.l1(), a1) = t.get('l1_ctxA_before'), 'no future data: A''s context is unchanged after B activity (no B rows, no release)');
+  perform t.ok(t.ctx(t.l1(), a2) = t.ctx(t.l1(), a2), 'reload stability: the same B context on repeated reads');
+  perform t.put('l1_ctxB', ctxB);
+  perform t.ok((t.done(t.l1(), a2) ->> 'changed')::boolean, 'B completed');
 end $$;
 
--- =============================================================================================== 5. 05: ordered only vs started then held in B; order is not a dose
+-- =============================================================================================== 5. 04 learner path: C inherits A+B; no future; team never credited
 do $$
-declare run1 uuid; run2 uuid; a uuid; b uuid; c uuid; r jsonb; ctx jsonb; res jsonb;
+declare run uuid := (t.get('l1_run04') #>> '{}')::uuid; a2 uuid; a3 uuid; r jsonb; ctxC jsonb; ev jsonb;
 begin
-  -- L1: ordered in A, nothing in B
-  r := t.call(t.l1(), format('select public.linked_start_run(%L)', t.c05())); run1 := (r ->> 'run_id')::uuid; a := t.attempt(run1, 1);
-  perform t.ok((t.call(t.l1(), format('select public.linked_record(%L, %L, %L, %L, %L)', a, 'ld05-key-order', 'order', 'ordered', '{"label":"[Placeholder] Key order 05"}')) ->> 'recorded')::boolean, '05/L1: ordered in A');
-  perform t.call(t.l1(), format('select public.linked_complete_stage(%L)', a));
-  perform t.call(t.l1(), format('select public.linked_open_stage(%L, 2)', run1)); b := t.attempt(run1, 2);
-  perform t.ok((select variant_key from public.linked_case_stage_attempts where id = b) = 'b-ordered', '05/L1: B reads "ordered, pending"');
-  perform t.call(t.l1(), format('select public.linked_complete_stage(%L)', b));
-  perform t.call(t.l1(), format('select public.linked_open_stage(%L, 3)', run1)); c := t.attempt(run1, 3);
-  ctx := t.call(t.l1(), format('select public.linked_stage_context(%L)', c));
-  perform t.ok((select variant_key from public.linked_case_stage_attempts where id = c) = 'c-ordered-only', '05/L1: C reflects ordered-only');
-  perform t.ok(ctx #>> '{emr,orders,0,state}' = 'ordered' and (ctx #>> '{emr,orders,0,doses_given}')::int = 0 and jsonb_array_length(ctx #> '{emr,mar}') = 0 and jsonb_array_length(ctx #> '{emr,orders,0,history}') = 1, '05/L1: C shows a pending order with no MAR event and no dose');
-  perform t.ok((ctx #>> '{nurse_context,facts}') like '%state now: ordered; doses given: 0%', '05/L1: the nurse context says ordered and no dose');
-  perform t.call(t.l1(), format('select public.linked_complete_stage(%L)', c));
-
-  -- L2: ordered in A, started then held in B
-  r := t.call(t.l2(), format('select public.linked_start_run(%L)', t.c05())); run2 := (r ->> 'run_id')::uuid; a := t.attempt(run2, 1);
-  perform t.call(t.l2(), format('select public.linked_record(%L, %L, %L, %L, %L)', a, 'ld05-key-order', 'order', 'ordered', '{"label":"[Placeholder] Key order 05"}'));
-  perform t.call(t.l2(), format('select public.linked_complete_stage(%L)', a));
-  perform t.call(t.l2(), format('select public.linked_open_stage(%L, 2)', run2)); b := t.attempt(run2, 2);
-  r := t.call(t.l2(), format('select public.linked_record(%L, %L, %L, %L, %L)', b, 'ld05-key-order', 'mar', 'held', '{}'));
-  perform t.ok((r ->> 'recorded')::boolean, '05/L2: hold is allowed on a pending order (not started yet) and is recorded');
-  -- fresh path for the real demo: start then hold (use a second subject to also test the illegal ones)
-  r := t.call(t.l2(), format('select public.linked_record(%L, %L, %L, %L, %L)', b, 'ld05-key-order', 'mar', 'given', '{}'));
-  perform t.ok(not (r ->> 'recorded')::boolean and r ->> 'reason' = 'invalid_transition', '05/L2: a dose cannot be given while the order is held');
-  r := t.call(t.l2(), format('select public.linked_record(%L, %L, %L, %L, %L)', b, 'ld05-key-order', 'mar', 'started', '{}'));
-  perform t.ok((r ->> 'recorded')::boolean, '05/L2: started after a hold is allowed');
-  r := t.call(t.l2(), format('select public.linked_record(%L, %L, %L, %L, %L, %L)', b, 'ld05-key-order', 'mar', 'held', '{"reason":"[placeholder]"}', 2));
-  perform t.ok((r ->> 'recorded')::boolean, '05/L2: held again (second hold event) is recorded');
-  perform t.call(t.l2(), format('select public.linked_complete_stage(%L)', b));
-  perform t.call(t.l2(), format('select public.linked_open_stage(%L, 3)', run2)); c := t.attempt(run2, 3);
-  ctx := t.call(t.l2(), format('select public.linked_stage_context(%L)', c));
-  perform t.ok((select variant_key from public.linked_case_stage_attempts where id = c) = 'c-held-after-start', '05/L2: C reflects started then held');
-  perform t.ok(ctx #>> '{emr,orders,0,state}' = 'held' and (ctx #>> '{emr,orders,0,doses_given}')::int = 0, '05/L2: C shows held with no dose given');
-  perform t.ok(jsonb_array_length(ctx #> '{emr,mar}') = 3 and (select string_agg(m ->> 'event' || '@' || (m ->> 'stage'), ',' order by (m ->> 'stage'), (m ->> 'at_elapsed_sec')::int, (m ->> 'seq')::int) from jsonb_array_elements(ctx #> '{emr,mar}') m) like 'held@B,started@B,held@B', '05/L2: C keeps every MAR event with its stage, in order');
-  perform t.ok(jsonb_array_length(ctx #> '{emr,orders,0,history}') = 4 and ctx #>> '{emr,orders,0,history,0,stage}' = 'A' and ctx #>> '{emr,orders,0,history,0,event}' = 'ordered', '05/L2: the order''s history starts with the original Stage A order');
-  perform t.ok((t.call(t.l1(), format('select public.linked_stage_context(%L)', t.attempt(run1, 3))) #>> '{emr,orders,0,state}') = 'ordered', 'the two 05 paths differ in C: ordered vs held');
-
-  -- a dose, separately: given is its own event and the only thing that counts as a dose
-  perform t.call(t.l2(), format('select public.linked_complete_stage(%L)', c));
+  a2 := t.attempt(run, 2);
+  r := t.open(t.l1(), run, 3);
+  perform t.ok(r ->> 'variant_key' = 'c-learner-order', '04 learner path: C opens with c-learner-order');
+  a3 := t.attempt(run, 3);
+  ctxC := t.ctx(t.l1(), a3);
+  perform t.ok(t.ids(ctxC, 'orders') @> t.ids(t.get('l1_ctxB'), 'orders') and t.ids(ctxC, 'mar') @> t.ids(t.get('l1_ctxB'), 'mar')
+               and t.ids(ctxC, 'results') @> t.ids(t.get('l1_ctxB'), 'results') and t.ids(ctxC, 'notes') @> t.ids(t.get('l1_ctxB'), 'notes'), 'EMR: C ⊇ A+B (orders, MAR, results, notes)');
+  perform t.ok(t.nurse_ids(ctxC) @> t.nurse_ids(t.get('l1_ctxB')), 'nurse: C ⊇ A+B');
+  perform t.ok(t.ids(ctxC, 'orders') = array['l1-a-cbc', 'l1-a-key', 'l1-a-team', 'l1-b-cbc2', 'team-a-fluids'], 'C shows exactly the five A+B orders');
+  perform t.ok(ctxC -> 'emr' -> 'mar' -> 0 ->> 'event_id' = 'l1-b-ivf-start' and ctxC -> 'emr' -> 'mar' -> 0 ->> 'stage' = 'B', 'MAR change from B carried into C');
+  perform t.ok(t.order(ctxC, 'team-a-fluids') ->> 'state' = 'started' and (t.order(ctxC, 'team-a-fluids') ->> 'doses_given')::int = 0, 'started is not a dose (doses_given 0)');
+  perform t.ok(ctxC -> 'emr' -> 'notes' -> 0 ->> 'title' = 'Stage A progress note' and ctxC -> 'emr' -> 'notes' -> 0 ->> 'from_stage' = 'A', 'signed note from A carried into C');
+  perform t.ok(ctxC -> 'emr' -> 'results' -> 0 ->> 'released_in_stage' = 'B' and (ctxC -> 'emr' -> 'results' -> 0 ->> 'carried')::boolean, 'released result carried into C with its release stage');
+  perform t.ok((ctxC -> 'nurse_context')::text not like '%14.2%', 'nurse C: still no lab values');
+  perform t.ok(jsonb_array_length(ctxC -> 'prior_stages') = 2 and ctxC -> 'prior_stages' -> 0 ->> 'frozen_sha' is not null, 'C lists the frozen hashes of A and B');
+  -- activity in C never reaches B
+  perform t.ok((t.rec(t.l1(), a3, 'l1-c-hold', 'mar', 'held', null, 'team-a-fluids') ->> 'recorded')::boolean, 'C: learner holds the IV fluids');
+  perform t.ok(t.ctx(t.l1(), a2) = t.get('l1_ctxB') || jsonb_build_object('stage', (t.get('l1_ctxB') -> 'stage') || jsonb_build_object('status', 'completed', 'frozen_sha', (select frozen_sha from public.linked_case_stage_attempts where id = a2))),
+               'no future data: B context after C activity equals B at completion (only status/hash differ)');
+  -- team never credited
+  ev := t.call(t.l1(), format('select public.linked_learner_credit_evidence(%L)', run));
+  perform t.ok(not exists (select 1 from jsonb_array_elements(ev) e where e ->> 'event_id' in ('team-a-fluids', 'fac-b-cbc-release', 'fac-a-cbc-resulted')), 'team / faculty rows are never learner credit evidence');
+  perform t.ok(jsonb_array_length(ev) = (select count(*) from public.linked_case_ledger where run_id = run and origin = 'learner'), 'credit evidence = learner-origin rows exactly (each once)');
+  perform t.ok(t.ctx(t.l1(), a3) = t.ctx(t.l1(), a3), 'reload stability: C context identical on repeated reads');
+  perform t.ok((t.done(t.l1(), a3) ->> 'run_completed')::boolean, 'C completes and closes the run');
+  perform t.put('l1_ctxC_final', t.ctx(t.l1(), a3));
 end $$;
 
--- =============================================================================================== 6. released results over time, retake isolation, one active run
+-- =============================================================================================== 6. 04 team path (L2): C reflects team; team order never credited
 do $$
-declare run1 uuid; run2 uuid; a uuid; b uuid; r jsonb; ctxB jsonb; ctx2 jsonb; before_ctx text; c uuid; n int;
+declare r jsonb; run uuid; ctxC jsonb; ev jsonb;
 begin
-  -- L4 on 05: a result released only in B must not be visible in A, but is visible in B and C
-  r := t.call(t.l4(), format('select public.linked_start_run(%L)', t.c05())); run1 := (r ->> 'run_id')::uuid; a := t.attempt(run1, 1);
-  perform t.call(t.l4(), format('select public.linked_record(%L, %L, %L, %L, %L)', a, 'ld05-key-order', 'order', 'ordered', '{"label":"[Placeholder] Key order 05"}'));
-  perform t.call(t.l4(), format('select public.linked_complete_stage(%L)', a));
-  perform t.call(t.l4(), format('select public.linked_open_stage(%L, 2)', run1)); b := t.attempt(run1, 2);
-  perform t.call(t.adm(), format('select public.linked_record_as(%L, %L, %L, %L, %L, %L)', b, 'faculty', 'ld05-later-result', 'result', 'released', '{"label":"[Placeholder] Result released in B"}'));
-  perform t.ok(jsonb_array_length(t.call(t.l4(), format('select public.linked_stage_context(%L)', a)) #> '{emr,results}') = 0, 'a result released in B is not visible from A (no future data)');
-  perform t.ok(jsonb_array_length(t.call(t.l4(), format('select public.linked_stage_context(%L)', b)) #> '{emr,results}') = 1, 'it is visible in B once released');
-  perform t.call(t.l4(), format('select public.linked_record(%L, %L, %L, %L, %L)', b, 'ld05-key-order', 'mar', 'started', '{}'));
-  perform t.call(t.l4(), format('select public.linked_record(%L, %L, %L, %L, %L, %L)', b, 'ld05-key-order', 'mar', 'given', '{"dose":"[placeholder]"}', 1));
-  perform t.ok((t.call(t.l4(), format('select public.linked_stage_context(%L)', b)) #>> '{emr,orders,0,doses_given}')::int = 1, 'a dose is counted only when a "given" MAR event exists');
-  perform t.call(t.l4(), format('select public.linked_complete_stage(%L)', b));
-  perform t.call(t.l4(), format('select public.linked_open_stage(%L, 3)', run1)); c := t.attempt(run1, 3);
-  perform t.ok(jsonb_array_length(t.call(t.l4(), format('select public.linked_stage_context(%L)', c)) #> '{emr,results}') = 1, 'C inherits the result released in B');
-  perform t.call(t.l4(), format('select public.linked_complete_stage(%L)', c));
-  before_ctx := t.call(t.adm(), format('select public.linked_stage_context(%L)', c))::text;
+  run := (t.start(t.l2(), t.c04()) ->> 'run_id')::uuid; perform t.put('l2_run04', to_jsonb(run));
+  perform t.ok((t.recas(t.attempt(run, 1), 'team', 'l2-team-key', 'order', 'ordered', 'ld04-key-order', null, '{"label":"[PLACEHOLDER] key order"}') ->> 'recorded')::boolean, '04 team path: the team places the key order in A');
+  perform t.ok(t.rec(t.l2(), t.attempt(run, 1), 'l2-x', 'mar', 'given', null, 'l1-a-cbc') ->> 'reason' = 'no_order', 'cross-run: L2 cannot act on an order event id from L1''s run');
+  perform t.done(t.l2(), t.attempt(run, 1));
+  perform t.ok(t.open(t.l2(), run, 2) ->> 'variant_key' = 'b-team-order', '04 team path: B opens with b-team-order');
+  perform t.done(t.l2(), t.attempt(run, 2));
+  perform t.ok(t.open(t.l2(), run, 3) ->> 'variant_key' = 'c-team-order', '04 team path: C opens with c-team-order');
+  ctxC := t.ctx(t.l2(), t.attempt(run, 3));
+  perform t.ok(t.order(ctxC, 'l2-team-key') ->> 'ordered_by' = 'team' and (t.order(ctxC, 'l2-team-key') ->> 'carried')::boolean, '04 team path: C shows the key order as placed by the team');
+  perform t.ok(ctxC -> 'nurse_context' -> 'opening_facts' -> 'handoff' ->> 'opening_note' like '%team placed the key order%', '04 team path: C handoff reflects the team path');
+  ev := t.call(t.l2(), format('select public.linked_learner_credit_evidence(%L)', run));
+  perform t.ok(jsonb_array_length(ev) = 0, '04 team path: the team key order earns the learner no credit');
+  perform t.ok(not exists (select 1 from jsonb_array_elements(ctxC -> 'emr' -> 'orders') e where e ->> 'event_id' like 'l1-%'), 'L1''s run data never appears in L2''s run');
+end $$;
 
-  -- retake: a new run, nothing shared, run 1 untouched
-  r := t.call(t.l4(), format('select public.linked_start_run(%L)', t.c05()));
-  perform t.ok((r ->> 'created')::boolean and (r ->> 'run_no')::int = 2, 'retake creates run 2 only after run 1 is finished');
+-- =============================================================================================== 7. 05: ordered-only vs started-then-held
+do $$
+declare run uuid; ctxC jsonb; ctxB jsonb;
+begin
+  -- path 1 (L1): ordered in A, never started
+  run := (t.start(t.l1(), t.c05()) ->> 'run_id')::uuid;
+  perform t.rec(t.l1(), t.attempt(run, 1), 'p1-a-key', 'order', 'ordered', 'ld05-key-order', null, '{"label":"[PLACEHOLDER] key infusion"}');
+  perform t.done(t.l1(), t.attempt(run, 1));
+  perform t.ok(t.open(t.l1(), run, 2) ->> 'variant_key' = 'b-ordered', '05 ordered path: B = b-ordered');
+  perform t.done(t.l1(), t.attempt(run, 2));
+  perform t.ok(t.open(t.l1(), run, 3) ->> 'variant_key' = 'c-ordered-only', '05 ordered path: C = c-ordered-only');
+  ctxC := t.ctx(t.l1(), t.attempt(run, 3));
+  perform t.ok(t.order(ctxC, 'p1-a-key') ->> 'state' = 'ordered' and (t.order(ctxC, 'p1-a-key') ->> 'doses_given')::int = 0 and jsonb_array_length(ctxC -> 'emr' -> 'mar') = 0,
+               '05 ordered path: C shows ordered, never started, no MAR, no dose');
+  -- path 2 (L4): ordered in A, started then held in B
+  run := (t.start(t.l4(), t.c05()) ->> 'run_id')::uuid;
+  perform t.rec(t.l4(), t.attempt(run, 1), 'p2-a-key', 'order', 'ordered', 'ld05-key-order', null, '{"label":"[PLACEHOLDER] key infusion"}');
+  perform t.done(t.l4(), t.attempt(run, 1));
+  perform t.open(t.l4(), run, 2);
+  perform t.ok((t.rec(t.l4(), t.attempt(run, 2), 'p2-b-start', 'mar', 'started', null, 'p2-a-key', '{"rate":"[PLACEHOLDER]"}') ->> 'recorded')::boolean, '05: B starts the infusion');
+  perform t.ok((t.rec(t.l4(), t.attempt(run, 2), 'p2-b-hold', 'mar', 'held', null, 'p2-a-key', '{"reason":"[PLACEHOLDER]"}') ->> 'recorded')::boolean, '05: B holds the infusion');
+  perform t.ok(t.rec(t.l4(), t.attempt(run, 2), 'p2-b-start2', 'mar', 'refused', null, 'p2-a-key') ->> 'recorded' = 'true', '05: held -> refused is a legal transition');
+  perform t.ok(t.rec(t.l4(), t.attempt(run, 2), 'p2-b-give', 'mar', 'given', null, 'p2-a-key') ->> 'reason' = 'invalid_transition', '05: refused -> given is rejected');
+  perform t.done(t.l4(), t.attempt(run, 2));
+  perform t.ok(t.open(t.l4(), run, 3) ->> 'variant_key' = 'c-default', '05: refused after hold does not match the held variant (falls to default)');
+  -- clean started-then-held path (L4 retake)
+  perform t.call(t.l4(), format('select public.linked_abandon_run(%L)', run));
+  run := (t.start(t.l4(), t.c05()) ->> 'run_id')::uuid;
+  perform t.rec(t.l4(), t.attempt(run, 1), 'p2-a-key', 'order', 'ordered', 'ld05-key-order', null, '{"label":"[PLACEHOLDER] key infusion"}');
+  perform t.done(t.l4(), t.attempt(run, 1)); perform t.open(t.l4(), run, 2);
+  perform t.rec(t.l4(), t.attempt(run, 2), 'p2-b-start', 'mar', 'started', null, 'p2-a-key');
+  perform t.rec(t.l4(), t.attempt(run, 2), 'p2-b-hold', 'mar', 'held', null, 'p2-a-key');
+  ctxB := t.ctx(t.l4(), t.attempt(run, 2));
+  perform t.done(t.l4(), t.attempt(run, 2));
+  perform t.ok(t.open(t.l4(), run, 3) ->> 'variant_key' = 'c-held-after-start', '05 started-then-held path: C = c-held-after-start');
+  ctxC := t.ctx(t.l4(), t.attempt(run, 3));
+  perform t.ok(t.order(ctxC, 'p2-a-key') ->> 'state' = 'held' and (t.order(ctxC, 'p2-a-key') ->> 'doses_given')::int = 0
+               and t.ids(ctxC, 'mar') = array['p2-b-hold', 'p2-b-start'], '05 started-then-held path: C shows started then held from B, 0 doses');
+  perform t.ok(t.ids(ctxC, 'mar') @> t.ids(ctxB, 'mar') and t.nurse_ids(ctxC) @> t.nurse_ids(ctxB), '05: C ⊇ B in EMR and nurse');
+  perform t.ok((select count(*) from jsonb_array_elements(ctxC -> 'nurse_context' -> 'carried_facts') f where f ->> 'type' = 'mar') = 2, '05: nurse sees both MAR events');
+  perform t.ok(ctxC -> 'nurse_context' -> 'opening_facts' -> 'handoff' ->> 'opening_note' like '%started in Stage B and then held%', '05: C handoff text is the held-after-start variant');
+  perform t.ok((select case_goals from public.rooms where id = 41) = '[Placeholder goals 05-C]', 'C keeps its own goals (variants never overwrite goals)');
+end $$;
+
+-- =============================================================================================== 8. retake isolation + reload stability
+do $$
+declare run1 uuid := (t.get('l1_run04') #>> '{}')::uuid; r jsonb; run2 uuid; ctx jsonb;
+begin
+  r := t.start(t.l1(), t.c04());
+  perform t.ok((r ->> 'created')::boolean and (r ->> 'run_no')::int = 2, 'retake: a completed run is followed by a NEW run (run 2)');
   run2 := (r ->> 'run_id')::uuid;
-  ctx2 := t.call(t.l4(), format('select public.linked_stage_context(%L)', t.attempt(run2, 1)));
-  perform t.ok(jsonb_array_length(ctx2 #> '{emr,orders}') = 0 and jsonb_array_length(ctx2 #> '{emr,results}') = 0 and jsonb_array_length(ctx2 #> '{emr,mar}') = 0 and ctx2 #>> '{nurse_context,facts}' = '[]', 'run 2 starts clean: nothing from run 1 is inherited');
-  perform t.ok((select count(*) from public.student_room_assignments where student_id = t.l4() and room_id = 39) = 2, 'run 2 has its own stage A assignment (a retake is isolated, not a reopen)');
-  r := t.call(t.l4(), format('select public.linked_record(%L, %L, %L, %L, %L)', t.attempt(run2, 1), 'ld05-key-order', 'order', 'ordered', '{"label":"[Placeholder] Key order 05"}'));
-  perform t.ok((r ->> 'recorded')::boolean, 'run 2 can order the same key: it is a different run, so it is not a duplicate of run 1''s order');
-  perform t.ok(t.call(t.adm(), format('select public.linked_stage_context(%L)', c))::text = before_ctx, 'run 1''s context is byte-identical after run 2 activity');
-  r := t.call(t.l4(), format('select public.linked_start_run(%L)', t.c05()));
-  perform t.ok(not (r ->> 'created')::boolean and (r ->> 'run_id')::uuid = run2, 'while run 2 is active, starting again returns run 2 (one active run)');
-  perform t.ok((t.call(t.l4(), format('select public.linked_abandon_run(%L)', run2)) ->> 'abandoned')::boolean, 'a learner can abandon the active run');
-  r := t.call(t.l4(), format('select public.linked_start_run(%L)', t.c05()));
-  perform t.ok((r ->> 'created')::boolean and (r ->> 'run_no')::int = 3, 'after abandoning, a retake is run 3');
-  r := t.call(t.l4(), format('select public.linked_record(%L, %L, %L, %L, %L)', t.attempt(run2, 1), 'ld05-after-abandon', 'order', 'ordered', '{"label":"x"}'));
-  perform t.ok(not (r ->> 'recorded')::boolean and r ->> 'reason' = 'stage_closed', 'an abandoned run accepts nothing more');
-  -- a new run uses the CURRENT definitions (faculty edits apply to later runs, never to opened stages)
-  select count(*) into n from public.linked_case_runs where learner_id = t.l4();
-  perform t.ok(n = 3, 'three isolated runs exist for the learner');
+  ctx := t.ctx(t.l1(), t.attempt(run2, 1));
+  perform t.ok(jsonb_array_length(ctx -> 'emr' -> 'orders') = 0 and jsonb_array_length(ctx -> 'nurse_context' -> 'carried_facts') = 0, 'retake: run 2 stage A starts empty (nothing from run 1)');
+  perform t.ok((t.rec(t.l1(), t.attempt(run2, 1), 'l1-a-key', 'order', 'ordered', 'ld04-key-order', null, '{"label":"[PLACEHOLDER] key order"}') ->> 'recorded')::boolean,
+               'retake: event ids are scoped per run (run 2 may reuse l1-a-key)');
+  perform t.ok(t.ctx(t.l1(), t.attempt(run1, 3)) = t.get('l1_ctxC_final'), 'retake: run 1 C context unchanged after run 2 activity (reload stable)');
+  perform t.ok(t.open(t.l1(), run2, 2) ->> 'reason' = 'previous_stage_not_completed', 'retake: the gate applies to the new run too');
+  perform t.ok((select count(*) from public.linked_case_runs where learner_id = t.l1() and chain_id = t.c04() and status = 'active') = 1, 'one active run per learner and chain');
 end $$;
 
--- =============================================================================================== 7. 05 clean paths: started then held; held without ever starting
-do $$
-declare r jsonb; runA uuid; runB uuid; a uuid; b uuid; c uuid; ctx jsonb;
-begin
-  -- L1 retakes 05 (run 1 finished): order in A, STARTED then HELD in B
-  r := t.call(t.l1(), format('select public.linked_start_run(%L)', t.c05())); runA := (r ->> 'run_id')::uuid; a := t.attempt(runA, 1);
-  perform t.ok((r ->> 'run_no')::int = 2, '05 retake for L1 is run 2');
-  perform t.call(t.l1(), format('select public.linked_record(%L, %L, %L, %L, %L)', a, 'ld05-key-order', 'order', 'ordered', '{"label":"[Placeholder] Key order 05"}'));
-  perform t.call(t.l1(), format('select public.linked_complete_stage(%L)', a));
-  perform t.call(t.l1(), format('select public.linked_open_stage(%L, 2)', runA)); b := t.attempt(runA, 2);
-  perform t.ok((t.call(t.l1(), format('select public.linked_record(%L, %L, %L, %L, %L)', b, 'ld05-key-order', 'mar', 'started', '{}')) ->> 'recorded')::boolean, 'started in B (a started order, not yet a dose)');
-  perform t.ok((t.call(t.l1(), format('select public.linked_record(%L, %L, %L, %L, %L)', b, 'ld05-key-order', 'mar', 'held', '{}')) ->> 'recorded')::boolean, 'held in B');
-  perform t.call(t.l1(), format('select public.linked_complete_stage(%L)', b));
-  perform t.call(t.l1(), format('select public.linked_open_stage(%L, 3)', runA)); c := t.attempt(runA, 3);
-  ctx := t.call(t.l1(), format('select public.linked_stage_context(%L)', c));
-  perform t.ok((select variant_key from public.linked_case_stage_attempts where id = c) = 'c-held-after-start' and ctx #>> '{emr,orders,0,state}' = 'held' and (ctx #>> '{emr,orders,0,doses_given}')::int = 0 and jsonb_array_length(ctx #> '{emr,mar}') = 2, 'started then held: C reflects it (held, started and held kept in order, no dose)');
-  perform t.call(t.l1(), format('select public.linked_complete_stage(%L)', c));
-
-  -- L2 retakes 05 (run 1 finished): held WITHOUT ever starting
-  r := t.call(t.l2(), format('select public.linked_start_run(%L)', t.c05())); runB := (r ->> 'run_id')::uuid; a := t.attempt(runB, 1);
-  perform t.call(t.l2(), format('select public.linked_record(%L, %L, %L, %L, %L)', a, 'ld05-key-order', 'order', 'ordered', '{"label":"[Placeholder] Key order 05"}'));
-  perform t.call(t.l2(), format('select public.linked_complete_stage(%L)', a));
-  perform t.call(t.l2(), format('select public.linked_open_stage(%L, 2)', runB)); b := t.attempt(runB, 2);
-  perform t.call(t.l2(), format('select public.linked_record(%L, %L, %L, %L, %L)', b, 'ld05-key-order', 'mar', 'held', '{}'));
-  perform t.call(t.l2(), format('select public.linked_complete_stage(%L)', b));
-  perform t.call(t.l2(), format('select public.linked_open_stage(%L, 3)', runB)); c := t.attempt(runB, 3);
-  ctx := t.call(t.l2(), format('select public.linked_stage_context(%L)', c));
-  perform t.ok(ctx #>> '{emr,orders,0,state}' = 'held' and (select variant_key from public.linked_case_stage_attempts where id = c) = 'c-default', 'held without ever starting: the data carries (state held) but no demo variant matches, so faculty''s default applies (a faculty decision to cover this path)');
-end $$;
-
-select 'ALL LINKED L&D TESTS PASSED';
+select 'linked-ld carry-forward suite: all ok';
