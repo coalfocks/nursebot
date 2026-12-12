@@ -27,6 +27,10 @@ try {
   await page.click('#reset'); await page.waitForFunction(() => document.getElementById('msg').textContent.includes('reset'));
   await page.selectOption('#who', 'a1'); await page.selectOption('#chain', 'LD-04'); await page.click('#load'); await idle();
   await btn('Start a run').click(); await page.waitForSelector('[data-tab="1"]');
+  if (EXPECT === 'fixed') {   // give A real content so its frozen hash covers rows, not just []
+    await page.fill('#noteTitle', '[Placeholder] QA note A'); await btn('Sign a note').click(); await page.waitForFunction(() => document.getElementById('actout')?.textContent.includes('"recorded":true'));
+    await btn('Place key order').click(); await page.waitForFunction(() => document.getElementById('actout')?.textContent.includes('"state":"ordered"'));
+  }
   await btn('Complete this stage').click(); await page.waitForSelector('[data-tab="1"]:has-text("completed")');
   await btn('Open next stage').click(); await page.waitForSelector('[data-tab="2"]:has-text("open")');
   const run = (await rows('a1', `linked_case_runs?learner_id=eq.${P.a1.id}&status=eq.active&select=id`))[0].id;
@@ -39,7 +43,7 @@ try {
   await page.click('[data-tab="1"]'); await page.waitForSelector('[data-tab="1"].on'); await shot('1-stageA-tab-selected-while-B-open');
   const sign = btn('Sign a note'); const present = await sign.count() > 0, enabled = present && await sign.first().isEnabled();
   if (enabled) { await sign.first().click(); await idle(); await page.waitForFunction(() => document.getElementById('actout')?.textContent.includes('Server answer')); }
-  const bNotes = await notesIn(2), aNotes = await notesIn(1), out = await page.locator('#actout').textContent().catch(() => '');
+  const bNotes = await notesIn(2), aNotes = (await notesIn(1)) - (EXPECT === 'fixed' ? 1 : 0), out = await page.locator('#actout').textContent().catch(() => '');
   await shot('2-after-sign-note-from-A-tab');
   if (EXPECT === 'bug') {
     check('BUG REPRODUCED: "Sign a note" is enabled on the completed Stage A tab', enabled);
@@ -57,7 +61,7 @@ try {
     // B tab is the only writable tab; a note there lands in B
     await page.click('[data-tab="2"]'); await page.waitForSelector('[data-tab="2"].on');
     await page.fill('#noteTitle', '[Placeholder] QA note B'); await btn('Sign a note').click(); await page.waitForFunction(() => document.getElementById('actout')?.textContent.includes('"recorded":true'));
-    check('on the open Stage B tab, Sign a note writes into B only', (await notesIn(2)) === 1 && (await notesIn(1)) === 0);
+    check('on the open Stage B tab, Sign a note writes into B only', (await notesIn(2)) === 1 && (await notesIn(1)) === 1);
     await shot('3-stageB-note-signed');
     // stale state: draft text + selection must not survive a learner switch
     await page.fill('#noteTitle', 'DRAFT-SHOULD-NOT-SURVIVE'); await page.click('[data-tab="1"]');
@@ -74,6 +78,20 @@ try {
     check('stale run-1 Stage B id after the retake is rejected (run_not_active)', stale.recorded === false && stale.reason === 'run_not_active', stale);
     check('A of run 1 still frozen with the same sha after the retake', (await liveSha()) === shaA0);
     await shot('5-after-retake');
+    // the viewer's own server-answer checks and the C comparisons
+    for (const c of ['readonly', 'retake', 'reload']) {
+      await page.click(`[data-check="${c}"]`); await page.waitForFunction((n) => document.getElementById('demoOut').textContent.includes('Check: ' + n), c, { timeout: 60000 });
+      const t = await page.locator('#demoOut h3').first().textContent(); check(`viewer check "${c}" reports PASS`, t.includes('PASS'), t); await shot('6-check-' + c);
+    }
+    for (const [cmp, keys] of [['04-learner|04-team', ['c-learner-order', 'c-team-order']], ['05-ordered|05-held', ['c-ordered-only', 'c-held-after-start']]]) {
+      await page.click(`[data-compare="${cmp}"]`); await page.waitForFunction((ks) => { const t = document.getElementById('demoOut').textContent; return t.includes('Stage C for both paths') && ks.every((k) => t.includes(k)); }, keys, { timeout: 60000 }).catch(() => {});
+      const t = await page.locator('#demoOut').textContent();
+      check(`compare ${cmp}: both C paths shown (${keys.join(' vs ')}), narrative and actual team orders in separate sections, PLACEHOLDER visible`,
+        keys.every((k) => t.includes(k)) && t.includes('Team NARRATIVE') && t.includes('ACTUAL team orders') && (await page.locator('#demoOut .ph').count()) > 0);
+      await shot('7-compare-' + cmp.replace('|', '-vs-'));
+    }
+    const nurse = await page.locator('#demoOut').textContent();
+    check('nurse context shows no result values (no "[PLACEHOLDER value]" outside the EMR results list)', !(await page.locator('#demoOut .narr, #demoOut .teamord').allTextContents()).join(' ').includes('PLACEHOLDER value'));
   }
 } finally { await browser.close(); }
 fs.writeFileSync(`${OUT}/results.json`, JSON.stringify({ expect: EXPECT, gateway: GW, at: new Date().toISOString(), results }, null, 1));

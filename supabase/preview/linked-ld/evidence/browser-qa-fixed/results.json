@@ -1,0 +1,109 @@
+{
+ "expect": "fixed",
+ "gateway": "http://127.0.0.1:55664",
+ "at": "2026-12-12T21:53:53.777Z",
+ "results": [
+  {
+   "name": "Stage A tab (completed) shows no enabled write controls",
+   "ok": true,
+   "detail": {
+    "present": false,
+    "enabled": false
+   }
+  },
+  {
+   "name": "Stage A tab shows the read-only banner",
+   "ok": true
+  },
+  {
+   "name": "nothing was written to B or A from the A tab",
+   "ok": true,
+   "detail": {
+    "bNotes": 0,
+    "aNotes": 0
+   }
+  },
+  {
+   "name": "direct learner write to completed A is rejected (stage_not_open)",
+   "ok": true,
+   "detail": {
+    "stage": "A",
+    "reason": "stage_not_open",
+    "recorded": false,
+    "stage_status": "completed",
+    "already_recorded": false
+   }
+  },
+  {
+   "name": "direct team write to completed A is rejected (stage_not_open)",
+   "ok": true,
+   "detail": {
+    "stage": "A",
+    "reason": "stage_not_open",
+    "recorded": false,
+    "stage_status": "completed",
+    "already_recorded": false
+   }
+  },
+  {
+   "name": "A frozen sha unchanged after UI + direct write attempts",
+   "ok": true,
+   "detail": {
+    "shaA0": "c72a2e1fa7d062c7203b02aefd932a185653a0e2f97965049c713b52f29aabf2"
+   }
+  },
+  {
+   "name": "on the open Stage B tab, Sign a note writes into B only",
+   "ok": true
+  },
+  {
+   "name": "switching learner clears the draft note, tab selection and cached stages",
+   "ok": true
+  },
+  {
+   "name": "retake: run 2 opens on Stage A with an empty draft and no carried selection",
+   "ok": true
+  },
+  {
+   "name": "stale run-1 Stage B id after the retake is rejected (run_not_active)",
+   "ok": true,
+   "detail": {
+    "reason": "run_not_active",
+    "recorded": false,
+    "run_status": "abandoned",
+    "already_recorded": false
+   }
+  },
+  {
+   "name": "A of run 1 still frozen with the same sha after the retake",
+   "ok": true
+  },
+  {
+   "name": "viewer check \"readonly\" reports PASS",
+   "ok": true,
+   "detail": "Check: readonly → PASS"
+  },
+  {
+   "name": "viewer check \"retake\" reports PASS",
+   "ok": true,
+   "detail": "Check: retake → PASS"
+  },
+  {
+   "name": "viewer check \"reload\" reports PASS",
+   "ok": true,
+   "detail": "Check: reload → PASS"
+  },
+  {
+   "name": "compare 04-learner|04-team: both C paths shown (c-learner-order vs c-team-order), narrative and actual team orders in separate sections, PLACEHOLDER visible",
+   "ok": true
+  },
+  {
+   "name": "compare 05-ordered|05-held: both C paths shown (c-ordered-only vs c-held-after-start), narrative and actual team orders in separate sections, PLACEHOLDER visible",
+   "ok": true
+  },
+  {
+   "name": "nurse context shows no result values (no \"[PLACEHOLDER value]\" outside the EMR results list)",
+   "ok": true
+  }
+ ]
+}

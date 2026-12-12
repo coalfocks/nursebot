@@ -11,27 +11,36 @@
  .ok{color:#15803d;font-weight:600}.bad{color:#b91c1c;font-weight:600}.muted{color:#64748b}.tag{display:inline-block;border-radius:999px;padding:0 8px;font-size:12px;background:#e2e8f0}
  .carried{background:#eff6ff}pre{background:#f8fafc;border:1px solid #e2e8f0;padding:6px;overflow:auto;font-size:12px}ul{margin:4px 0 4px 18px;padding:0}
  .tabs button.on{background:#2563eb;color:#fff}
+ .readonly{background:#f1f5f9;border:1px dashed #64748b;padding:6px 10px;border-radius:6px;margin:6px 0}
+ .ph{background:#fde68a;color:#78350f;font-weight:700;border-radius:4px;padding:0 4px;font-size:11px}
+ .narr{background:#fff7ed;border-left:4px solid #fb923c;padding:4px 8px;margin:4px 0}.teamord{background:#ecfeff;border-left:4px solid #06b6d4;padding:4px 8px;margin:4px 0}
+ #meta td{font-family:ui-monospace,monospace;font-size:12px}
 </style>
 <h1>Linked L&amp;D stays: server carry-forward test viewer</h1>
 <p class="banner">Synthetic data only. All wording is <b>placeholder</b> until faculty supplies it. Nothing here is part of the app: every button calls the database rules (migration 20261212200000) as the acting user. Sign in as the Super Admin, then act as Learner A1, Learner A2 or Faculty.</p>
+<details id="metaBox" open><summary><b>Build evidence</b> (hashes and test counts, read from the files this viewer runs)</summary><div id="meta" class="muted">loading...</div></details>
 <div id="login"><input id="email" placeholder="Super Admin email" size="34"> <input id="pw" type="password" placeholder="password"> <button class="p" id="go">Sign in</button></div>
 <div id="app" style="display:none">
 <h2>1. Demos (each runs the whole A &rarr; B &rarr; C path through the same RPCs)</h2>
 <div>
  <b>04</b> <button data-demo="04-learner">Learner A1 places the key order</button> <button data-demo="04-team">Team places it (Learner A2 then tries)</button> <button data-compare="04-learner|04-team">Compare C: 04 learner vs team</button><br>
- <b>05</b> <button data-demo="05-ordered">Ordered only (A1)</button> <button data-demo="05-held">Ordered, then started and held in B (A2)</button> <button data-compare="05-ordered|05-held">Compare C: 05 ordered vs started&rarr;held</button>
+ <b>05</b> <button data-demo="05-ordered">Ordered only (A1)</button> <button data-demo="05-held">Ordered, then started and held in B (A2)</button> <button data-compare="05-ordered|05-held">Compare C: 05 ordered vs started&rarr;held</button><br>
+ <b>Checks</b> <button data-check="reload">Reload stability (C read 3&times;)</button> <button data-check="retake">Retake isolation</button> <button data-check="readonly">Read-only history: write into completed A while B is open</button>
  &nbsp; <button id="reset">Reset all runs</button> <span id="msg" class="muted"></span>
 </div>
 <div id="demoOut"></div>
 <h2>2. Manual control</h2>
+<p class="muted">Only the <b>open</b> stage of the <b>active</b> run is writable. Completed and abandoned stages are read-only here and the server rejects writes to them whatever tab is shown. Changing learner or chain, or starting a retake, clears the selected tab, drafts and cached stage data.</p>
 <div>Act as: <select id="who"><option value="a1">Learner A1</option><option value="a2">Learner A2</option></select>
  Chain: <select id="chain"><option>LD-04</option><option>LD-05</option></select> <button id="load">Load</button> <button id="reload">Reload from server and compare</button> <span id="stable"></span></div>
 <div id="manual"></div>
 </div>
 <script>
-const base = location.pathname.replace(/\/viewer.*$/, '');
+const base = location.pathname.replace(/\/viewer.*$/, '').replace(/\/$/, '');
 const $ = (i) => document.getElementById(i);
-let T = '', P = {}, last = '', cur = { run: null, attempts: [], tab: 1 };
+let T = '', P = {}, last = '', cur = { run: null, attempts: [], tab: 1 }, draft = '', gen = 0;
+const PH = '<span class="ph">PLACEHOLDER</span>';
+fetch(base + '/viewer/api/meta').then((r) => r.json()).then((m) => { $('meta').innerHTML = '<table>' + Object.entries(m).map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(typeof v === 'string' ? v : JSON.stringify(v))}</td></tr>`).join('') + '</table>'; }).catch(() => { $('meta').textContent = 'meta unavailable'; });
 const KEY = { 'LD-04': 'ld04-key-order', 'LD-05': 'ld05-key-order' };
 const esc = (s) => String(s ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const api = async (path, init = {}, token = T) => (await fetch(base + path, { ...init, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token, ...(init.headers || {}) } })).json();
@@ -49,7 +58,7 @@ $('go').onclick = async () => {
 
 function ctxHtml(c, title) {
   if (!c) return '<p class="bad">no context</p>';
-  const nc = c.nurse_context, of = nc.opening_facts || {};
+  const nc = c.nurse_context, of = nc.opening_facts || {}, nar = c.emr.team_narrative || {};
   const o = c.emr.orders.map((x) => `<tr class="${x.carried ? 'carried' : ''}"><td>${esc(x.label)} <span class="muted">${esc(x.event_id)}</span></td><td><b>${esc(x.pending ? 'pending' : x.state)}</b></td><td>${esc(x.ordered_by)} in ${esc(x.from_stage)} ${mmss(x.at_elapsed_sec)}${x.carried ? ' <span class="tag">carried</span>' : ''}</td><td>${x.doses_given}</td></tr>`).join('');
   const m = c.emr.mar.map((x) => `<tr><td>${esc(x.order_label)} <span class="muted">${esc(x.order_event_id)}</span></td><td>${esc(x.stage)} ${mmss(x.at_elapsed_sec)}</td><td><b>${esc(x.event)}</b></td><td>${esc(x.origin)}</td></tr>`).join('');
   const r = c.emr.results.map((x) => `<li>${esc(x.order_label)}: <b>${esc(x.value?.value ?? '')}</b> <span class="muted">released in ${esc(x.released_in_stage)} ${mmss(x.released_at_elapsed_sec)} by ${esc(x.released_by)}${x.carried ? ' (carried)' : ''}</span></li>`).join('');
@@ -60,69 +69,101 @@ function ctxHtml(c, title) {
   <h3>MAR events (an order is not a dose)</h3><table><tr><th>Order</th><th>When</th><th>Event</th><th>By</th></tr>${m || '<tr><td colspan=4 class="muted">none</td></tr>'}</table>
   <h3>Released results (chart only)</h3><ul>${r || '<li class="muted">none</li>'}</ul><h3>Signed notes</h3><ul>${n || '<li class="muted">none</li>'}</ul>
   <h3>Learner credit evidence (this stage, learner-origin only)</h3><p>${cr || '<span class="muted">none</span>'}</p>
-  <h3>Nurse context (narrower; PLACEHOLDER wording; no lab values)</h3>
-  <div><b>Opening facts (variant ${esc(c.variant.key || 'none')}):</b> ${esc(of.handoff?.opening_note || '')}${(of.handoff?.team_care || []).map((t) => '<br><i>Team care: ' + esc(t.role) + ': ' + esc(t.text) + '</i>').join('')}<br><span class="muted">${esc(of.patient_state?.summary || '')}</span></div>
-  <ul>${(nc.carried_facts || []).map((f) => '<li>' + esc(f.text) + '</li>').join('') || '<li class="muted">nothing carried</li>'}</ul></div>`;
+  <h3>Team narrative vs actual team orders (separate sections)</h3>
+  <div class="narr"><b>Team NARRATIVE</b> (handoff text, variant ${esc(c.variant.key || 'none')}) ${PH} <span class="muted">not an order, never credit</span><br>${esc(nar.opening_note || '')}${(nar.team_care || []).map((t) => '<br><i>' + esc(t.role) + ': ' + esc(t.text) + '</i>').join('') || ''}</div>
+  <div class="teamord"><b>ACTUAL team orders</b> (ledger rows, origin team/faculty)<ul>${(c.emr.team_orders || []).map((x) => '<li>' + esc(x.label) + ' <span class="muted">' + esc(x.event_id) + ' &middot; ' + esc(x.origin) + ' in ' + esc(x.from_stage) + ' &middot; ' + esc(x.state) + '</span></li>').join('') || '<li class="muted">none</li>'}</ul></div>
+  <h3>Nurse context (narrower; no lab values) ${PH}</h3>
+  <div><b>Opening facts:</b> ${esc(of.handoff?.opening_note || '')}<br><span class="muted">${esc(of.patient_state?.summary || '')}</span></div>
+  <div class="narr"><b>Nurse: team narrative</b> ${PH} ${(nc.team_narrative?.team_care || []).map((t) => esc(t.role) + ': ' + esc(t.text)).join('; ') || '<span class="muted">none</span>'}</div>
+  <div class="teamord"><b>Nurse: actual team orders</b> ${(nc.team_orders || []).map((f) => esc(f.text)).join('<br>') || '<span class="muted">none</span>'}</div>
+  <b>Carried facts</b> (results: status only; notes: titles only)<ul>${(nc.carried_facts || []).map((f) => '<li>' + esc(f.text) + '</li>').join('') || '<li class="muted">nothing carried</li>'}</ul></div>`;
 }
 
 document.addEventListener('click', async (e) => {
-  const d = e.target.closest('[data-demo]'), cmp = e.target.closest('[data-compare]');
+  const d = e.target.closest('[data-demo]'), cmp = e.target.closest('[data-compare]'), chk = e.target.closest('[data-check]');
   if (d) { $('msg').textContent = 'running...'; const r = await api('/viewer/api/demo/' + d.dataset.demo, { method: 'POST' }); $('msg').textContent = ''; $('demoOut').innerHTML = demoHtml(r, d.dataset.demo); }
   if (cmp) {
     $('msg').textContent = 'running both...'; const [a, b] = cmp.dataset.compare.split('|');
     const ra = await api('/viewer/api/demo/' + a, { method: 'POST' }), rb = await api('/viewer/api/demo/' + b, { method: 'POST' }); $('msg').textContent = '';
-    $('demoOut').innerHTML = `<h3>Stage C for both paths</h3><div class="cols"><div><b>${esc(a)}</b> (Learner ${ra.learner === 'a1' ? 'A1' : 'A2'})${ctxHtml(ra.contexts.C)}</div><div><b>${esc(b)}</b> (Learner ${rb.learner === 'a1' ? 'A1' : 'A2'})${ctxHtml(rb.contexts.C)}</div></div>`;
+    $('demoOut').innerHTML = `<h3>Stage C for both paths</h3><div class="cols"><div><b>${esc(a)}</b> (Learner ${ra.learner === 'a1' ? 'A1' : 'A2'}, variant ${esc(ra.contexts.C.variant.key)})${ctxHtml(ra.contexts.C)}</div><div><b>${esc(b)}</b> (Learner ${rb.learner === 'a1' ? 'A1' : 'A2'}, variant ${esc(rb.contexts.C.variant.key)})${ctxHtml(rb.contexts.C)}</div></div>`;
   }
-  if (e.target.id === 'reset') { await api('/viewer/api/reset', { method: 'POST' }); $('msg').textContent = 'All runs reset.'; $('demoOut').innerHTML = ''; $('manual').innerHTML = ''; }
+  if (chk) { $('msg').textContent = 'running check...'; const r = await api('/viewer/api/check/' + chk.dataset.check, { method: 'POST' }); $('msg').textContent = ''; $('demoOut').innerHTML = checkHtml(r); }
+  if (e.target.id === 'reset') { await api('/viewer/api/reset', { method: 'POST' }); $('msg').textContent = 'All runs reset.'; $('demoOut').innerHTML = ''; clearManual(); }
   if (e.target.id === 'load') load();
   if (e.target.id === 'reload') reload();
   const t = e.target.closest('[data-tab]'); if (t) { cur.tab = Number(t.dataset.tab); draw(); }
-  const act = e.target.closest('[data-act]'); if (act) doAct(act.dataset.act, act.dataset.arg);
+  const act = e.target.closest('[data-act]'); if (act && !act.disabled) doAct(act.dataset.act, act.dataset.arg);
 });
+document.addEventListener('input', (e) => { if (e.target.id === 'noteTitle') draft = e.target.value; });
+// Changing learner or chain throws away everything tied to the previous selection (tab, drafts, cached stages) before loading.
+for (const id of ['who', 'chain']) document.addEventListener('change', (e) => { if (e.target.id === id) { clearManual(); load(); } });
+function clearManual() { gen++; cur = { run: null, attempts: [], ctx: {}, tab: 1 }; draft = ''; last = ''; $('manual').innerHTML = ''; $('manual').dataset.who = ''; $('stable').textContent = ''; }
+const checkHtml = (r) => `<h3>Check: ${esc(r.check)} &rarr; ${r.pass ? '<span class="ok">PASS</span>' : '<span class="bad">FAIL</span>'}</h3><table><tr><th>Step</th><th>Expected</th><th>Server answer / observation</th><th></th></tr>${r.rows.map((x) => `<tr><td>${esc(x.step)}</td><td>${esc(x.expect || '')}</td><td><code>${esc(typeof x.got === 'string' ? x.got : JSON.stringify(x.got))}</code></td><td>${x.ok === undefined ? '' : x.ok ? '<span class="ok">ok</span>' : '<span class="bad">no</span>'}</td></tr>`).join('')}</table>${r.extra ? '<div class="cols">' + r.extra.map((c) => '<div>' + ctxHtml(c.ctx, c.title) + '</div>').join('') + '</div>' : ''}`;
 const demoHtml = (r, name) => `<h3>Demo ${esc(name)}: steps</h3><table><tr><th>Step</th><th>Server answer</th></tr>${r.steps.map((s) => '<tr><td>' + esc(s.step) + '</td><td><code>' + esc(JSON.stringify(s.result)) + '</code></td></tr>').join('')}</table>
  <div class="cols"><div>${ctxHtml(r.contexts.A)}</div><div>${ctxHtml(r.contexts.B)}</div></div><div>${ctxHtml(r.contexts.C)}</div>`;
 
 async function load() {
-  const who = $('who').value, chain = $('chain').value;
+  const g = ++gen, who = $('who').value, chain = $('chain').value;
   const chains = await get('faculty', 'linked_case_chains?select=id,chain_key'); const cid = chains.find((c) => c.chain_key === chain)?.id;
   const runs = await get(who, `linked_case_runs?chain_id=eq.${cid}&learner_id=eq.${P[who].id}&order=run_no.desc&limit=1`);
-  cur = { who, chain, cid, run: runs[0] || null, attempts: [], ctx: {}, tab: 1 };
-  if (cur.run) { cur.attempts = await get(who, `linked_case_stage_attempts?run_id=eq.${cur.run.id}&order=stage_index`); for (const a of cur.attempts) cur.ctx[a.stage_index] = await rpc(who, 'linked_stage_context', { p_attempt: a.id }); cur.tab = cur.attempts.length; }
-  last = JSON.stringify(cur.ctx); draw();
+  const next = { who, chain, cid, run: runs[0] || null, attempts: [], ctx: {}, tab: 1 };
+  if (next.run) { next.attempts = await get(who, `linked_case_stage_attempts?run_id=eq.${next.run.id}&order=stage_index`); for (const a of next.attempts) next.ctx[a.stage_index] = await rpc(who, 'linked_stage_context', { p_attempt: a.id }); next.tab = next.attempts.length || 1; }
+  if (g !== gen) return null;   // a newer selection (learner / chain / retake) superseded this load: drop it
+  const sameRun = cur.run && next.run && cur.run.id === next.run.id && cur.who === who && cur.chain === chain;
+  if (!sameRun) draft = '';      // a different learner, chain or run never inherits a draft
+  cur = next; last = JSON.stringify(cur.ctx); draw(); return cur;
 }
 async function reload() {
-  const before = JSON.stringify(cur.ctx); const keep = cur.tab; await load(); cur.tab = keep; draw();
+  const before = JSON.stringify(cur.ctx), keep = cur.tab, runId = cur.run?.id; const c = await load(); if (!c) return; if (c.run?.id === runId) { cur.tab = keep; draw(); }
   $('stable').innerHTML = before === JSON.stringify(cur.ctx) ? '<span class="ok">identical after reload</span>' : '<span class="bad">changed after reload</span>';
 }
+// The ONLY writable view: the selected tab is the open stage, it is the latest stage, and the run is active.
+const viewed = () => cur.attempts.find((x) => x.stage_index === cur.tab);
+const writable = () => { const v = viewed(); return !!(v && cur.run && cur.run.status === 'active' && v.status === 'open' && v.stage_index === cur.attempts.length); };
 function draw() {
-  const a = cur.attempts, open = a.find((x) => x.status === 'open'), last3 = a[a.length - 1], k = KEY[cur.chain];
-  const btn = (label, act, arg, on = true) => `<button ${on ? '' : 'disabled'} data-act="${act}" data-arg="${arg || ''}">${esc(label)}</button>`;
+  const a = cur.attempts, v = viewed(), last3 = a[a.length - 1], k = KEY[cur.chain], w = writable();
+  const btn = (label, act, arg) => `<button data-act="${act}" data-arg="${arg || ''}">${esc(label)}</button>`;
   let html = '';
-  if (!cur.run || cur.run.status !== 'active') html += `<p>${cur.run ? 'Latest run ' + cur.run.run_no + ' is ' + esc(cur.run.status) + '. ' : 'No run yet. '}${btn('Start a run' + (cur.run ? ' (retake)' : ''), 'start', '', true)}</p>`;
+  if (!cur.run || cur.run.status !== 'active') html += `<p>${cur.run ? 'Latest run ' + cur.run.run_no + ' is ' + esc(cur.run.status) + '. ' : 'No run yet. '}${btn('Start a run' + (cur.run ? ' (retake)' : ''), 'start')}</p>`;
   if (cur.run) {
-    html += `<p><b>Run ${cur.run.run_no}</b> (${esc(cur.run.status)}) &middot; learner ${esc(cur.who === 'a1' ? 'A1' : 'A2')} &middot; ordered stages: ${a.map((x) => x.stage_index === 1 ? 'A' : x.stage_index === 2 ? 'B' : 'C').join(' &rarr; ')}</p>`;
-    html += `<div class="tabs">${a.map((x) => `<button class="${cur.tab === x.stage_index ? 'on' : ''}" data-tab="${x.stage_index}">Stage ${'ABC'[x.stage_index - 1]} (${x.status})</button>`).join('')}</div>`;
-    html += `<div><b>Learner:</b> ${btn('Place key order', 'order', k, !!open)} ${btn('MAR: started', 'mar', 'started', !!open)} ${btn('MAR: held', 'mar', 'held', !!open)} ${btn('MAR: given (a dose)', 'mar', 'given', !!open)} ${btn('Sign a note', 'note', '', !!open)} ${btn('Complete this stage', 'complete', '', !!open)} ${btn('Open next stage', 'next', '', !!last3 && last3.status === 'completed' && a.length < 3 && cur.run.status === 'active')} ${btn('Abandon run', 'abandon', '', cur.run.status === 'active')}</div>`;
-    html += `<div><b>Faculty / team:</b> ${btn('Team places the key order', 'teamorder', k, !!open)} ${btn('Release a result', 'result', '', !!open)}</div><p id="actout" class="muted"></p>`;
+    html += `<p><b>Run ${cur.run.run_no}</b> (${esc(cur.run.status)}) &middot; learner ${esc(cur.who === 'a1' ? 'A1' : 'A2')} &middot; ordered stages: ${a.map((x) => 'ABC'[x.stage_index - 1]).join(' &rarr; ')}</p>`;
+    html += `<div class="tabs">${a.map((x) => `<button class="${cur.tab === x.stage_index ? 'on' : ''}" data-tab="${x.stage_index}">Stage ${'ABC'[x.stage_index - 1]} (${x.status}${cur.run.status !== 'active' ? ', run ' + cur.run.status : ''})</button>`).join('')}</div>`;
+    if (w) {
+      html += `<div><b>Learner (writes go to Stage ${'ABC'[v.stage_index - 1]} only):</b> ${btn('Place key order', 'order', k)} ${btn('MAR: started', 'mar', 'started')} ${btn('MAR: held', 'mar', 'held')} ${btn('MAR: given (a dose)', 'mar', 'given')}
+        <br><input id="noteTitle" size="40" placeholder="[PLACEHOLDER] note title (draft)" value="${esc(draft)}"> ${btn('Sign a note', 'note')} ${btn('Complete this stage', 'complete')} ${btn('Abandon run', 'abandon')}</div>`;
+      html += `<div><b>Faculty / team:</b> ${btn('Team places the key order', 'teamorder', k)} ${btn('Release a result', 'result')}</div>`;
+    } else {
+      const why = cur.run.status !== 'active' ? `run ${cur.run.run_no} is ${cur.run.status}` : v && v.status === 'completed' ? `Stage ${'ABC'[v.stage_index - 1]} is completed (frozen ${esc((v.frozen_sha || '').slice(0, 12))})` : 'not the open stage';
+      html += `<div class="readonly"><b>Read-only:</b> ${why}. Nothing on this tab can write. ${last3 && last3.status === 'open' && cur.run.status === 'active' ? `<button data-tab="${last3.stage_index}">Go to open Stage ${'ABC'[last3.stage_index - 1]}</button>` : ''}
+        ${last3 && last3.status === 'completed' && a.length < 3 && cur.run.status === 'active' && cur.tab === last3.stage_index ? btn('Open next stage', 'next') : ''} ${cur.run.status === 'active' ? btn('Abandon run', 'abandon') : ''}</div>`;
+    }
+    html += `<p id="actout" class="muted"></p>`;
     html += ctxHtml(cur.ctx[cur.tab], '');
   }
-  $('manual').innerHTML = html;
+  $('manual').innerHTML = html; $('manual').dataset.who = cur.who || '';
 }
 const eid = (p) => p + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 async function doAct(act, arg) {
-  const who = cur.who, open = cur.attempts.find((x) => x.status === 'open'), k = KEY[cur.chain], label = cur.chain === 'LD-04' ? '[Placeholder] Key order 04' : '[Placeholder] Key order 05';
-  const ctx = open && cur.ctx[open.stage_index], keyOrder = ctx && [...ctx.emr.orders].reverse().find((o) => o.subject_key === k);
+  const g = gen, who = cur.who, runId = cur.run?.id, k = KEY[cur.chain], label = cur.chain === 'LD-04' ? '[Placeholder] Key order 04' : '[Placeholder] Key order 05';
+  const v = viewed(), runLevel = ['start', 'next', 'abandon'].includes(act);
+  // Stage writes target the attempt shown in the selected tab, and only if that tab is writable. The server enforces the same rule.
+  if (!runLevel && !writable()) { $('actout').textContent = 'Blocked: this tab is read-only.'; return; }
+  const target = v, ctx = target && cur.ctx[target.stage_index], keyOrder = ctx && [...ctx.emr.orders].reverse().find((o) => o.subject_key === k);
   let r;
   if (act === 'start') r = await rpc(who, 'linked_start_run', { p_chain: cur.cid });
-  if (act === 'order') r = await rpc(who, 'linked_record', { p_attempt: open.id, p_event_id: eid('ord'), p_kind: 'order', p_event: 'ordered', p_subject: k, p_payload: { label } });
-  if (act === 'mar') r = keyOrder ? await rpc(who, 'linked_record', { p_attempt: open.id, p_event_id: eid('mar'), p_kind: 'mar', p_event: arg, p_parent_event_id: keyOrder.event_id, p_payload: { note: '[placeholder]' } }) : { recorded: false, reason: 'no key order yet' };
-  if (act === 'note') r = await rpc(who, 'linked_record', { p_attempt: open.id, p_event_id: eid('note'), p_kind: 'note', p_event: 'signed', p_subject: 'note-' + open.stage_index, p_payload: { label: '[Placeholder] Signed note ' + 'ABC'[open.stage_index - 1], body: '[placeholder text]' } });
-  if (act === 'complete') r = await rpc(who, 'linked_complete_stage', { p_attempt: open.id });
-  if (act === 'next') r = await rpc(who, 'linked_open_stage', { p_run: cur.run.id, p_stage: cur.attempts.length + 1 });
-  if (act === 'abandon') r = await rpc(who, 'linked_abandon_run', { p_run: cur.run.id });
-  if (act === 'teamorder') r = await rpc('faculty', 'linked_record_as', { p_attempt: open.id, p_origin: 'team', p_event_id: eid('team'), p_kind: 'order', p_event: 'ordered', p_subject: k, p_payload: { label } });
-  if (act === 'result') r = keyOrder ? await rpc('faculty', 'linked_record_as', { p_attempt: open.id, p_origin: 'faculty', p_event_id: eid('res'), p_kind: 'result', p_event: 'released', p_parent_event_id: keyOrder.event_id, p_payload: { label: '[Placeholder] result', value: '[PLACEHOLDER value]' } }) : { recorded: false, reason: 'no key order yet' };
-  const keep = cur.tab; await load(); cur.tab = act === 'next' || act === 'start' ? cur.attempts.length : keep; draw();
+  if (act === 'order') r = await rpc(who, 'linked_record', { p_attempt: target.id, p_event_id: eid('ord'), p_kind: 'order', p_event: 'ordered', p_subject: k, p_payload: { label } });
+  if (act === 'mar') r = keyOrder ? await rpc(who, 'linked_record', { p_attempt: target.id, p_event_id: eid('mar'), p_kind: 'mar', p_event: arg, p_parent_event_id: keyOrder.event_id, p_payload: { note: '[placeholder]' } }) : { recorded: false, reason: 'no key order yet' };
+  if (act === 'note') r = await rpc(who, 'linked_record', { p_attempt: target.id, p_event_id: eid('note'), p_kind: 'note', p_event: 'signed', p_subject: 'note-' + target.stage_index, p_payload: { label: (draft.trim() || '[Placeholder] Signed note ' + 'ABC'[target.stage_index - 1]).slice(0, 200), body: '[placeholder text]' } });
+  if (act === 'complete') r = await rpc(who, 'linked_complete_stage', { p_attempt: target.id });
+  if (act === 'next') r = await rpc(who, 'linked_open_stage', { p_run: runId, p_stage: cur.attempts.length + 1 });
+  if (act === 'abandon') r = await rpc(who, 'linked_abandon_run', { p_run: runId });
+  if (act === 'teamorder') r = await rpc('faculty', 'linked_record_as', { p_attempt: target.id, p_origin: 'team', p_event_id: eid('team'), p_kind: 'order', p_event: 'ordered', p_subject: k, p_payload: { label } });
+  if (act === 'result') r = keyOrder ? await rpc('faculty', 'linked_record_as', { p_attempt: target.id, p_origin: 'faculty', p_event_id: eid('res'), p_kind: 'result', p_event: 'released', p_parent_event_id: keyOrder.event_id, p_payload: { label: '[Placeholder] result', value: '[PLACEHOLDER value]' } }) : { recorded: false, reason: 'no key order yet' };
+  if (g !== gen) return;   // learner/chain changed while the call was in flight: do not repaint the new selection with it
+  if (act === 'note' && r && r.recorded) draft = '';
+  if (['start', 'abandon', 'complete'].includes(act)) draft = '';
+  const keep = cur.tab; const c = await load(); if (!c) return;
+  cur.tab = ['next', 'start', 'complete'].includes(act) || c.run?.id !== runId ? cur.attempts.length || 1 : keep; draw();
   $('actout').textContent = 'Server answer: ' + JSON.stringify(r);
 }
 </script>

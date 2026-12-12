@@ -55,6 +55,71 @@ async function demo(chain, path) {
   const contexts = {}; for (const k of ['A', 'B', 'C']) contexts[k] = await rpc(L, 'linked_stage_context', { p_attempt: attempts[k] });
   return { chain, learner: L, run_id: run, steps, attempts, contexts };
 }
+// ---- checks shown in the viewer (server answers, not UI claims) ----
+const ctxOf = (who, att) => rpc(who, 'linked_stage_context', { p_attempt: att });
+const ledgerIds = async (att) => (await db(`/linked_case_ledger?attempt_id=eq.${att}&select=event_id&order=id`)).data.map((x) => x.event_id);
+async function check(name) {
+  const rows = [], row = (step, got, ok, expect) => rows.push({ step, got, ok, expect });
+  if (name === 'reload') {
+    const d = await demo(...DEMOS['04-learner']); const reads = []; for (let i = 0; i < 3; i++) reads.push(JSON.stringify(await ctxOf(d.learner, d.attempts.C)));
+    row('read C three times', reads.map((r) => crypto.createHash('sha256').update(r).digest('hex').slice(0, 16)).join(' / '), reads.every((r) => r === reads[0]), 'identical');
+    return { check: name, pass: rows.every((r) => r.ok !== false), rows, extra: [{ title: 'C (04 learner path)', ctx: JSON.parse(reads[0]) }] };
+  }
+  if (name === 'retake') {
+    const d1 = await demo(...DEMOS['04-learner']); const c1 = JSON.stringify(await ctxOf('a1', d1.attempts.C));
+    const d2 = await demo('LD-04', { as: 'a1', A: [] });   // abandons run 1 (retake) and walks run 2 with no key order
+    const r2A = await ctxOf('a1', d2.attempts.A), c1after = JSON.stringify(await ctxOf('a1', d1.attempts.C));
+    row('run numbers', `${(await ctxOf('a1', d1.attempts.C)).run_no} -> ${r2A.run_no}`, r2A.run_no > JSON.parse(c1).run_no, 'retake is a new run');
+    row('run 2 Stage A orders / carried facts', `${r2A.emr.orders.length} / ${r2A.nurse_context.carried_facts.length}`, r2A.emr.orders.length === 0 && r2A.nurse_context.carried_facts.length === 0, '0 / 0');
+    row('run 2 C variant (no key order)', d2.contexts.C.variant.key, d2.contexts.C.variant.key === 'c-default', 'c-default');
+    row('run 1 C context unchanged by run 2', c1 === c1after ? 'identical' : 'changed', c1 === c1after, 'identical');
+    const stale = await rpc('a1', 'linked_record', { p_attempt: d1.attempts.C, p_event_id: 'stale-' + Date.now(), p_kind: 'note', p_event: 'signed', p_subject: 'n', p_payload: { label: '[PLACEHOLDER]' } });
+    row('write with a stale run-1 attempt id', stale, stale.recorded === false && stale.reason === 'run_not_active', 'rejected: run_not_active');
+    return { check: name, pass: rows.every((r) => r.ok !== false), rows, extra: [{ title: 'Run 1 C', ctx: JSON.parse(c1after) }, { title: 'Run 2 C', ctx: d2.contexts.C }] };
+  }
+  if (name === 'readonly') {
+    const cid = await chainId('LD-04'), L = 'a1';
+    const active = (await db(`/linked_case_runs?chain_id=eq.${cid}&learner_id=eq.${people()[L].id}&status=eq.active&select=id`)).data?.[0]; if (active) await rpc(L, 'linked_abandon_run', { p_run: active.id });
+    const run = (await rpc(L, 'linked_start_run', { p_chain: cid })).run_id; const att = async (n) => (await db(`/linked_case_stage_attempts?run_id=eq.${run}&stage_index=eq.${n}&select=id`)).data[0].id;
+    const A = await att(1); await rpc(L, 'linked_record', { p_attempt: A, p_event_id: 'ro-a-note', p_kind: 'note', p_event: 'signed', p_subject: 'note-a', p_payload: { label: '[PLACEHOLDER] A note' } });
+    const sha0 = (await rpc(L, 'linked_complete_stage', { p_attempt: A })).frozen_sha, ids0 = await ledgerIds(A);
+    await rpc(L, 'linked_open_stage', { p_run: run, p_stage: 2 }); const B = await att(2);
+    row('A completed and frozen; B open', `A sha ${sha0.slice(0, 16)}, A rows ${ids0.join(',')}`, true);
+    const w1 = await rpc(L, 'linked_record', { p_attempt: A, p_event_id: 'ro-late-note', p_kind: 'note', p_event: 'signed', p_subject: 'note-a2', p_payload: { label: '[PLACEHOLDER] late note' } });
+    row('learner "Sign a note" aimed at completed A', w1, w1.reason === 'stage_not_open', 'rejected: stage_not_open');
+    const w2 = await rpc('faculty', 'linked_record_as', { p_attempt: A, p_origin: 'team', p_event_id: 'ro-late-team', p_kind: 'order', p_event: 'ordered', p_subject: 'x', p_payload: { label: '[PLACEHOLDER]' } });
+    row('team order aimed at completed A', w2, w2.reason === 'stage_not_open', 'rejected: stage_not_open');
+    const bIds = await ledgerIds(B); row('nothing landed in B either', bIds.length ? bIds.join(',') : 'B has no rows', bIds.length === 0, 'B has no rows');
+    const ctxA = await ctxOf(L, A), ids1 = await ledgerIds(A);
+    row('A frozen sha before / after', `${sha0.slice(0, 16)} / ${ctxA.stage.frozen_sha.slice(0, 16)}`, sha0 === ctxA.stage.frozen_sha && JSON.stringify(ids0) === JSON.stringify(ids1), 'unchanged, same A rows');
+    const w3 = await rpc(L, 'linked_record', { p_attempt: B, p_event_id: 'ro-b-note', p_kind: 'note', p_event: 'signed', p_subject: 'note-b', p_payload: { label: '[PLACEHOLDER] B note' } });
+    row('control: the same note aimed at open B', w3, w3.recorded === true, 'recorded in B');
+    await rpc(L, 'linked_abandon_run', { p_run: run });
+    const w4 = await rpc(L, 'linked_record', { p_attempt: B, p_event_id: 'ro-b-abandoned', p_kind: 'note', p_event: 'signed', p_subject: 'note-b2', p_payload: { label: '[PLACEHOLDER]' } });
+    row('write to B after the run is abandoned', w4, w4.reason === 'run_not_active', 'rejected: run_not_active');
+    return { check: name, pass: rows.every((r) => r.ok !== false), rows, extra: [{ title: 'A (frozen)', ctx: ctxA }, { title: 'B (abandoned run)', ctx: await ctxOf(L, B) }] };
+  }
+  return { check: name, pass: false, rows: [{ step: 'unknown check', got: name, ok: false }] };
+}
+// ---- build evidence shown at the top of the viewer: file hashes + test counts (synthetic preview only) ----
+const repo = new URL('../../../', import.meta.url);
+const fileSha = (rel) => { try { return crypto.createHash('sha256').update(fs.readFileSync(new URL(rel, repo))).digest('hex'); } catch { return 'missing'; } };
+const countIn = (rel, re) => { try { const m = fs.readFileSync(new URL(rel, repo), 'utf8').match(re); return m ? m[1] : 'n/a'; } catch { return 'n/a'; } };
+const meta = () => {
+  let qa = 'n/a'; try { const r = JSON.parse(fs.readFileSync(new URL('supabase/preview/linked-ld/evidence/browser-qa-fixed/results.json', repo))).results; qa = `${r.filter((x) => x.ok).length}/${r.length} passed`; } catch {}
+  return {
+    'data': 'SYNTHETIC ONLY. All wording and clinical rules are PLACEHOLDER until Connor\'s team supplies them.',
+    'migration 20261212200000_linked_case_runs_carry_forward.sql sha256': fileSha('supabase/migrations/20261212200000_linked_case_runs_carry_forward.sql'),
+    'integration suite (linked-ld-carry-forward.integration.sql) sha256': fileSha('supabase/tests/linked-ld-carry-forward.integration.sql'),
+    'demo-chains.sql sha256': fileSha('supabase/preview/linked-ld/demo-chains.sql'),
+    'gateway.mjs sha256': fileSha('supabase/preview/linked-ld/gateway.mjs'),
+    'viewer.html sha256': fileSha('supabase/preview/linked-ld/viewer.html'),
+    'SQL suite (evidence/suite-output.txt)': `${countIn('supabase/preview/linked-ld/evidence/suite-output.txt', /ok-count: (\d+)/)} ok, ${countIn('supabase/preview/linked-ld/evidence/suite-output.txt', /fail-count: (\d+)/)} failed`,
+    'mutation: write guard removed (evidence/mutation-guard-removed.txt)': `${countIn('supabase/preview/linked-ld/evidence/mutation-guard-removed.txt', /fail-count: (\d+)/)} checks fail`,
+    'browser QA of this page (evidence/browser-qa-fixed)': qa,
+    'git head (at gateway start)': process.env.GIT_HEAD ?? 'n/a',
+  };
+};
 const DEMOS = {
   '04-learner': ['LD-04', { as: 'a1', A: [{ text: 'the LEARNER places the key order', by: 'learner', kind: 'order', event: 'ordered' }] }],
   '04-team': ['LD-04', { as: 'a2', A: [{ text: 'the TEAM places the key order', by: 'faculty', origin: 'team', kind: 'order', event: 'ordered' }] }],
@@ -67,12 +132,14 @@ http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     if (req.method === 'OPTIONS') { res.writeHead(204, { ...cors, 'access-control-allow-headers': req.headers['access-control-request-headers'] ?? cors['access-control-allow-headers'] }); return res.end(); }
     if (url.pathname === '/healthz') return send(res, 200, { ok: true });
-    if (url.pathname === '/viewer') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); return res.end(viewerHtml); }
+    if (url.pathname === '/viewer/api/meta') return send(res, 200, meta());
+    if (['/', '/viewer', '/viewer/'].includes(url.pathname)) { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); return res.end(viewerHtml); }
     if (url.pathname.startsWith('/viewer/api/')) {
       const c = verify((req.headers.authorization ?? '').replace(/^Bearer /i, '')); const u = c && cfg.users.find((x) => x.id === c.sub);
       if (!u || u.role !== 'super_admin') return send(res, 403, { error: 'forbidden' });
       if (url.pathname === '/viewer/api/people') return send(res, 200, Object.fromEntries(Object.entries(people()).map(([k, v]) => [k, { id: v.id, email: v.email, token: tokenFor(v) }])));
       if (url.pathname === '/viewer/api/reset' && req.method === 'POST') { const r = await db('/rpc/linked_preview_reset', { method: 'POST', body: '{}' }); return send(res, r.ok ? 200 : 500, { ok: r.ok }); }
+      const ck = url.pathname.match(/^\/viewer\/api\/check\/(reload|retake|readonly)$/); if (ck && req.method === 'POST') return send(res, 200, await check(ck[1]));
       const d = url.pathname.match(/^\/viewer\/api\/demo\/([a-z0-9-]+)$/); if (d && req.method === 'POST' && DEMOS[d[1]]) return send(res, 200, await demo(DEMOS[d[1]][0], DEMOS[d[1]][1]));
       return send(res, 404, { error: 'not_found' });
     }
