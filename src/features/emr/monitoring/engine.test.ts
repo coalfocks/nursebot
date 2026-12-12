@@ -108,7 +108,7 @@ describe('attempt clock', () => {
     expect(createAttemptClock('att-2', s, () => t).elapsedSec()).toBe(0);
   });
   it('shift (preview tool) persists; marks round-trip and bad data is ignored', () => {
-    const s = memory(); let t = 5000;
+    const s = memory(); const t = 5000;
     const a = createAttemptClock('x', s, () => t); a.shift(120);
     expect(createAttemptClock('x', s, () => t).elapsedSec()).toBe(120);
     saveMarks('x', s, [{ id: 'm1', atSec: 12, label: 'Called provider' }]);

@@ -93,7 +93,7 @@ function eventShape(event: MonitoringEvent, u: number): number {
   }
 }
 
-function eventDelta(config: AuthorConfig, resolved: { event: MonitoringEvent; startSec: number }[], t: number): number {
+function eventDelta(resolved: { event: MonitoringEvent; startSec: number }[], t: number): number {
   let delta = 0;
   for (const { event, startSec } of resolved) {
     const u = (t - startSec) / event.durationSec;
@@ -129,7 +129,7 @@ export function sampleStage(config: AuthorConfig, fromSec: number, toSec: number
       if (inGap(config, 'fhr', t)) fhr.push(null);
       else {
         const noise = amp === 0 ? 0 : (amp / 2) * fractalNoise(config.seed, 'fhr', t, [[7, 0.5], [3, 0.3], [1.3, 0.2]]) * 1.6;
-        fhr.push(Math.round(clamp(config.fhr.baselineBpm + noise + eventDelta(config, resolved, t), 50, 230)));
+        fhr.push(Math.round(clamp(config.fhr.baselineBpm + noise + eventDelta(resolved, t), 50, 230)));
       }
       if (inGap(config, 'toco', t)) toco.push(null);
       else {
