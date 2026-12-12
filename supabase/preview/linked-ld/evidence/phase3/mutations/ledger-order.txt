@@ -1,0 +1,199 @@
+migration applied twice: ok
+  ok: both demo chains validate and are active (one patient, three ordered rooms, continues_from lineage, a default variant per later stage)
+  ok: the 04 chain has no validation problems
+  ok: a chain with another patient's room / broken continues_from / no default variant cannot be activated
+  ok: the validation names both problems
+  ok: a chain cannot be created already active
+  ok: a variant cannot set goals in handoff
+  ok: a variant cannot set goals in patient_state
+  ok: conditions without a subject are rejected
+  ok: conditions with an unknown state are rejected
+  ok: stage A has no variants (nothing precedes it)
+  ok: each stage room keeps its own goals (variants never touch rooms)
+  ok: L1 starts run 1 of chain 04
+  ok: starting again returns the same active run
+  ok: binding: the run is bound to ONE learner, school and patient
+  ok: stage A has its own assignment for L1 in room 36
+  ok: gate: B cannot open before A is completed
+  ok: gate: C cannot open before B is completed
+  ok: gate: no B/C attempt rows exist
+  ok: cross-learner: L2 cannot open a stage of L1's run
+  ok: cross-learner: L2 cannot record into L1's attempt
+  ok: cross-learner: L2 cannot read L1's stage context
+  ok: cross-learner: L2 cannot complete L1's stage
+  ok: cross-school: a School B learner cannot start a School A chain
+  ok: gate: an authenticated client cannot insert a stage attempt directly
+  ok: an authenticated client cannot write the ledger directly
+  ok: A: learner places the key order
+  ok: order is not a dose: ordering writes no MAR row
+  ok: A: learner orders a CBC (event l1-a-cbc)
+  ok: dedupe: a retried write with the same event id is idempotent (no duplicate row)
+  ok: dedupe: the same event id with different content is rejected, nothing written
+  ok: retries did not add credit (2 learner rows)
+  ok: A: the team places an IV fluids order (origin = team, explicit)
+  ok: a learner cannot claim team origin via payload (origin is server-set)
+  ok: a learner cannot record as team
+  ok: A: learner signs a note
+  ok: a learner cannot release a result
+  ok: A: CBC value returned to faculty, not released
+  ok: no unreleased results: the unreleased value is in neither EMR nor nurse context
+  ok: the CBC shows as pending while unreleased
+  ok: a MAR event needs an existing order event id
+  ok: freeze: completing A freezes its 6 verified rows once
+  ok: freeze: completing A again changes nothing (same hash, no new rows)
+  ok: freeze: stored hash matches the frozen rows
+  ok: freeze: double completion did not double credit (4 learner rows)
+  ok: freeze: nothing new can be recorded into completed A
+  ok: a late retry of an A event id is rejected (stage_not_open, already_recorded) and writes nothing
+  ok: freeze: a completed attempt cannot be modified, even by the owner role
+  ok: ledger rows are immutable
+  ok: 04: B opens with the learner-order variant (key order placed by learner in A)
+  ok: opening B again is idempotent
+  ok: dedupe: a deliberate repeat CBC in B (new event id, same name) is recorded as a distinct order
+  ok: dedupe: retrying the repeat CBC is idempotent
+  ok: B: faculty releases the A CBC result
+  ok: a result is released once
+  ok: B: learner starts the team IV fluids (MAR change)
+  ok: EMR: B contains every A order and note (B ⊇ A)
+  ok: nurse: B contains every A nurse fact (B ⊇ A)
+  ok: dedupe: the two CBCs keep their own ids and status (A released, B pending)
+  ok: the EMR shows two CBC orders, not one
+  ok: pending order carried as pending, with source (learner) and stage (A)
+  ok: EMR: released result shows its value with release stage and timing
+  ok: nurse NARROWER: the newly returned lab value is chart-only, absent from the nurse context
+  ok: nurse: may reference the prior CBC order and who placed it
+  ok: nurse: includes MAR events
+  ok: nurse: authored opening facts are kept separate from carried facts
+  ok: team care appears in context, explicitly as team
+  ok: credit evidence for B = B's own learner rows only (no carried A rows, no faculty release)
+  ok: no future data: A's context is unchanged after B activity (no B rows, no release)
+  ok: reload stability: the same B context on repeated reads
+  ok: B completed
+  ok: 04 learner path: C opens with c-learner-order
+  ok: EMR: C ⊇ A+B (orders, MAR, results, notes)
+  ok: nurse: C ⊇ A+B
+  ok: C shows exactly the five A+B orders
+  ok: MAR change from B carried into C
+  ok: started is not a dose (doses_given 0)
+  ok: signed note from A carried into C
+  ok: released result carried into C with its release stage
+  ok: nurse C: still no lab values
+  ok: C lists the frozen hashes of A and B
+  ok: C: learner holds the IV fluids
+  ok: no future data: B context after C activity equals B at completion (only status/hash differ)
+  ok: team / faculty rows are never learner credit evidence
+  ok: credit evidence = learner-origin rows exactly (each once)
+  ok: reload stability: C context identical on repeated reads
+  ok: C completes and closes the run
+  ok: 04 team path: the team places the key order in A
+  ok: cross-run: L2 cannot act on an order event id from L1's run
+  ok: 04 team path: B opens with b-team-order
+  ok: 04 team path: C opens with c-team-order
+  ok: 04 team path: C shows the key order as placed by the team
+  ok: 04 team path: C handoff (ledger history) shows the team order, actor team
+  ok: 04 team path: team-only order is not "no order" and is not listed as a learner order
+  ok: 04 team path: the team key order earns the learner no credit
+  ok: L1's run data never appears in L2's run
+  ok: 05 ordered path: B = b-ordered
+  ok: 05 ordered path: C = c-ordered-only
+  ok: 05 ordered path: C shows ordered, never started, no MAR, no dose
+  ok: 05: B starts the infusion
+  ok: 05: B holds the infusion
+  ok: 05: held -> refused is a legal transition
+  ok: 05: refused -> given is rejected
+  ok: 05: refused after hold does not match the held variant (falls to default)
+  ok: 05 started-then-held path: C = c-held-after-start
+  ok: 05 started-then-held path: C shows started then held from B, 0 doses
+  ok: 05: C ⊇ B in EMR and nurse
+  ok: 05: nurse sees both MAR events
+  ok: 05: C patient state = held-after-start variant; C handoff history comes from the ledger (ordered in A, started + held in B)
+  ok: C keeps its own goals (variants never overwrite goals)
+  ok: retake: a completed run is followed by a NEW run (run 2)
+  ok: retake: run 2 stage A starts empty (nothing from run 1)
+  ok: retake: event ids are scoped per run (run 2 may reuse l1-a-key)
+  ok: retake: run 1 C context unchanged after run 2 activity (reload stable)
+  ok: retake: the gate applies to the new run too
+  ok: one active run per learner and chain
+  ok: guard: A's live rows hash to its frozen sha at completion
+  ok: guard: learner Sign-a-note into completed A while B is open is rejected (stage_not_open), nothing written
+  ok: guard: learner order into completed A is rejected
+  ok: guard: MAR into completed A is rejected
+  ok: guard: team/faculty write into completed A is rejected too
+  ok: guard: replaying an A event id into A is rejected (already_recorded) and writes nothing
+  ok: frozen A: frozen sha and live-row sha unchanged after every write attempt (before = after)
+  ok: control: the same write aimed at the open stage B lands in B only
+  ok: A context still shows only A's own note
+  ok: guard: write to the open stage of an ABANDONED run is rejected (run_not_active)
+  ok: guard: team/faculty write to an abandoned stage is rejected
+  ok: guard: a stage of an abandoned run cannot be completed (run stays abandoned)
+  ok: retake: L4 run 2
+  ok: guard: stale run-1 Stage B attempt id after the retake is rejected
+  ok: guard: stale run-1 Stage A attempt id after the retake is rejected
+  ok: guard: opening a stage on the stale run-1 id is rejected
+  ok: retake: run 2 Stage A accepts writes
+  ok: frozen A (run 1): sha unchanged after abandon + retake + run-2 writes
+  ok: retake: run 2 sees none of run 1's notes
+  ok: EMR B: team narrative is its own section, flagged not-an-order
+  ok: EMR B: team_orders = the actual ledger team order only
+  ok: nurse B: separate team_narrative and team_orders sections
+  ok: EMR C: team order carried; narrative is C's own handoff, still separate
+  ok: narrative text never appears as an order or carried fact
+  ok: narrative-only variant selected for B
+  ok: narrative-only: the team narrative creates no order, no MAR, no team order, no carried fact (EMR and nurse)
+  ok: narrative-only: the narrative is shown, in its own section
+  ok: narrative-only: no learner credit
+  ok: narrative-only: C conditions read the ledger, not the narrative (no started/held/ordered path)
+  ok: actor: a payload ordered_by/actor claim never changes the server-set origin
+  ok: actor: nurse facts take the actor from origin
+  ok: actor: credit follows origin (learner yes, team no) regardless of payload
+  ok: static: no linked_* function reads an ordered_by field or a payload actor/origin
+  ok: room 36 cannot be deleted while a linked chain uses it
+  ok: room 37 cannot be deleted while a linked chain uses it
+  ok: room 38 cannot be deleted while a linked chain uses it
+  ok: room 39 cannot be deleted while a linked chain uses it
+  ok: room 40 cannot be deleted while a linked chain uses it
+  ok: room 41 cannot be deleted while a linked chain uses it
+  ok: 04 example: B opening history says "no order" (none in A)
+  ok: 04 example: learner places the FIRST key order in B
+  ok: 04 example: the team places its own key order in B
+  ok: scope: B's opening never includes B's own rows (unchanged after B writes)
+  ok: scope: live history through B while B is OPEN covers completed A only
+  ok: 04 example: C history shows the order with stage B, actor learner, status ordered; the team order separately as team
+  ok: 04 example: C does NOT credit A with the B order and does not say "no order"
+  ok: scope: history through A, read after B is COMPLETED, still excludes B (never a later stage)
+  ok: 04 example: learner orders and team orders are separate sections; team entries carry actor=team
+  ok: 04 example: the team order never counts as learner credit; the history is not credit evidence
+  ok: C: learner orders again in C
+  ok: scope: C's opening never includes C's own rows
+  ok: scope: live history through C while C is OPEN excludes C (completed stages only)
+  ok: 05 example: ordered and started in A
+  ok: 05 example: B opening says ordered + started in A
+  ok: 05 example: B opening does NOT say "no order"
+  ok: 05 example: held in B
+  ok: 05 example: C opening says ordered + started in A, held in B
+  ok: 05 example: C does NOT say "started in B"
+  ok: 05 example: history consistent with the MAR (A started, B held, no dose given)
+  ok: grouping: a same-event-id retry adds no row
+  FAIL: ledger order + grouping: two key orders grouped by order id, entries in ledger sequence despite tied / backwards timestamps
+  ok: grouping: a deliberate repeat (new order id) is its own group; the retry did not duplicate
+  ok: no values: the opening history and nurse view carry result STATUS only (value stays chart-only; unreleased "resulted" not listed)
+  ok: control: the EMR (wider) still shows the released value
+  ok: freeze: history sha identical across reloads
+  ok: freeze: stored sha matches the stored history
+  ok: freeze: re-opening C returns the identical stored text
+  ok: faculty edits the history placeholder
+  ok: a learner cannot edit the history placeholder
+  ok: a placeholder must contain {history}
+  ok: freeze: a later template edit does not rewrite an opened stage
+  ok: freeze: a later ledger row in a covered stage does not rewrite C's stored text
+  ok: freeze: the stored opening history cannot be updated
+  ok: retake: run 2 B history comes from run 2 only (no order), with the edited placeholder
+  ok: retake: run 1 C text unchanged
+  ok: scope: an abandoned run's orders never appear in the retake's history
+  ok: control: the abandoned run's own B text still shows its A order
+  ok: actor: history actors come from ledger origin (payload ordered_by/actor claims ignored)
+  ok: actor: placed_by from origin, sections split by origin
+  ok: variants no longer assert order history (patient-state note only)
+linked-ld carry-forward suite: all ok
+ok-count: 194
+fail-count: 1

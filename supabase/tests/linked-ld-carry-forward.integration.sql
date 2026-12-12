@@ -452,6 +452,8 @@ begin
   perform t.ok(t.htext(ctxC) = '[PLACEHOLDER] Key order history: Order r4-b-key (key order): B — learner ordered. Order r4-b-team (key order): B — team ordered.',
                '04 example: C history shows the order with stage B, actor learner, status ordered; the team order separately as team');
   perform t.ok(t.htext(ctxC) not like '%A — %' and t.htext(ctxC) not like '%no order%', '04 example: C does NOT credit A with the B order and does not say "no order"');
+  perform t.ok(public.linked__history(run, 1::smallint) ->> 'text' = '[PLACEHOLDER] Key order history: no order' and public.linked__history(run, 1::smallint) -> 'covered_stages' = '["A"]',
+               'scope: history through A, read after B is COMPLETED, still excludes B (never a later stage)');
   perform t.ok((select array_agg(o ->> 'order_id') from jsonb_array_elements(ctxC -> 'opening_handoff' -> 'history' -> 'subjects' -> 0 -> 'learner_orders') o) = array['r4-b-key']
                and (ctxC -> 'opening_handoff' -> 'history' -> 'subjects' -> 0 -> 'team_orders' -> 0 ->> 'order_id') = 'r4-b-team'
                and (ctxC -> 'opening_handoff' -> 'history' -> 'subjects' -> 0 -> 'team_orders' -> 0 -> 'entries' -> 0 ->> 'actor') = 'team', '04 example: learner orders and team orders are separate sections; team entries carry actor=team');

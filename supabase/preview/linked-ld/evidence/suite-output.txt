@@ -160,6 +160,7 @@ migration applied twice: ok
   ok: scope: live history through B while B is OPEN covers completed A only
   ok: 04 example: C history shows the order with stage B, actor learner, status ordered; the team order separately as team
   ok: 04 example: C does NOT credit A with the B order and does not say "no order"
+  ok: scope: history through A, read after B is COMPLETED, still excludes B (never a later stage)
   ok: 04 example: learner orders and team orders are separate sections; team entries carry actor=team
   ok: 04 example: the team order never counts as learner credit; the history is not credit evidence
   ok: C: learner orders again in C
@@ -194,5 +195,5 @@ migration applied twice: ok
   ok: actor: placed_by from origin, sections split by origin
   ok: variants no longer assert order history (patient-state note only)
 linked-ld carry-forward suite: all ok
-ok-count: 194
+ok-count: 195
 fail-count: 0
