@@ -8,13 +8,13 @@ grant anon, service_role to authenticator;
 
 create type feedback_status as enum ('pending', 'processing', 'completed', 'failed');
 -- Synthetic people. Fixed ids so tests can name them; tokens are mapped to these by the stub auth endpoint.
-create table profiles (id uuid primary key, role text not null, school_id uuid);
-insert into profiles values
-  ('00000000-0000-4000-8000-0000000000b1', 'student',      '00000000-0000-4000-8000-00000000005a'),  -- learner (school A)
-  ('00000000-0000-4000-8000-0000000000c1', 'super_admin',  null),
-  ('00000000-0000-4000-8000-0000000000d1', 'school_admin', '00000000-0000-4000-8000-00000000005a'),  -- admin of school A
-  ('00000000-0000-4000-8000-0000000000d2', 'school_admin', '00000000-0000-4000-8000-00000000005b'),  -- admin of school B
-  ('00000000-0000-4000-8000-0000000000b2', 'student',      '00000000-0000-4000-8000-00000000005b');  -- other learner (school B)
+create table profiles (id uuid primary key, role text not null, school_id uuid, full_name text, email text);
+insert into profiles (id, role, school_id, full_name, email) values
+  ('00000000-0000-4000-8000-0000000000b1', 'student',      '00000000-0000-4000-8000-00000000005a', 'Lena Learner', 'lena.learner@example.test'),  -- learner (school A)
+  ('00000000-0000-4000-8000-0000000000c1', 'super_admin',  null, 'Sam Super', 'sam.super@example.test'),
+  ('00000000-0000-4000-8000-0000000000d1', 'school_admin', '00000000-0000-4000-8000-00000000005a', 'Ada Admin', 'ada.admin@example.test'),  -- admin of school A
+  ('00000000-0000-4000-8000-0000000000d2', 'school_admin', '00000000-0000-4000-8000-00000000005b', 'Bo Admin', 'bo.admin@example.test'),  -- admin of school B
+  ('00000000-0000-4000-8000-0000000000b2', 'student',      '00000000-0000-4000-8000-00000000005b', 'Otto Other', 'otto.other@example.test');  -- other learner (school B)
 create table rooms (id int primary key, room_number text, objective text, case_goals jsonb, expected_diagnosis text, emr_context jsonb);
 create table student_room_assignments (
   id uuid primary key default gen_random_uuid(),

@@ -11,7 +11,7 @@ import { manifestEventToEvaluationEntry } from '../_shared/feedback-manifest.ts'
 import { type SourceCoverage } from '../_shared/feedback-coverage.ts';
 import { computeFeedbackFingerprint } from '../_shared/feedback-fingerprint.ts';
 import { isFeedbackEligibleStatus } from '../_shared/feedback-eligibility.ts';
-import { NO_LEARNER_ACTIVITY_REASON, NO_LEARNER_ACTIVITY_SUMMARY, hasLearnerActivity } from '../_shared/learner-activity.ts';
+import { NO_LEARNER_ACTIVITY_REASON, NO_LEARNER_ACTIVITY_SUMMARY, cutAtCompletion, hasLearnerActivity, isVerifiedLearnerNote, learnerIdentityKeys } from '../_shared/learner-activity.ts';
 import { hasSavedResult, hasSavedScores } from '../_shared/saved-result.ts';
 import { mayRerunFor, resolveCaller } from '../_shared/admin-auth.ts';
 import { PINNED_FEEDBACK_MODEL } from '../_shared/feedback-model.ts';
@@ -136,7 +136,11 @@ Deno.serve(async (req) => {
       const start = scoringStartAt ? { scoring_start_at: scoringStartAt } : null;
       const boundarySequence = typeof scoringBoundary.sequence === 'number' ? scoringBoundary.sequence : typeof firstPageEvent?.sequence === 'number' ? firstPageEvent.sequence : null;
       const boundaryId = typeof firstPageEvent?.event_id === 'string' ? firstPageEvent.event_id : firstPageEventId;
-      const windowEntries = start ? filterTimelineToScoringWindow(entries, start.scoring_start_at, boundaryId, boundarySequence) : { scored: [], uncertain: [] };
+      const windowAll = start ? filterTimelineToScoringWindow(entries, start.scoring_start_at, boundaryId, boundarySequence) : { scored: [], uncertain: [] };
+      // Nothing dated after the recorded completion time is scoring evidence (mixed attempts keep only their in-window work).
+      // An event at exactly the completion time, such as the completion note, is kept. No recorded completion time: no cap.
+      const recordedCompletionAt = events.find((event) => event.event_type === 'assignment_completed')?.occurred_at;
+      const windowEntries = { scored: cutAtCompletion(windowAll.scored, recordedCompletionAt), uncertain: cutAtCompletion(windowAll.uncertain, recordedCompletionAt) };
       const scoredEntries = resolveOrderAuthorship(windowEntries.scored);
       const missingTimestampEvents = entries.filter((entry) => entry.timestamp == null);
       const uncertainTimestampEvents = [...missingTimestampEvents, ...windowEntries.uncertain];
@@ -165,7 +169,11 @@ Deno.serve(async (req) => {
       // The first nurse page is written by the simulation. Without a learner message, order,
       // consult, action or note after it there is nothing to score: record that outcome
       // deterministically instead of sending an opener-only packet to the model.
-      if (!hasLearnerActivity(packet, assignment.student_progress_note)) {
+      // Only notes verified as the learner's count as activity; staff, seeded and unknown-author notes stay in the packet as context.
+      const learnerProfile = await client.from('profiles').select('full_name, email').eq('id', assignment.student_id).maybeSingle();
+      const learnerIdentities = learnerIdentityKeys(learnerProfile.error ? null : learnerProfile.data);
+      const verifiedLearnerNoteIds = scoredEntries.filter((entry) => isVerifiedLearnerNote(entry, learnerIdentities)).map((entry) => entry.id);
+      if (!hasLearnerActivity(packet, assignment.student_progress_note, verifiedLearnerNoteIds)) {
         // Refusals return without any write so a saved row (scores, status, error) is never touched.
         if (commentsOnly) return { refusal: `${NO_LEARNER_ACTIVITY_SUMMARY} Comments were not generated; the prior saved result was kept.` };
         if (hasSavedScores(assignment)) return { refusal: 'No learner activity was found in the timeline but saved scores exist; the prior saved result was kept.' };

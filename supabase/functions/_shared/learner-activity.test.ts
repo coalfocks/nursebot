@@ -3,7 +3,7 @@ import { CONTROL, OPENER_ONLY } from '../../tests/feedback-harness/fixtures';
 import { buildEvidencePacket, resolveOrderAuthorship } from './althea-evidence-packet';
 import { filterTimelineToScoringWindow } from './assignment-timeline';
 import { manifestEventToEvaluationEntry } from './feedback-manifest';
-import { hasLearnerActivity } from './learner-activity';
+import { cutAtCompletion, hasLearnerActivity, isVerifiedLearnerNote, learnerIdentityKeys } from './learner-activity';
 import { hasMeaningfulEvidence } from './evaluation-scoring';
 
 // The same steps generate-feedback runs before the model call.
@@ -42,5 +42,38 @@ describe('learner activity gate', () => {
     expect(hasLearnerActivity({ ...empty, consultEventIds: ['c'] })).toBe(true);
     expect(hasLearnerActivity({ ...empty, learnerActionEventIds: ['a'] })).toBe(true);
     expect(hasLearnerActivity({ ...empty, finalNoteEventId: 'n' })).toBe(true);
+  });
+});
+
+describe('verified learner notes and the completion cut-off', () => {
+  const empty = { learnerCommunicationEventIds: [], learnerOrderEventIds: [], learnerActionEventIds: [], bedsideEventIds: [], consultEventIds: [], finalNoteEventId: 'staff-note' };
+  const ids = learnerIdentityKeys({ full_name: ' Lena  Learner ', email: 'Lena.Learner@Example.test' });
+  const note = (actor_role: string | null) => ({ kind: 'progress-note', actor_role });
+
+  it('only a learner role, the learner name or the learner email verifies a note', () => {
+    for (const author of ['student', 'user', 'learner', 'Lena Learner', 'lena  learner', 'LENA.LEARNER@EXAMPLE.TEST']) expect(isVerifiedLearnerNote(note(author), ids)).toBe(true);
+    for (const author of ['nurse', 'physician', 'unknown', 'Nurse', 'Jane Doe', '', null]) expect(isVerifiedLearnerNote(note(author), ids)).toBe(false);
+    expect(isVerifiedLearnerNote({ kind: 'message', actor_role: 'student' }, ids)).toBe(false); // only notes use this check
+  });
+
+  it('fails closed: no profile means only role values verify; "Nurse"/"unknown" profile names never verify', () => {
+    expect(isVerifiedLearnerNote(note('Lena Learner'), learnerIdentityKeys(null))).toBe(false);
+    expect(isVerifiedLearnerNote(note('student'), learnerIdentityKeys(null))).toBe(true);
+    expect(isVerifiedLearnerNote(note('Nurse'), learnerIdentityKeys({ full_name: 'Nurse', email: null }))).toBe(false);
+  });
+
+  it('a staff/unknown note no longer counts as activity once the verified list is supplied', () => {
+    expect(hasLearnerActivity(empty, '')).toBe(true); // legacy behaviour when no verified list is given
+    expect(hasLearnerActivity(empty, '', [])).toBe(false);
+    expect(hasLearnerActivity(empty, '', ['learner-note'])).toBe(true);
+    expect(hasLearnerActivity(empty, 'completion note', [])).toBe(true); // the completion note on the assignment row still counts
+  });
+
+  it('cuts strictly after the completion time, keeps the completion instant, and ignores a missing/invalid time', () => {
+    const e = (id: string, timestamp: string | null) => ({ id, timestamp });
+    const entries = [e('before', '2026-11-16T04:11:59Z'), e('at', '2026-11-16T04:12:00+00:00'), e('later', '2026-11-16T04:12:00.001Z'), e('none', null)];
+    expect(cutAtCompletion(entries, '2026-11-16T04:12:00Z').map((x) => x.id)).toEqual(['before', 'at', 'none']);
+    expect(cutAtCompletion(entries, null)).toHaveLength(4);
+    expect(cutAtCompletion(entries, 'not a date')).toHaveLength(4);
   });
 });

@@ -27,6 +27,12 @@
 <fieldset><legend>2. What the attempt contains</legend>
  <label><input type=radio name=attempt value=activity checked> Learner activity (messages, orders)</label>
  <label><input type=radio name=attempt value=opener> Genuinely empty opener (only the first nurse page)</label>
+ <label><input type=radio name=attempt value=staff_note> Empty opener + staff notes only (H&amp;P by a physician, unknown-author note) after the page</label>
+ <label><input type=radio name=attempt value=late_message> Empty opener + a learner message dated AFTER completion</label>
+ <label><input type=radio name=attempt value=late_all> Empty opener + late learner message, note and bedside action (all after completion)</label>
+ <label><input type=radio name=attempt value=learner_note> Empty opener + the learner's own EMR note (author = learner name), in window</label>
+ <label><input type=radio name=attempt value=completion_note> Empty opener + the learner's note submitted at completion</label>
+ <label><input type=radio name=attempt value=mixed> Mixed: staff note + two in-window learner messages + one late message</label>
  <label><input type=checkbox id=transferred> Learner transferred to school B after this attempt (assignment stays in school A; "School admin, same school" is school A)</label></fieldset>
 </div><div>
 <fieldset><legend>3. Who is calling</legend>
@@ -62,7 +68,7 @@ function render(r, title) {
   return `<h3>${title}</h3><p>While running: ${r.midflight}. Model calls: ${r.model_calls}. Columns: c = communication score, m = MDM score, ti = technical incomplete, runs = history rows.</p>
   <table><tr><th></th><th>Before request</th><th>After request</th></tr>${rows.map(k => `<tr><td>${k}</td><td>${cell(r.before[k])}</td><td>${cell(r.after[k])}</td></tr>`).join('')}</table>
   <p class="${bad ? 'bad' : 'ok'}">${r.verdict.join(' ')}</p>
-  <details><summary>Response(s)</summary><pre>${JSON.stringify(r.responses, null, 2).replace(/</g,'&lt;')}</pre></details>`;
+  <details><summary>Scoring evidence saved (event ids)</summary><pre>${JSON.stringify(r.scoring_evidence_ids || [], null, 1)}</pre></details><details><summary>Response(s)</summary><pre>${JSON.stringify(r.responses, null, 2).replace(/</g,'&lt;')}</pre></details>`;
 }
 async function run(which) {
   const p = { start: val('start'), attempt: val('attempt'), caller: val('caller'), request: val('request'), midflight: val('midflight'), model: val('model'), transferred: document.getElementById('transferred').checked };

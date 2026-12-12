@@ -4,6 +4,7 @@
 // Synthetic data only: stubbed model and auth, no Supabase/OpenAI, no secrets, nothing persistent.
 //   deno run -A supabase/tests/feedback-harness/real-db/lab.ts <candidate-dir> <deployed-functions-dir> [port] [evidence.json]
 // <candidate-dir> holds functions/ (the guarded v87 scorer + paired rerun handler), the migration and a SHA256SUMS manifest.
+import { LAB_ATTEMPTS } from './manifests.ts';
 import { ACTIVITY, OPENER, SCHOOL, model, moveLearner, newLearner, psql, seed, snap, startHarness, type Who } from './harness.ts';
 
 const [candidateDir, beforeDir, portArg, evidencePath] = Deno.args;
@@ -24,7 +25,7 @@ const html = await Deno.readTextFile(new URL('./lab.html', import.meta.url));
 const lock = { busy: false };
 const jobs = new Map<string, { status: string; result?: unknown; error?: string }>();
 
-type Params = { which: 'fixed' | 'before'; start: 'saved' | 'unscored' | 'failed' | 'no_activity' | 'grade_only' | 'grade_zero' | 'debrief_only'; attempt: 'activity' | 'opener'; caller: Who; request: 'ordinary' | 'force_regrade' | 'comments_only' | 'rerun_assessments'; midflight: 'none' | 'other_result' | 'second_request'; model: 'ok' | 'fails' | 'stalls'; transferred?: boolean };
+type Params = { which: 'fixed' | 'before'; start: 'saved' | 'unscored' | 'failed' | 'no_activity' | 'grade_only' | 'grade_zero' | 'debrief_only'; attempt: 'activity' | 'opener' | 'staff_note' | 'late_message' | 'late_all' | 'learner_note' | 'completion_note' | 'mixed'; caller: Who; request: 'ordinary' | 'force_regrade' | 'comments_only' | 'rerun_assessments'; midflight: 'none' | 'other_result' | 'second_request'; model: 'ok' | 'fails' | 'stalls'; transferred?: boolean };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const h = await startHarness({
@@ -51,7 +52,8 @@ const h = await startHarness({
 console.log(`lab on ${h.base}`);
 
 async function runScenario(p: Params) {
-  model.calls = 0; model.fail = p.model === 'fails'; model.delayMs = p.model === 'stalls' ? 96000 : p.attempt === 'activity' ? 700 : 0;
+  model.calls = 0; model.fail = p.model === 'fails'; model.followPacket = p.attempt !== 'activity'; model.zeros = false;
+  model.delayMs = p.model === 'stalls' ? 96000 : p.attempt === 'activity' ? 700 : 0;
   const manifestDelayS = p.attempt === 'opener' && p.midflight !== 'none' ? 1 : 0;
   const seeds = {
     saved: { scores: [3, 2] as [number, number], debrief: { approach_summary: 'saved summary' } },
@@ -61,8 +63,9 @@ async function runScenario(p: Params) {
   };
   // The assignment is always in school A. "Transferred" moves the learner's CURRENT profile to school B afterwards.
   const learner = await newLearner(SCHOOL.A);
-  const id = await seed({ ...seeds[p.start], studentId: learner, schoolId: SCHOOL.A, manifest: p.attempt === 'opener' ? OPENER : ACTIVITY, manifestDelayS });
+  const id = await seed({ ...seeds[p.start], studentId: learner, schoolId: SCHOOL.A, manifest: p.attempt === 'opener' ? OPENER : p.attempt === 'activity' ? ACTIVITY : LAB_ATTEMPTS[p.attempt], manifestDelayS });
   if (p.transferred) await moveLearner(learner, SCHOOL.B);
+  if (p.attempt === 'completion_note') await psql(`update student_room_assignments set student_progress_note = 'Final note at completion.' where id = '${id}';`);
   const before = await snap(id);
   const flags = p.request === 'force_regrade' ? { forceRegrade: true } : p.request === 'comments_only' ? { commentsOnly: true } : {};
   const send = () => p.request === 'rerun_assessments' ? h.rerun(p.which, { assignment_ids: [id] }, p.caller) : h.call(p.which, id, flags, p.caller);
@@ -76,6 +79,7 @@ async function runScenario(p: Params) {
   }
   const responses = await Promise.all(reqs);
   const after = await snap(id);
+  const evidence: string[] = JSON.parse(await psql(`select coalesce(source_event_ids, '[]'::jsonb) from student_room_assignments where id = '${id}';`));
   const fields = (r: any) => JSON.stringify([r.status, r.c, r.m, r.grade, r.debrief, r.nurse_feedback, r.error]);
   const hadSaved = before.c != null || before.m != null || before.grade != null || before.status === 'completed' || before.debrief != null || before.nurse_feedback != null || p.midflight === 'other_result';
   const refused = responses.every((r) => r.http === 401 || r.http === 403);
@@ -87,5 +91,6 @@ async function runScenario(p: Params) {
     if (after.runs > before.runs) verdict.push('A new history row was added.');
   } else if (p.request !== 'ordinary') verdict.push('Verified administrator: the intentional rerun is allowed to replace the saved result.');
   else verdict.push('Nothing saved yet, so the request is allowed to write the first result.');
-  return { id, which: p.which, midflight: midNote, before, after, responses: responses.map((r) => ({ http: r.http, body: r.body })), model_calls: model.calls, verdict };
+  if (before.c == null && before.m == null && !refused && p.request === 'ordinary' && p.attempt !== 'activity') verdict.push(after.c != null || after.m != null ? `Graded ${after.c}/${after.m} (scorer calls: ${model.calls}).` : after.ti ? `No grade: recorded as no learner activity (scorer calls: ${model.calls}).` : `No grade saved, status ${after.status} (scorer calls: ${model.calls}).`);
+  return { id, which: p.which, midflight: midNote, before, after, responses: responses.map((r) => ({ http: r.http, body: r.body })), model_calls: model.calls, scoring_evidence_ids: evidence, verdict };
 }
