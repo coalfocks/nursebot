@@ -20,6 +20,15 @@ describe('failed feedback recovery', () => {
     expect(screen.getByText(/No learner actions were recorded after the first nurse page/)).toBeInTheDocument();
     expect(screen.queryByText('Something went wrong generating feedback')).toBeNull();
   });
+  it('offers the full review for an ungraded attempt (the dedicated review page handles it)', () => {
+    render(<FeedbackSidebar assignment={{ id: 'assignment', status: 'completed', feedback_status: 'completed', technical_incomplete: true, feedback_debrief: { reason: 'no_learner_activity' }, communication_score: null, mdm_score: null } as never} />);
+    expect(screen.getByRole('button', { name: 'View full review' })).toBeInTheDocument();
+  });
+  it('a genuine 0/5 is a graded review, never "No score assigned"', () => {
+    render(<FeedbackSidebar assignment={{ id: 'assignment', status: 'completed', feedback_status: 'completed', technical_incomplete: false, communication_score: 0, mdm_score: 0 } as never} />);
+    expect(screen.getByText('Feedback ready')).toBeInTheDocument();
+    expect(screen.queryByText('No score assigned')).toBeNull();
+  });
   it('keeps the first-page message for a technically incomplete attempt', () => {
     render(<FeedbackSidebar assignment={{ id: 'assignment', status: 'completed', feedback_status: 'completed', technical_incomplete: true, feedback_debrief: {}, communication_score: null, mdm_score: null } as never} />);
     expect(screen.getByText(/first nurse page was not recorded/)).toBeInTheDocument();

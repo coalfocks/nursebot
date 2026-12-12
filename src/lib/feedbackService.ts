@@ -37,23 +37,37 @@ export async function readFunctionErrorMessage(error: unknown): Promise<string> 
   return fallback;
 }
 
-// A row that already holds a saved result (scores, a legacy grade including 0, a debrief, nurse feedback, or
-// feedback_status = 'completed') must never be flipped to pending/failed by an ordinary request. The condition
-// lives in the UPDATE itself, so it is decided against the CURRENT row, not a read taken before an earlier
-// request finished. Mirrors hasSavedResult / commit_feedback_result.
-const SAVED_RESULT_GUARD = 'feedback_status.is.null,feedback_status.neq.completed';
-async function writeUnlessSaved(assignmentId: string, values: { feedback_status: 'pending' | 'failed'; feedback_error: string | null }): Promise<void> {
-  const { error } = await supabase
-    .from('student_room_assignments')
-    .update(values)
-    .eq('id', assignmentId)
-    .or(SAVED_RESULT_GUARD)
-    .is('communication_score', null)
-    .is('mdm_score', null)
-    .is('grade', null)
-    .is('feedback_debrief', null)
-    .is('nurse_feedback', null);
-  if (error) throw error;
+export function functionErrorStatus(error: unknown): number | null {
+  const context = (error as { context?: unknown } | null)?.context;
+  return context instanceof Response ? context.status : null;
+}
+
+type OwnStatus = 'saved' | 'running' | 'other';
+
+/**
+ * Read-only, owner-scoped status check used after an error, a denial or a lost response. It never writes: the server owns
+ * every retry write (pending when a run starts, failed when it fails, the result when it finishes), always after it has
+ * checked the caller, and never over a saved result. "saved" = scores, a legacy grade (0 counts) or a completed status
+ * (which includes a deliberately ungraded no-learner-activity review).
+ */
+async function readOwnStatus(assignmentId: string): Promise<OwnStatus> {
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const userId = sessionData?.session?.user?.id;
+    if (!userId) return 'other';
+    const { data, error } = await supabase
+      .from('student_room_assignments')
+      .select('feedback_status, communication_score, mdm_score, grade')
+      .eq('id', assignmentId)
+      .eq('student_id', userId)
+      .maybeSingle();
+    if (error || !data) return 'other';
+    if (data.communication_score != null || data.mdm_score != null || data.grade != null || data.feedback_status === 'completed') return 'saved';
+    if (data.feedback_status === 'pending' || data.feedback_status === 'processing') return 'running';
+    return 'other';
+  } catch {
+    return 'other';
+  }
 }
 
 export async function generateFeedback(assignmentId: string): Promise<void> {
@@ -69,25 +83,21 @@ export async function generateFeedback(assignmentId: string): Promise<void> {
       throw new Error('Cannot generate feedback until the assignment is completed');
     }
 
-    // Preserve the prior assessment while a new versioned run is generated. Rows with a saved result are not touched.
-    await writeUnlessSaved(assignmentId, { feedback_status: 'pending', feedback_error: null });
-
+    // No status writes from the browser. The function authorizes the caller first, then writes pending / failed / the result.
     const { data, error } = await supabase.functions.invoke('generate-feedback', {
       body: { assignmentId }
     });
 
-    if (error) {
-      const message = await readFunctionErrorMessage(error);
-      // Reported to the caller either way; only a row without a saved result is marked failed.
-      try { await writeUnlessSaved(assignmentId, { feedback_status: 'failed', feedback_error: message }); } catch (writeError) { console.error('Could not record failed feedback status:', writeError); }
-      throw new Error(message);
-    }
+    if (!error && data?.success) return;
 
-    if (!data?.success) {
-      try { await writeUnlessSaved(assignmentId, { feedback_status: 'failed', feedback_error: 'Failed to generate feedback' }); } catch (writeError) { console.error('Could not record failed feedback status:', writeError); }
-      throw new Error('Failed to generate feedback');
-    }
-
+    const httpStatus = error ? functionErrorStatus(error) : null; // null = no HTTP response (lost response / network)
+    const message = error ? await readFunctionErrorMessage(error) : 'Failed to generate feedback';
+    const own = await readOwnStatus(assignmentId);
+    // A saved result is the answer whatever happened to the request (refused retry, kept review, lost response).
+    if (own === 'saved') return;
+    // The response was lost but the run is still going: the status fallback (PR #86) picks up the result.
+    if (own === 'running' && httpStatus === null) return;
+    throw new Error(httpStatus === null && error ? 'Lost the connection to the feedback service. Check your connection and try again.' : message);
   } catch (error) {
     console.error('Error generating feedback:', error);
     throw error;

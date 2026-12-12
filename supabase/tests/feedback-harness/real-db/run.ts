@@ -144,11 +144,11 @@ await scenario('6j. locked commit itself refuses every saved-result shape (ordin
     const before = await snap(id);
     const patch = JSON.stringify({ feedback_status: 'completed', communication_score: 4, mdm_score: 3, feedback_debrief: { new: true }, feedback_error: 'boom', technical_incomplete: false });
     const outcomes = [] as string[];
-    for (const mode of ['scored', 'incomplete', 'failed']) {
+    for (const mode of ['scored', 'incomplete', 'failed', 'pending']) {
       outcomes.push(await psql(`select commit_feedback_result('${id}', '${mode}', '{"rubric_version":"v","case_key_version":"v","assessment_version":"v","result":{}}'::jsonb, '${patch}'::jsonb, false)->>'committed';`));
     }
     const after = await snap(id);
-    check(`${label}: scored/incomplete/failed all refused and the row is unchanged`, outcomes.every((o) => o === 'false') && JSON.stringify(before) === JSON.stringify(after), { outcomes, before, after });
+    check(`${label}: scored/incomplete/failed/pending all refused and the row is unchanged`, outcomes.every((o) => o === 'false') && JSON.stringify(before) === JSON.stringify(after), { outcomes, before, after });
   }
 });
 
@@ -418,6 +418,39 @@ await scenario('14. bedside review list: exact completion instant kept, +1 micro
   check('the +1 microsecond bedside id is in neither the debrief list nor the scoring evidence', !bedside.includes('action:plus1us') && !sources.includes('action:plus1us'), { bedside, sources });
   check('scoring evidence keeps the in-window and exact-instant bedside ids but not the pre-page or pre-activation ones', sources.includes('action:in-window') && sources.includes('action:exact') && !sources.includes('action:prepage') && !sources.includes('action:pre-activation'), sources);
   check('a bedside event before activation is out of the review list', !bedside.includes('action:pre-activation'), bedside);
+});
+
+// ---- the server, not the browser, owns the "run started" write -----------------------------------------------------------
+await scenario('15. server-owned pending: written after authorization, never over a saved result', async () => {
+  const id = await seed({ status: 'failed', manifest: ACTIVITY });
+  model.delayMs = 900;
+  const req = call(id, {}, 'learner');
+  await sleep(450);
+  const mid = await snap(id);
+  const r = await req; const done = await snap(id);
+  check('owner retry on a failed row: pending (error cleared) while the run is in flight, then the result', mid.status === 'pending' && mid.error === null && r.http === 200 && done.status === 'completed' && done.c === 4, { mid, done });
+
+  reset(); model.delayMs = 700;
+  const saved = await seed({ scores: [3, 2], manifest: ACTIVITY });
+  const req2 = call(saved, { forceRegrade: true }, 'super'); await sleep(300);
+  const mid2 = await snap(saved); await req2;
+  check('verified admin regrade of a saved review is never shown as pending mid-run', mid2.status === 'completed' && mid2.c === 3, mid2);
+
+  reset(); model.delayMs = 700;
+  const stranger = await seed({ status: 'failed', manifest: ACTIVITY });
+  const req3 = call(stranger, {}, 'otherLearner'); await sleep(300);
+  const mid3 = await snap(stranger); const r3 = await req3;
+  check('an unauthorized caller never causes pending: 403 and the row stays failed with its error', r3.http === 403 && mid3.status === 'failed' && mid3.error === 'old error', { r3, mid3 });
+
+  reset(); model.fail = true;
+  const failing = await seed({ status: 'failed', manifest: ACTIVITY });
+  const r4 = await call(failing, {}, 'learner'); const s4 = await snap(failing);
+  check('owner retry that fails: pending, then failed with the server message (all server writes)', r4.http === 500 && s4.status === 'failed' && Boolean(s4.error) && s4.error !== 'old error', { r4, s4 });
+
+  reset();
+  const completed = await seed({ status: 'completed', manifest: ACTIVITY });
+  const r5 = await call(completed, {}, 'learner'); const s5 = await snap(completed);
+  check('a completed review without scores (no activity record) is not flipped to pending by an ordinary retry', r5.http === 200 && s5.status === 'completed' && r5.body.kept === true, { r5, s5 });
 });
 
 // ---- atomicity --------------------------------------------------------------------------------

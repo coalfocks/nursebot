@@ -20,6 +20,7 @@
 --     incomplete    (no-learner-activity / no first page) refused when a saved result exists; an identical
 --                   no-learner-activity record is reported as already recorded instead of written twice.
 --     failed        refused when a saved result exists.
+--     pending       (the server marking a run as started, after caller authorization) refused when a saved result exists.
 --   An EXPLICIT write (p_overwrite = true) is only ever requested by generate-feedback after it has verified an
 --   admin caller (or the service role) server-side; it may replace a saved result. The no-learner-activity path
 --   never passes p_overwrite, so it can never null saved scores.
@@ -48,7 +49,7 @@ declare
   v_reason text;
   v_debrief jsonb;
 begin
-  if p_mode not in ('scored', 'incomplete', 'comments_only', 'failed') then
+  if p_mode not in ('scored', 'incomplete', 'comments_only', 'failed', 'pending') then
     raise exception 'commit_feedback_result: unknown mode %', p_mode;
   end if;
 
@@ -62,6 +63,15 @@ begin
     or cur.feedback_status = 'completed'
     or coalesce(jsonb_typeof(cur.feedback_debrief), 'null') <> 'null'
     or coalesce(jsonb_typeof(cur.nurse_feedback), 'null') <> 'null';
+
+  -- The server, not the browser, marks a run as started. Never over a saved result.
+  if p_mode = 'pending' then
+    if v_has_saved then
+      return jsonb_build_object('committed', false, 'reason', 'saved_result_kept', 'run_id', null);
+    end if;
+    update public.student_room_assignments set feedback_status = 'pending', feedback_error = null where id = p_assignment_id;
+    return jsonb_build_object('committed', true, 'reason', null, 'run_id', null);
+  end if;
 
   if p_mode = 'failed' then
     if v_has_saved then

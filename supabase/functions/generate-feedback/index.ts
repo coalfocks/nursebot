@@ -67,7 +67,7 @@ const scoredAssignmentUpdate = (
   };
 };
 
-type CommitMode = 'scored' | 'incomplete' | 'comments_only' | 'failed';
+type CommitMode = 'scored' | 'incomplete' | 'comments_only' | 'failed' | 'pending';
 type CommitOutcome = { committed: boolean; reason: string | null; run_id: string | null };
 
 // Every write to a feedback result goes through the commit_feedback_result RPC. It locks the
@@ -126,6 +126,9 @@ Deno.serve(async (req) => {
       if (!explicitRerun && hasSavedResult(assignment)) {
         return { runId: null, promptVersion: null, kept: true, reason: 'saved_result_kept' };
       }
+      // The server owns the "run started" write, after caller authorization and never over a saved result
+      // (the commit function re-checks under the row lock). The browser no longer writes pending or failed.
+      if (!commentsOnly && !hasSavedResult(assignment)) await commitFeedback(client, assignment.id, 'pending', null, {});
       const room = (assignment.room ?? {}) as Record<string, unknown>;
       const { data: canonicalManifest, error: manifestError } = await client.rpc('get_assignment_event_manifest', { p_assignment_id: assignmentId });
       if (manifestError) throw manifestError;

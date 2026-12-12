@@ -24,9 +24,9 @@ export const psql = async (sql: string): Promise<string> => {
   return new TextDecoder().decode(r.stdout).trim();
 };
 
-export const model = { calls: 0, delayMs: 0, fail: false, badEvidence: false, mdmMaxTokens: [] as number[], followPacket: false, zeros: false };
+export const model = { calls: 0, delayMs: 0, fail: false, badEvidence: false, mdmMaxTokens: [] as number[], followPacket: false, zeros: false, allZeros: false };
 const learnerIds = CONTROL.events.filter((e) => e.event_type === 'student_message').map((e) => e.event_id);
-const component = (score: number | null, feedback: string, evidence: string[]) => model.zeros && !feedback.startsWith('Brief') && score !== null
+const component = (score: number | null, feedback: string, evidence: string[]) => model.zeros && (model.allZeros || !feedback.startsWith('Brief')) && score !== null
   ? { score: 0, feedback: 'No learner action is recorded for this component.', evidence_event_ids: [], not_scored_reason: null }
   : { score, feedback, evidence_event_ids: evidence, not_scored_reason: null };
 const modelContent = (user: string) => {
@@ -52,8 +52,12 @@ const loadHandler = async (dir: string, fn: string): Promise<Handler> => {
   return captured;
 };
 
-export async function startHarness(opts: { dirs: Record<string, string>; port?: number; extra?: (req: Request) => Promise<Response | null> }) {
-  const secret = (await Deno.readTextFile('/tmp/pgg-jwt-secret')).trim();
+export async function startHarness(opts: {
+  dirs: Record<string, string>; port?: number; extra?: (req: Request) => Promise<Response | null>;
+  /** Preview mode: another PostgREST, its JWT secret, and a resolver that validates real (gateway-signed) user tokens. */
+  restUrl?: string; jwtSecret?: string; resolveUser?: (token: string) => { id: string } | null;
+}) {
+  const secret = opts.jwtSecret ?? (await Deno.readTextFile('/tmp/pgg-jwt-secret')).trim();
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const signingInput = `${b64(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))}.${b64(JSON.stringify({ role: 'service_role', exp: 4102444800 }))}`;
   const postgrestJwt = `${signingInput}.${b64(new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(signingInput))))}`;
@@ -74,14 +78,14 @@ export async function startHarness(opts: { dirs: Record<string, string>; port?: 
     // Stub GoTrue: a bearer token maps to a synthetic user, anything else is invalid.
     if (url.pathname === '/auth/v1/user') {
       const token = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
-      const person = token.startsWith('tok-user-') ? { id: token.slice('tok-user-'.length), token } : Object.values(PEOPLE).find((p) => p.token === token);
+      const person = opts.resolveUser ? (opts.resolveUser(token) ? { ...opts.resolveUser(token)!, token } : undefined) : token.startsWith('tok-user-') ? { id: token.slice('tok-user-'.length), token } : Object.values(PEOPLE).find((p) => p.token === token);
       return person ? json({ id: person.id, aud: 'authenticated', role: 'authenticated', email: `${person.token}@example.test`, app_metadata: {}, user_metadata: {}, created_at: '2026-01-01T00:00:00Z' }) : json({ message: 'invalid JWT' }, 401);
     }
     // rerun-assessments -> generate-feedback (same build) with whatever bearer it sent.
     if (url.pathname === '/functions/v1/generate-feedback') return builds[state.active].gen(req);
     if (url.pathname.startsWith('/rest/v1/')) {
       const headers = new Headers(req.headers); headers.delete('apikey'); headers.delete('host'); headers.set('authorization', `Bearer ${postgrestJwt}`);
-      const res = await fetch(`http://127.0.0.1:55612/${url.pathname.slice('/rest/v1/'.length)}${url.search}`, { method: req.method, headers, body: ['GET', 'HEAD'].includes(req.method) ? undefined : await req.text() });
+      const res = await fetch(`${opts.restUrl ?? 'http://127.0.0.1:55612'}/${url.pathname.slice('/rest/v1/'.length)}${url.search}`, { method: req.method, headers, body: ['GET', 'HEAD'].includes(req.method) ? undefined : await req.text() });
       return new Response(res.body, { status: res.status, headers: res.headers });
     }
     const extra = opts.extra ? await opts.extra(req) : null;

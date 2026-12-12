@@ -200,6 +200,13 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback 
             ? 'No learner actions were recorded after the first nurse page, so this attempt was not scored.'
             : 'This attempt could not be scored because the first nurse page was not recorded.'}
         </p>
+        <button
+          type="button"
+          onClick={() => { window.location.href = `/assignment/${assignment.id}/feedback`; }}
+          className="w-full rounded-md border border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50"
+        >
+          View full review
+        </button>
       </div>
     );
   }

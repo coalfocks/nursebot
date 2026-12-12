@@ -9,11 +9,11 @@ control=$(deno run -A supabase/tests/feedback-harness/run.ts "$DIR" control 2>/d
 j() { jq -r "$2" <<<"$1"; }
 [ "$(j "$opener" .http_status)" = 200 ] && [ "$(j "$opener" .model_calls)" = 0 ] \
   && [ "$(j "$opener" '.response.noLearnerActivity')" = true ] \
-  && [ "$(j "$opener" '.writes|map(select(.op=="POST rpc/commit_feedback_result"))[0]|[.feedback_status,.technical_incomplete,(.scores==null),.reason]|join(",")')" = "completed,true,true,no_learner_activity" ] \
+  && [ "$(j "$opener" '.writes|map(select(.op=="POST rpc/commit_feedback_result" and .mode!="pending"))[0]|[.feedback_status,.technical_incomplete,(.scores==null),.reason]|join(",")')" = "completed,true,true,no_learner_activity" ] \
   || { echo "FAIL opener-only: $opener" >&2; exit 1; }
 echo "opener-only: 200, 0 model calls, completed + technical_incomplete + no scores + reason=no_learner_activity: ok"
 [ "$(j "$control" .http_status)" = 200 ] && [ "$(j "$control" .model_calls)" = 3 ] \
-  && [ "$(j "$control" '.writes|map(select(.op=="POST rpc/commit_feedback_result"))[0]|[.feedback_status,.technical_incomplete,.scores.communication,.scores.mdm]|join(",")')" = "completed,false,4,3" ] \
+  && [ "$(j "$control" '.writes|map(select(.op=="POST rpc/commit_feedback_result" and .mode!="pending"))[0]|[.feedback_status,.technical_incomplete,.scores.communication,.scores.mdm]|join(",")')" = "completed,false,4,3" ] \
   || { echo "FAIL control: $control" >&2; exit 1; }
 echo "normal control: 200, 3 model calls, scored 4/3, technical_incomplete=false: ok"
 # Comments-only on an opener-only attempt is refused: 409, no model call, and ZERO writes of any kind.
