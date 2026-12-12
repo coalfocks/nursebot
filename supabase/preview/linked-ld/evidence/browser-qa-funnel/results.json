@@ -1,7 +1,7 @@
 {
  "expect": "fixed",
  "gateway": "https://skribert.tail12cdf0.ts.net/p83ld",
- "at": "2026-12-12T21:54:19.263Z",
+ "at": "2026-12-12T22:14:46.270Z",
  "results": [
   {
    "name": "Stage A tab (completed) shows no enabled write controls",
@@ -49,7 +49,7 @@
    "name": "A frozen sha unchanged after UI + direct write attempts",
    "ok": true,
    "detail": {
-    "shaA0": "6005b193d8464c892b61c86cabe42e2ceae247706fa64c6722ddc98d41390136"
+    "shaA0": "5abf4b8650901a31bddfb759b04d0ae35f7d2613109ec0dfd2b1c1b80ffef51b"
    }
   },
   {

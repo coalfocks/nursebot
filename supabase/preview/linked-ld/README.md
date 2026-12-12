@@ -94,3 +94,48 @@ Teardown only ever touches throwaway containers:
 - remove only the viewer route: `tailscale funnel --https=443 --set-path /p83ld off` (leave the other routes alone; check `tailscale funnel status` afterwards)
 
 Nothing was applied to a shared project, so there is nothing to roll back there. A rollback file comes with the real migration PR.
+
+## Phase 3 (2026-12-12): opening handoff history comes from the ledger, frozen at open
+**Bug (Connor, hosted A2 retakes), reproduced on the pre-fix build** (`evidence/phase3/repro-before-fix.txt`, fresh runs):
+- Room 04, no order in A and the first order in B: C opened with "the learner placed the key order in **Stage A**".
+- Room 05, ordered and started in A, then held in B: B opened with "**no key order** was placed in Stage A" and C with "started in **Stage B** and then held". The MAR itself was correct.
+
+**Root cause:** the opening text was the faculty variant's `opening_note`, chosen by conditions on the *latest state* of the subject. The stage names and "no order" were hard-coded in the variant wording, not read from the learner's ledger.
+
+**Fix (migration 20261212200000, preview only):**
+- `linked_case_history_templates`: a faculty-editable **history placeholder per order subject** (`{history}` token, `wording = PLACEHOLDER`). It is edited through `linked_set_history_template` (super admin or service role only) and from the viewer.
+- `linked__history(run, upto)` reads **this run only** and **completed stages ≤ upto** only. When B opens it reads A; when C opens it reads A and B. Rows are grouped **by order event id**. Entries are in **ledger sequence** (`ledger.id`), never by name or timestamp. The actor is the server-set `origin`, never `ordered_by` or a payload field. Statuses are carried as recorded: ordered / started / held / administered (dose given) / refused / result released (value in chart only). Unreleased results are excluded and no values are shown. Learner-placed and team-placed orders are separate sections, and the history is never credit. "no order" appears **only** when the subject has no order in the covered stages.
+- **Freeze on open:** `linked__open_stage` stores `opening_history` and its `opening_history_sha` once. Both are immutable (attempt guard). `linked_stage_context` returns the stored copy as `opening_handoff` (EMR level) and `nurse_context.opening_handoff`, and never regenerates it. Template edits and later ledger rows don't rewrite an opened stage. A retake generates from its own run.
+- **Variants** still select patient state (summary, vitals) and the separate team narrative. Their `opening_note` wording no longer asserts any order history. Goals are untouched. The MAR logic is unchanged.
+
+Example output (fresh runs, disposable DB, `evidence/phase3/repro-after-fix.txt`):
+- 04 B: `[PLACEHOLDER] Key order history: no order`
+- 04 C: `... Order repro-b-key (key order): B — learner ordered.`
+- 05 B: `... Order repro-a-key (key order): A — learner ordered; A — learner started.`
+- 05 C: `... Order repro-a-key (key order): A — learner ordered; A — learner started; B — learner held.`
+
+**Tests:** SQL suite 153 → **195** (all ok). The new section 13 covers:
+- the 04 and 05 examples
+- learner vs team sections
+- grouping by order id, including repeats and retries
+- ledger order with tied and backwards timestamps
+- results as status only
+- freeze (reloads, template edit, an injected later ledger row, update blocked)
+- retake and abandoned-run isolation
+- completed-stage-only scope
+- actor from origin
+
+Three phase-2 assertions on the old variant wording were rewritten to assert the ledger history.
+
+**Mutation checks** (`evidence/phase3/mutations/`, `mutate.py`, run with `KEEP_GOING=1`; restored: 195 ok):
+
+| Mutation | Checks that fail |
+| --- | --- |
+| ledger order → `elapsed_sec` | 1 |
+| stage bound removed | 1 |
+| completed-only removed | 2 |
+| freeze → live regeneration | 3 |
+| "no order" unless a learner order was placed in the last stage | 4 |
+| actor from `ordered_by` | 2 |
+
+**Browser QA** (`viewer-qa-phase3.mjs`, headless Chrome, one worker, `capped`): 15/15 locally and 15/15 through `/p83ld`. The phase-2 `viewer-qa.mjs` also passes, 17/17 locally and through `/p83ld`.

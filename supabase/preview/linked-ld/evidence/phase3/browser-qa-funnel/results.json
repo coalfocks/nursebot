@@ -1,0 +1,73 @@
+{
+  "gateway": "https://skribert.tail12cdf0.ts.net/p83ld",
+  "at": "2026-12-12T22:14:48.954Z",
+  "results": [
+    {
+      "name": "header shows phase-3 hashes (migration, suite, demo-chains, gateway, viewer)",
+      "ok": true
+    },
+    {
+      "name": "faculty-editable \"history placeholder per subject\" field is visible with a PLACEHOLDER badge",
+      "ok": true
+    },
+    {
+      "name": "04: B opening history says \"no order\" (none in A)",
+      "ok": true,
+      "detail": "[PLACEHOLDER] Key order history: no order"
+    },
+    {
+      "name": "04: C opening history shows the order in Stage B by the learner, NOT credited to A",
+      "ok": true,
+      "detail": "[PLACEHOLDER] Key order history: Order learner-B-1 (key order): B — learner ordered. Order team-B-2 (key order): B — team ordered."
+    },
+    {
+      "name": "04: learner-placed and team-placed orders shown in separate sections",
+      "ok": true
+    },
+    {
+      "name": "04: PLACEHOLDER badges on the B and C handoffs",
+      "ok": true
+    },
+    {
+      "name": "05: B opening says ordered + started in A (not \"no order\")",
+      "ok": true,
+      "detail": "[PLACEHOLDER] Key order history: Order learner-A-1 (key order): A — learner ordered; A — learner started."
+    },
+    {
+      "name": "05: C opening says ordered + started in A, held in B (not \"started in B\")",
+      "ok": true,
+      "detail": "[PLACEHOLDER] Key order history: Order learner-A-1 (key order): A — learner ordered; A — learner started; B — learner held."
+    },
+    {
+      "name": "05: MAR shown beside it agrees (started in A, held in B)",
+      "ok": true,
+      "detail": "OrderStageEventBylearner-A-1Astartedlearnerlearner-A-1Bheldlearner"
+    },
+    {
+      "name": "freeze: C handoff identical across 3 reloads and equal to what the page shows",
+      "ok": true,
+      "detail": "6588b8ee0bd0abca3ccfd279062270dc83ae9458c12eed2cb816baf830bedc35"
+    },
+    {
+      "name": "manual view (reload from server) shows the same frozen C text",
+      "ok": true
+    },
+    {
+      "name": "freeze: editing the placeholder does not rewrite already-opened C",
+      "ok": true
+    },
+    {
+      "name": "retake: new run uses its own history and the edited placeholder; old run text unchanged",
+      "ok": true,
+      "detail": "[PLACEHOLDER QA-EDIT] Order learner-A-1 (key order): A — learner ordered; A — learner started; B — learner held."
+    },
+    {
+      "name": "no lab values anywhere in the handoff blocks",
+      "ok": true
+    },
+    {
+      "name": "04 run still active after 05 demos (separate chain)",
+      "ok": true
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 {
  "expect": "fixed",
  "gateway": "http://127.0.0.1:55664",
- "at": "2026-12-12T21:53:53.777Z",
+ "at": "2026-12-12T22:14:41.361Z",
  "results": [
   {
    "name": "Stage A tab (completed) shows no enabled write controls",
@@ -49,7 +49,7 @@
    "name": "A frozen sha unchanged after UI + direct write attempts",
    "ok": true,
    "detail": {
-    "shaA0": "c72a2e1fa7d062c7203b02aefd932a185653a0e2f97965049c713b52f29aabf2"
+    "shaA0": "fc70f52fa6ff1e0c96ab96fed2a08f761424e8e15065fe0f7a1ef0e0a666fa11"
    }
   },
   {
