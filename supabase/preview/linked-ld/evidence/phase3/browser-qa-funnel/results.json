@@ -1,6 +1,6 @@
 {
   "gateway": "https://skribert.tail12cdf0.ts.net/p83ld",
-  "at": "2026-12-12T22:14:48.954Z",
+  "at": "2026-12-12T22:15:30.584Z",
   "results": [
     {
       "name": "header shows phase-3 hashes (migration, suite, demo-chains, gateway, viewer)",
@@ -46,7 +46,7 @@
     {
       "name": "freeze: C handoff identical across 3 reloads and equal to what the page shows",
       "ok": true,
-      "detail": "6588b8ee0bd0abca3ccfd279062270dc83ae9458c12eed2cb816baf830bedc35"
+      "detail": "1f5519095cdc741447e0cb5507434da50cf40959ea8e2013f918572fe0dc9ecf"
     },
     {
       "name": "manual view (reload from server) shows the same frozen C text",
