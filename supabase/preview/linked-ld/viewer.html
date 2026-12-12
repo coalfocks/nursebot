@@ -1,0 +1,122 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Linked L&amp;D test viewer (synthetic)</title>
+<style>
+ body{font:14px/1.4 system-ui,sans-serif;max-width:1240px;margin:20px auto;padding:0 12px;color:#1e293b}
+ h1{font-size:20px}h2{font-size:16px;margin:18px 0 6px}h3{font-size:14px;margin:10px 0 4px}
+ .banner{background:#fef9c3;border:1px solid #facc15;padding:8px 12px;border-radius:6px}
+ button{padding:5px 10px;margin:2px;border-radius:6px;border:1px solid #2563eb;background:#fff;color:#2563eb;cursor:pointer}button.p{background:#2563eb;color:#fff}button:disabled{opacity:.4;cursor:default}
+ table{border-collapse:collapse;width:100%;margin:4px 0}td,th{border:1px solid #cbd5e1;padding:3px 6px;text-align:left;vertical-align:top;font-size:13px}th{background:#f1f5f9}
+ .cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}.card{border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;background:#fff}
+ .ok{color:#15803d;font-weight:600}.bad{color:#b91c1c;font-weight:600}.muted{color:#64748b}.tag{display:inline-block;border-radius:999px;padding:0 8px;font-size:12px;background:#e2e8f0}
+ .carried{background:#eff6ff}pre{background:#f8fafc;border:1px solid #e2e8f0;padding:6px;overflow:auto;font-size:12px}ul{margin:4px 0 4px 18px;padding:0}
+ .tabs button.on{background:#2563eb;color:#fff}
+</style>
+<h1>Linked L&amp;D stays: server carry-forward test viewer</h1>
+<p class="banner">Synthetic data only. All wording is <b>placeholder</b> until faculty supplies it. Nothing here is part of the app: every button calls the database rules (migration 20261212200000) as the acting user. Sign in as the Super Admin, then act as Learner A1, Learner A2 or Faculty.</p>
+<div id="login"><input id="email" placeholder="Super Admin email" size="34"> <input id="pw" type="password" placeholder="password"> <button class="p" id="go">Sign in</button></div>
+<div id="app" style="display:none">
+<h2>1. Demos (each runs the whole A &rarr; B &rarr; C path through the same RPCs)</h2>
+<div>
+ <b>04</b> <button data-demo="04-learner">Learner A1 places the key order</button> <button data-demo="04-team">Team places it (Learner A2 then tries)</button> <button data-compare="04-learner|04-team">Compare C: 04 learner vs team</button><br>
+ <b>05</b> <button data-demo="05-ordered">Ordered only (A1)</button> <button data-demo="05-held">Ordered, then started and held in B (A2)</button> <button data-compare="05-ordered|05-held">Compare C: 05 ordered vs started&rarr;held</button>
+ &nbsp; <button id="reset">Reset all runs</button> <span id="msg" class="muted"></span>
+</div>
+<div id="demoOut"></div>
+<h2>2. Manual control</h2>
+<div>Act as: <select id="who"><option value="a1">Learner A1</option><option value="a2">Learner A2</option></select>
+ Chain: <select id="chain"><option>LD-04</option><option>LD-05</option></select> <button id="load">Load</button> <button id="reload">Reload from server and compare</button> <span id="stable"></span></div>
+<div id="manual"></div>
+</div>
+<script>
+const base = location.pathname.replace(/\/viewer.*$/, '');
+const $ = (i) => document.getElementById(i);
+let T = '', P = {}, last = '', cur = { run: null, attempts: [], tab: 1 };
+const KEY = { 'LD-04': 'ld04-key-order', 'LD-05': 'ld05-key-order' };
+const esc = (s) => String(s ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const api = async (path, init = {}, token = T) => (await fetch(base + path, { ...init, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token, ...(init.headers || {}) } })).json();
+const rpc = (who, fn, args) => api('/rest/v1/rpc/' + fn, { method: 'POST', body: JSON.stringify(args || {}) }, P[who].token);
+const get = (who, q) => api('/rest/v1/' + q, {}, P[who].token);
+const mmss = (s) => '+' + String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+
+$('go').onclick = async () => {
+  const r = await (await fetch(base + '/auth/v1/token?grant_type=password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: $('email').value.trim(), password: $('pw').value }) })).json();
+  if (!r.access_token) { $('msg').textContent = 'Login failed'; return; }
+  T = r.access_token; P = await api('/viewer/api/people');
+  if (!P.a1) { alert('Super Admin only'); return; }
+  $('login').style.display = 'none'; $('app').style.display = ''; load();
+};
+
+function ctxHtml(c, title) {
+  if (!c) return '<p class="bad">no context</p>';
+  const o = c.emr.orders.map((x) => `<tr class="${x.carried ? 'carried' : ''}"><td>${esc(x.label)}</td><td><b>${esc(x.state)}</b></td><td>${esc(x.ordered_by)} in ${esc(x.from_stage)}${x.carried ? ' <span class="tag">carried</span>' : ''}</td><td>${x.doses_given}</td><td>${x.credit ? 'credit: Stage ' + esc(x.credit.stage) + ' only' : '<span class="muted">no learner credit</span>'}</td><td>${x.history.map((h) => esc(h.stage) + ' ' + esc(h.event) + (h.seq > 1 ? '#' + h.seq : '') + ' (' + esc(h.origin) + ' ' + mmss(h.elapsed_sec) + ')').join('<br>')}</td></tr>`).join('');
+  const m = c.emr.mar.map((x) => `<tr><td>${esc(x.order_label)}</td><td>${esc(x.stage)} ${mmss(x.at_elapsed_sec)}</td><td><b>${esc(x.event)}</b>${x.seq > 1 ? ' #' + x.seq : ''}</td><td>${esc(x.origin)}</td></tr>`).join('');
+  const r = c.emr.results.map((x) => `<li>${esc(x.label)} <span class="muted">released in ${esc(x.from_stage)} ${mmss(x.at_elapsed_sec)} by ${esc(x.released_by)}${x.carried ? ' (carried)' : ''}</span></li>`).join('');
+  const n = c.emr.notes.map((x) => `<li>${esc(x.title)} <span class="muted">signed in ${esc(x.from_stage)} by ${esc(x.signed_by)}${x.carried ? ' (carried)' : ''}</span></li>`).join('');
+  return `<div class="card"><h3>${esc(title || '')} Stage ${esc(c.stage.label)} &middot; room ${esc(c.stage.room_id)} &middot; <span class="tag">${esc(c.stage.status)}</span> &middot; run ${esc(c.run_no)}</h3>
+  <div><b>Variant:</b> ${esc(c.variant.key || '(none: first stage)')}<br>${esc(c.variant.handoff?.opening_note || '')}${(c.variant.handoff?.team_care || []).map((t) => '<br><i>Team care: ' + esc(t.role) + ': ' + esc(t.text) + '</i>').join('')}<br><span class="muted">${esc(c.variant.patient_state?.summary || '')}</span></div>
+  <h3>EMR orders</h3><table><tr><th>Order</th><th>State</th><th>Source</th><th>Doses</th><th>Credit</th><th>History (stage, event, origin, time in stage)</th></tr>${o || '<tr><td colspan=6 class="muted">none</td></tr>'}</table>
+  <h3>MAR events (an order is not a dose)</h3><table><tr><th>Order</th><th>When</th><th>Event</th><th>By</th></tr>${m || '<tr><td colspan=4 class="muted">none</td></tr>'}</table>
+  <h3>Released results</h3><ul>${r || '<li class="muted">none</li>'}</ul><h3>Signed notes</h3><ul>${n || '<li class="muted">none</li>'}</ul>
+  <h3>Nurse context (same data; placeholder wording)</h3><ul>${c.nurse_context.facts.map((f) => '<li>' + esc(f) + '</li>').join('') || '<li class="muted">nothing carried</li>'}</ul></div>`;
+}
+
+document.addEventListener('click', async (e) => {
+  const d = e.target.closest('[data-demo]'), cmp = e.target.closest('[data-compare]');
+  if (d) { $('msg').textContent = 'running...'; const r = await api('/viewer/api/demo/' + d.dataset.demo, { method: 'POST' }); $('msg').textContent = ''; $('demoOut').innerHTML = demoHtml(r, d.dataset.demo); }
+  if (cmp) {
+    $('msg').textContent = 'running both...'; const [a, b] = cmp.dataset.compare.split('|');
+    const ra = await api('/viewer/api/demo/' + a, { method: 'POST' }), rb = await api('/viewer/api/demo/' + b, { method: 'POST' }); $('msg').textContent = '';
+    $('demoOut').innerHTML = `<h3>Stage C for both paths</h3><div class="cols"><div><b>${esc(a)}</b> (Learner ${ra.learner === 'a1' ? 'A1' : 'A2'})${ctxHtml(ra.contexts.C)}</div><div><b>${esc(b)}</b> (Learner ${rb.learner === 'a1' ? 'A1' : 'A2'})${ctxHtml(rb.contexts.C)}</div></div>`;
+  }
+  if (e.target.id === 'reset') { await api('/viewer/api/reset', { method: 'POST' }); $('msg').textContent = 'All runs reset.'; $('demoOut').innerHTML = ''; $('manual').innerHTML = ''; }
+  if (e.target.id === 'load') load();
+  if (e.target.id === 'reload') reload();
+  const t = e.target.closest('[data-tab]'); if (t) { cur.tab = Number(t.dataset.tab); draw(); }
+  const act = e.target.closest('[data-act]'); if (act) doAct(act.dataset.act, act.dataset.arg);
+});
+const demoHtml = (r, name) => `<h3>Demo ${esc(name)}: steps</h3><table><tr><th>Step</th><th>Server answer</th></tr>${r.steps.map((s) => '<tr><td>' + esc(s.step) + '</td><td><code>' + esc(JSON.stringify(s.result)) + '</code></td></tr>').join('')}</table>
+ <div class="cols"><div>${ctxHtml(r.contexts.A)}</div><div>${ctxHtml(r.contexts.B)}</div></div><div>${ctxHtml(r.contexts.C)}</div>`;
+
+async function load() {
+  const who = $('who').value, chain = $('chain').value;
+  const chains = await get('faculty', 'linked_case_chains?select=id,chain_key'); const cid = chains.find((c) => c.chain_key === chain)?.id;
+  const runs = await get(who, `linked_case_runs?chain_id=eq.${cid}&learner_id=eq.${P[who].id}&order=run_no.desc&limit=1`);
+  cur = { who, chain, cid, run: runs[0] || null, attempts: [], ctx: {}, tab: 1 };
+  if (cur.run) { cur.attempts = await get(who, `linked_case_stage_attempts?run_id=eq.${cur.run.id}&order=stage_index`); for (const a of cur.attempts) cur.ctx[a.stage_index] = await rpc(who, 'linked_stage_context', { p_attempt: a.id }); cur.tab = cur.attempts.length; }
+  last = JSON.stringify(cur.ctx); draw();
+}
+async function reload() {
+  const before = JSON.stringify(cur.ctx); const keep = cur.tab; await load(); cur.tab = keep; draw();
+  $('stable').innerHTML = before === JSON.stringify(cur.ctx) ? '<span class="ok">identical after reload</span>' : '<span class="bad">changed after reload</span>';
+}
+function draw() {
+  const a = cur.attempts, open = a.find((x) => x.status === 'open'), last3 = a[a.length - 1], k = KEY[cur.chain];
+  const btn = (label, act, arg, on = true) => `<button ${on ? '' : 'disabled'} data-act="${act}" data-arg="${arg || ''}">${esc(label)}</button>`;
+  let html = '';
+  if (!cur.run || cur.run.status !== 'active') html += `<p>${cur.run ? 'Latest run ' + cur.run.run_no + ' is ' + esc(cur.run.status) + '. ' : 'No run yet. '}${btn('Start a run' + (cur.run ? ' (retake)' : ''), 'start', '', true)}</p>`;
+  if (cur.run) {
+    html += `<p><b>Run ${cur.run.run_no}</b> (${esc(cur.run.status)}) &middot; learner ${esc(cur.who === 'a1' ? 'A1' : 'A2')} &middot; ordered stages: ${a.map((x) => x.stage_index === 1 ? 'A' : x.stage_index === 2 ? 'B' : 'C').join(' &rarr; ')}</p>`;
+    html += `<div class="tabs">${a.map((x) => `<button class="${cur.tab === x.stage_index ? 'on' : ''}" data-tab="${x.stage_index}">Stage ${'ABC'[x.stage_index - 1]} (${x.status})</button>`).join('')}</div>`;
+    html += `<div><b>Learner:</b> ${btn('Place key order', 'order', k, !!open)} ${btn('MAR: started', 'mar', 'started', !!open)} ${btn('MAR: held', 'mar', 'held', !!open)} ${btn('MAR: given (a dose)', 'mar', 'given', !!open)} ${btn('Sign a note', 'note', '', !!open)} ${btn('Complete this stage', 'complete', '', !!open)} ${btn('Open next stage', 'next', '', !!last3 && last3.status === 'completed' && a.length < 3 && cur.run.status === 'active')} ${btn('Abandon run', 'abandon', '', cur.run.status === 'active')}</div>`;
+    html += `<div><b>Faculty / team:</b> ${btn('Team places the key order', 'teamorder', k, !!open)} ${btn('Release a result', 'result', '', !!open)}</div><p id="actout" class="muted"></p>`;
+    html += ctxHtml(cur.ctx[cur.tab], '');
+  }
+  $('manual').innerHTML = html;
+}
+async function doAct(act, arg) {
+  const who = cur.who, open = cur.attempts.find((x) => x.status === 'open'), k = KEY[cur.chain], label = cur.chain === 'LD-04' ? '[Placeholder] Key order 04' : '[Placeholder] Key order 05';
+  let r;
+  if (act === 'start') r = await rpc(who, 'linked_start_run', { p_chain: cur.cid });
+  if (act === 'order') r = await rpc(who, 'linked_record', { p_attempt: open.id, p_subject: k, p_kind: 'order', p_event: 'ordered', p_payload: { label } });
+  if (act === 'mar') { const n = (cur.ctx[open.stage_index].own_ledger || []).filter((x) => x.event === arg).length + 1; r = await rpc(who, 'linked_record', { p_attempt: open.id, p_subject: k, p_kind: 'mar', p_event: arg, p_payload: { note: '[placeholder]' }, p_event_seq: n }); }
+  if (act === 'note') r = await rpc(who, 'linked_record', { p_attempt: open.id, p_subject: 'note-' + open.stage_index, p_kind: 'note', p_event: 'signed', p_payload: { label: '[Placeholder] Signed note ' + 'ABC'[open.stage_index - 1], text: '[placeholder text]' } });
+  if (act === 'complete') r = await rpc(who, 'linked_complete_stage', { p_attempt: open.id });
+  if (act === 'next') r = await rpc(who, 'linked_open_stage', { p_run: cur.run.id, p_stage: cur.attempts.length + 1 });
+  if (act === 'abandon') r = await rpc(who, 'linked_abandon_run', { p_run: cur.run.id });
+  if (act === 'teamorder') r = await rpc('faculty', 'linked_record_as', { p_attempt: open.id, p_origin: 'team', p_subject: k, p_kind: 'order', p_event: 'ordered', p_payload: { label } });
+  if (act === 'result') r = await rpc('faculty', 'linked_record_as', { p_attempt: open.id, p_origin: 'faculty', p_subject: 'result-' + open.stage_index, p_kind: 'result', p_event: 'released', p_payload: { label: '[Placeholder] Result released in ' + 'ABC'[open.stage_index - 1] } });
+  const keep = cur.tab; await load(); cur.tab = act === 'next' || act === 'start' ? cur.attempts.length : keep; draw();
+  $('actout').textContent = 'Server answer: ' + JSON.stringify(r);
+}
+</script>
