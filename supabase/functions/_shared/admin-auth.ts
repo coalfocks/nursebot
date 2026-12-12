@@ -30,15 +30,28 @@ export async function resolveCaller(req: Request, client: any): Promise<Caller> 
   }
 }
 
-/** True when this caller may intentionally regrade / rerun comments for these students' assignments. */
-export async function mayRerunFor(caller: Caller, client: any, studentIds: Array<string | null | undefined>): Promise<boolean> {
+export interface AssignmentScope { student_id?: string | null; school_id?: string | null }
+
+/**
+ * True when this caller may intentionally regrade / rerun comments for ALL of these assignments.
+ *   service role / super admin  always.
+ *   school admin                for EVERY assignment, both (a) the assignment's own school and (b) the learner's
+ *                               CURRENT profile school must equal the admin's school. A learner who transferred
+ *                               schools therefore cannot be regraded by either school's admin; a missing school on
+ *                               the admin, the assignment or the learner denies. The same learner may appear on
+ *                               several assignments; each one is checked.
+ *   anyone else                 never.
+ */
+export async function mayRerunFor(caller: Caller, client: any, assignments: AssignmentScope[]): Promise<boolean> {
   if (caller.kind === 'service_role') return true;
   if (caller.kind !== 'user') return false;
   if (caller.role === 'super_admin') return true;
   if (caller.role !== 'school_admin' || !caller.schoolId) return false;
-  const ids = [...new Set(studentIds.filter((id): id is string => typeof id === 'string' && id.length > 0))];
-  if (ids.length === 0 || ids.length !== studentIds.length) return false;
-  const { data, error } = await client.from('profiles').select('id, school_id').in('id', ids);
-  if (error || !Array.isArray(data) || data.length !== ids.length) return false;
-  return data.every((p: { school_id: string | null }) => p.school_id === caller.schoolId);
+  if (assignments.length === 0) return false;
+  if (assignments.some((a) => !a.student_id || !a.school_id || a.school_id !== caller.schoolId)) return false;
+  const studentIds = [...new Set(assignments.map((a) => a.student_id as string))];
+  const { data, error } = await client.from('profiles').select('id, school_id').in('id', studentIds);
+  if (error || !Array.isArray(data)) return false;
+  const current = new Map<string, string | null>(data.map((p: { id: string; school_id: string | null }) => [p.id, p.school_id]));
+  return assignments.every((a) => current.get(a.student_id as string) === caller.schoolId);
 }

@@ -10,6 +10,7 @@ export const PEOPLE = {
   adminB: { id: '00000000-0000-4000-8000-0000000000d2', token: 'tok-admin-b' },
   otherLearner: { id: '00000000-0000-4000-8000-0000000000b2', token: 'tok-learner-b' },
 } as const;
+export const SCHOOL = { A: '00000000-0000-4000-8000-00000000005a', B: '00000000-0000-4000-8000-00000000005b' } as const;
 export type Who = keyof typeof PEOPLE | 'service' | 'anonymous';
 const SERVICE_KEY_LABEL = 'stub-service-role-key';
 
@@ -106,14 +107,20 @@ export type Seed = {
   noActivity?: boolean;                   // a saved no-learner-activity record (+ one history row)
   manifest?: unknown; manifestDelayS?: number;
   student?: 'learner' | 'otherLearner';
+  studentId?: string;                     // a specific profile (see newLearner); overrides `student`
+  schoolId?: string | null;               // the ASSIGNMENT's school (default: school A)
 };
+// A fresh synthetic learner profile (e.g. to model a school transfer or repeat attempts without touching shared people).
+export const newLearner = async (school: string | null): Promise<string> =>
+  (await psql(`insert into profiles (id, role, school_id) values (gen_random_uuid(), 'student', ${school ? `'${school}'` : 'null'}) returning id;`)).split('\n')[0];
+export const moveLearner = (id: string, school: string | null) => psql(`update profiles set school_id = ${school ? `'${school}'` : 'null'} where id = '${id}';`);
 export const seed = async (s: Seed = {}): Promise<string> => {
   const hasSaved = Boolean(s.scores);
   const status = s.status ?? (hasSaved || s.noActivity ? 'completed' : 'pending');
   const debrief = s.debrief ?? (s.noActivity ? { technical_incomplete: true, reason: 'no_learner_activity' } : null);
   const lit = (v: unknown) => v == null ? 'null' : `$j$${JSON.stringify(v)}$j$::jsonb`;
-  const id = (await psql(`insert into student_room_assignments (student_id, room_id, status, student_progress_note, rubric_version, assessment_case_key_version, assessment_version, feedback_status, feedback_error, communication_score, mdm_score, grade, technical_incomplete, feedback_debrief, nurse_feedback)
-    values ('${PEOPLE[s.student ?? 'learner'].id}', 80, 'completed', '', 'seed-rubric', 'seed-key', 'seed-assessment', '${status}', ${status === 'failed' ? `'old error'` : 'null'},
+  const id = (await psql(`insert into student_room_assignments (student_id, school_id, room_id, status, student_progress_note, rubric_version, assessment_case_key_version, assessment_version, feedback_status, feedback_error, communication_score, mdm_score, grade, technical_incomplete, feedback_debrief, nurse_feedback)
+    values ('${s.studentId ?? PEOPLE[s.student ?? 'learner'].id}', ${s.schoolId === null ? 'null' : `'${s.schoolId ?? SCHOOL.A}'`}, 80, 'completed', '', 'seed-rubric', 'seed-key', 'seed-assessment', '${status}', ${status === 'failed' ? `'old error'` : 'null'},
     ${s.scores?.[0] ?? 'null'}, ${s.scores?.[1] ?? 'null'}, ${s.grade ?? 'null'}, ${s.noActivity ? 'true' : 'false'}, ${lit(debrief)}, ${lit(s.nurseFeedback)}) returning id;`)).split('\n')[0];
   await psql(`insert into fixture_manifest values ('${id}', $j$${JSON.stringify(s.manifest ?? CONTROL)}$j$::jsonb, ${s.manifestDelayS ?? 0});`);
   if (s.noActivity) await psql(`insert into feedback_assessment_runs (assignment_id, attempt_id, rubric_version, case_key_version, assessment_version, technical_incomplete, result) values ('${id}','${id}','v','v','v',true,'{"reason":"no_learner_activity"}');`);

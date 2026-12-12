@@ -88,7 +88,7 @@ Deno.serve(async (req) => {
     // Build query to fetch assignments
     let query = supabaseClient
       .from('student_room_assignments')
-      .select('id, room_id, student_id, status, feedback_status')
+      .select('id, room_id, student_id, school_id, status, feedback_status')
       .eq('status', 'completed'); // Only rerun explicitly completed assignments
 
     // Apply filters based on request
@@ -128,7 +128,7 @@ Deno.serve(async (req) => {
       );
     }
 
-    if (!(await mayRerunFor(caller, supabaseClient, assignments.map((a) => a.student_id)))) {
+    if (!(await mayRerunFor(caller, supabaseClient, assignments))) {
       return new Response(JSON.stringify({ error: 'Not authorized to rerun one or more of these assignments' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 

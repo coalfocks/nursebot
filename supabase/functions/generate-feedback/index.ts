@@ -109,7 +109,7 @@ Deno.serve(async (req) => {
       if (!isFeedbackEligibleStatus(assignment.status)) throw new Error('Cannot generate feedback for incomplete assignment');
       if (wantsExplicit) {
         const caller = await resolveCaller(req, client);
-        if (!(await mayRerunFor(caller, client, [assignment.student_id]))) return { forbidden: 'Regrading or regenerating comments requires an authorized administrator.' };
+        if (!(await mayRerunFor(caller, client, [{ student_id: assignment.student_id, school_id: assignment.school_id }]))) return { forbidden: 'Regrading or regenerating comments requires an authorized administrator.' };
         explicitRerun = true;
       }
       // An ordinary request on a row that already holds a saved result (scores, legacy grade, debrief, nurse

@@ -18,7 +18,7 @@ insert into profiles values
 create table rooms (id int primary key, room_number text, objective text, case_goals jsonb, expected_diagnosis text, emr_context jsonb);
 create table student_room_assignments (
   id uuid primary key default gen_random_uuid(),
-  student_id uuid references profiles(id), room_id int references rooms(id), status text not null default 'completed', is_sandbox boolean default true,
+  student_id uuid references profiles(id), school_id uuid, room_id int references rooms(id), status text not null default 'completed', is_sandbox boolean default true,
   student_progress_note text,
   feedback_status feedback_status default 'pending', feedback_error text,
   communication_score numeric(3,1), mdm_score numeric(3,1), grade numeric,

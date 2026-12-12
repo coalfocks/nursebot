@@ -25,7 +25,8 @@
  <label><input type=radio name=start value=debrief_only> Saved debrief only (no scores)</label></fieldset>
 <fieldset><legend>2. What the attempt contains</legend>
  <label><input type=radio name=attempt value=activity checked> Learner activity (messages, orders)</label>
- <label><input type=radio name=attempt value=opener> Genuinely empty opener (only the first nurse page)</label></fieldset>
+ <label><input type=radio name=attempt value=opener> Genuinely empty opener (only the first nurse page)</label>
+ <label><input type=checkbox id=transferred> Learner transferred to school B after this attempt (assignment stays in school A; "School admin, same school" is school A)</label></fieldset>
 </div><div>
 <fieldset><legend>3. Who is calling</legend>
  <label><input type=radio name=caller value=learner checked> The learner (own login)</label>
@@ -62,7 +63,7 @@ function render(r, title) {
   <details><summary>Response(s)</summary><pre>${JSON.stringify(r.responses, null, 2).replace(/</g,'&lt;')}</pre></details>`;
 }
 async function run(which) {
-  const p = { start: val('start'), attempt: val('attempt'), caller: val('caller'), request: val('request'), midflight: val('midflight'), model: val('model') };
+  const p = { start: val('start'), attempt: val('attempt'), caller: val('caller'), request: val('request'), midflight: val('midflight'), model: val('model'), transferred: document.getElementById('transferred').checked };
   const r = await fetch(base + 'api/run', { method: 'POST', body: JSON.stringify({ ...p, which }) });
   return r.json();
 }

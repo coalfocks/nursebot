@@ -2,7 +2,7 @@
 // with a stubbed model and stub auth, and checks what really lands in the database under overlapping requests.
 // Synthetic data only. No Supabase project, no OpenAI.
 //   deno run -A supabase/tests/feedback-harness/real-db/run.ts <functions-dir> [--json out.json]
-import { ACTIVITY, OPENER, model, psql, seed, snap, startHarness } from './harness.ts';
+import { ACTIVITY, OPENER, SCHOOL, model, moveLearner, newLearner, psql, seed, snap, startHarness } from './harness.ts';
 
 const [dir] = Deno.args;
 if (!dir) { console.error('usage: run.ts <functions-dir> [--json out.json]'); Deno.exit(2); }
@@ -219,6 +219,67 @@ await scenario('9d. rerun-assessments with a failing model must not mark the sav
   model.fail = true;
   const r = await rerun({ assignment_ids: [id] }, 'super'); const s = await snap(id);
   check('the rerun reports the failure but the saved review stays completed 3/2, no error text', r.http === 200 && r.body.success === false && isSaved(s, 0), { r, s });
+});
+
+// ---- school scope: assignment school AND the learner's CURRENT school must both match the school admin ----
+await scenario('9e. transfer: assignment in school A, learner now in school B', async () => {
+  const learner = await newLearner(SCHOOL.A);
+  const id = await seed({ scores: [3, 2], studentId: learner, schoolId: SCHOOL.A, manifest: ACTIVITY });
+  await moveLearner(learner, SCHOOL.B);
+  const before = await snap(id);
+  const viaGen = [] as number[]; const viaRerun = [] as number[];
+  for (const who of ['adminA', 'adminB'] as const) { viaGen.push((await call(id, { forceRegrade: true }, who)).http); viaRerun.push((await rerun({ assignment_ids: [id] }, who)).http); }
+  check('generate-feedback: neither school admin may regrade (A: assignment ok, learner moved; B: learner here, assignment not)', JSON.stringify(viaGen) === '[403,403]', viaGen);
+  check('rerun-assessments: neither school admin may rerun', JSON.stringify(viaRerun) === '[403,403]', viaRerun);
+  check('commentsOnly is refused the same way', (await call(id, { commentsOnly: true }, 'adminA')).http === 403 && (await call(id, { commentsOnly: true }, 'adminB')).http === 403, null);
+  check('row unchanged, no model calls', JSON.stringify(await snap(id)) === JSON.stringify(before) && model.calls === 0, await snap(id));
+  const sup = await call(id, { forceRegrade: true }, 'super'); const s = await snap(id);
+  check('super admin is unaffected: regrade works', sup.http === 200 && s.c === 4 && s.m === 3, { sup, s });
+  const ord = await seed({ scores: [3, 2], studentId: learner, schoolId: SCHOOL.A });
+  const o = await call(ord); check('ordinary retry behaves exactly as before for the transferred learner (kept)', o.http === 200 && o.body.kept === true, o);
+});
+
+await scenario('9f. transfer the other way: assignment in school B, learner now in school A', async () => {
+  const learner = await newLearner(SCHOOL.B);
+  const id = await seed({ scores: [3, 2], studentId: learner, schoolId: SCHOOL.B, manifest: ACTIVITY });
+  await moveLearner(learner, SCHOOL.A);
+  const codes = [(await call(id, { forceRegrade: true }, 'adminA')).http, (await call(id, { forceRegrade: true }, 'adminB')).http, (await rerun({ assignment_ids: [id] }, 'adminA')).http, (await rerun({ assignment_ids: [id] }, 'adminB')).http];
+  check('both school admins refused on both entry points', JSON.stringify(codes) === '[403,403,403,403]', codes);
+});
+
+await scenario('9g. missing scope is denied', async () => {
+  const noSchoolLearner = await newLearner(null);
+  const a = await seed({ scores: [3, 2], studentId: noSchoolLearner, schoolId: SCHOOL.A, manifest: ACTIVITY });
+  const noAssignmentSchool = await seed({ scores: [3, 2], schoolId: null, manifest: ACTIVITY });
+  const ok = await seed({ scores: [3, 2], manifest: ACTIVITY });
+  check('learner profile has no school: school admin refused (both entry points)', (await call(a, { forceRegrade: true }, 'adminA')).http === 403 && (await rerun({ assignment_ids: [a] }, 'adminA')).http === 403, null);
+  check('assignment has no school: school admin refused (both entry points)', (await call(noAssignmentSchool, { forceRegrade: true }, 'adminA')).http === 403 && (await rerun({ assignment_ids: [noAssignmentSchool] }, 'adminA')).http === 403, null);
+  await psql(`update profiles set school_id = null where id = '00000000-0000-4000-8000-0000000000d1';`);
+  try { check('school admin with no school: refused', (await call(ok, { forceRegrade: true }, 'adminA')).http === 403 && (await rerun({ assignment_ids: [ok] }, 'adminA')).http === 403, null); }
+  finally { await psql(`update profiles set school_id = '${SCHOOL.A}' where id = '00000000-0000-4000-8000-0000000000d1';`); }
+  check('empty rerun target list cannot be used to probe: unknown assignment id refused or empty', (await rerun({ assignment_ids: ['00000000-0000-4000-8000-00000000ffff'] }, 'adminA')).http !== 500, null);
+  const sup = await call(noAssignmentSchool, { forceRegrade: true }, 'super');
+  check('super admin still works when school scope is missing', sup.http === 200, sup);
+});
+
+await scenario('9h. repeat attempts for the same learner (valid) are allowed after checking every assignment', async () => {
+  const learner = await newLearner(SCHOOL.A);
+  const ids = [await seed({ scores: [3, 2], studentId: learner, schoolId: SCHOOL.A }), await seed({ scores: [3, 2], studentId: learner, schoolId: SCHOOL.A }), await seed({ scores: [3, 2], studentId: learner, schoolId: SCHOOL.A })];
+  const r = await rerun({ assignment_ids: ids }, 'adminA');
+  const snaps = await Promise.all(ids.map(snap));
+  check('three attempts by one learner in one request: all rescored 4/3 by the same-school admin', r.http === 200 && r.body.success === true && snaps.every((s) => s.c === 4 && s.m === 3), { r, snaps });
+  const single = await call(ids[0], { forceRegrade: true }, 'adminA');
+  check('and each attempt individually via generate-feedback', single.http === 200, single);
+});
+
+await scenario('9i. a mixed request is all-or-nothing: one out-of-scope assignment refuses every one', async () => {
+  const learner = await newLearner(SCHOOL.A);
+  const good = await seed({ scores: [3, 2], studentId: learner, schoolId: SCHOOL.A });
+  const moved = await seed({ scores: [3, 2], studentId: learner, schoolId: SCHOOL.B });          // same learner, an attempt from school B
+  const otherLearner = await seed({ scores: [3, 2], student: 'otherLearner', schoolId: SCHOOL.B });
+  const r = await rerun({ assignment_ids: [good, moved, otherLearner] }, 'adminA');
+  const snaps = await Promise.all([good, moved, otherLearner].map(snap));
+  check('403 and nothing regraded (including the valid one)', r.http === 403 && snaps.every((s) => isSaved(s, 0)) && model.calls === 0, { r, snaps });
 });
 
 // ---- atomicity --------------------------------------------------------------------------------
