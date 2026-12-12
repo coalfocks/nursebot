@@ -43,10 +43,13 @@ async function demo(chain, path) {
   const att = async (n) => (await db(`/linked_case_stage_attempts?run_id=eq.${run}&stage_index=eq.${n}&select=id`)).data?.[0]?.id;
   attempts.A = await att(1);
   const label = chain === 'LD-04' ? '[Placeholder] Key order 04' : '[Placeholder] Key order 05';
-  for (const s of path.A ?? []) note('A: ' + s.text, s.by === 'faculty' ? await rpc('faculty', 'linked_record_as', { p_attempt: attempts.A, p_origin: s.origin, p_subject: subject, p_kind: s.kind, p_event: s.event, p_payload: { label } }) : await rpc(L, 'linked_record', { p_attempt: attempts.A, p_subject: subject, p_kind: s.kind, p_event: s.event, p_payload: s.kind === 'order' ? { label } : {}, p_event_seq: s.seq ?? 1 }));
+  let keyId = null, i = 0;
+  for (const s of path.A ?? []) { const id = `${s.by === 'faculty' ? 'team' : 'learner'}-A-${++i}`; if (s.kind === 'order') keyId = id;
+    note('A: ' + s.text, s.by === 'faculty' ? await rpc('faculty', 'linked_record_as', { p_attempt: attempts.A, p_origin: s.origin, p_event_id: id, p_kind: s.kind, p_event: s.event, p_subject: subject, p_payload: { label } })
+      : await rpc(L, 'linked_record', { p_attempt: attempts.A, p_event_id: id, p_kind: s.kind, p_event: s.event, p_subject: subject, p_payload: { label } })); }
   note('A: complete', await rpc(L, 'linked_complete_stage', { p_attempt: attempts.A }));
   note('open B', await rpc(L, 'linked_open_stage', { p_run: run, p_stage: 2 })); attempts.B = await att(2);
-  for (const s of path.B ?? []) note('B: ' + s.text, await rpc(L, 'linked_record', { p_attempt: attempts.B, p_subject: subject, p_kind: s.kind, p_event: s.event, p_payload: s.kind === 'order' ? { label } : {}, p_event_seq: s.seq ?? 1 }));
+  for (const s of path.B ?? []) note('B: ' + s.text, await rpc(L, 'linked_record', { p_attempt: attempts.B, p_event_id: `learner-B-${++i}`, p_kind: s.kind, p_event: s.event, p_parent_event_id: keyId, p_payload: {} }));
   note('B: complete', await rpc(L, 'linked_complete_stage', { p_attempt: attempts.B }));
   note('open C', await rpc(L, 'linked_open_stage', { p_run: run, p_stage: 3 })); attempts.C = await att(3);
   const contexts = {}; for (const k of ['A', 'B', 'C']) contexts[k] = await rpc(L, 'linked_stage_context', { p_attempt: attempts[k] });
@@ -54,7 +57,7 @@ async function demo(chain, path) {
 }
 const DEMOS = {
   '04-learner': ['LD-04', { as: 'a1', A: [{ text: 'the LEARNER places the key order', by: 'learner', kind: 'order', event: 'ordered' }] }],
-  '04-team': ['LD-04', { as: 'a2', A: [{ text: 'the TEAM places the key order', by: 'faculty', origin: 'team', kind: 'order', event: 'ordered' }, { text: 'the learner then tries to place the same order', by: 'learner', kind: 'order', event: 'ordered' }] }],
+  '04-team': ['LD-04', { as: 'a2', A: [{ text: 'the TEAM places the key order', by: 'faculty', origin: 'team', kind: 'order', event: 'ordered' }] }],
   '05-ordered': ['LD-05', { as: 'a1', A: [{ text: 'the learner places the key order', by: 'learner', kind: 'order', event: 'ordered' }] }],
   '05-held': ['LD-05', { as: 'a2', A: [{ text: 'the learner places the key order', by: 'learner', kind: 'order', event: 'ordered' }], B: [{ text: 'MAR: started', kind: 'mar', event: 'started' }, { text: 'MAR: held', kind: 'mar', event: 'held' }] }],
 };

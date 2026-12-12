@@ -49,16 +49,20 @@ $('go').onclick = async () => {
 
 function ctxHtml(c, title) {
   if (!c) return '<p class="bad">no context</p>';
-  const o = c.emr.orders.map((x) => `<tr class="${x.carried ? 'carried' : ''}"><td>${esc(x.label)}</td><td><b>${esc(x.state)}</b></td><td>${esc(x.ordered_by)} in ${esc(x.from_stage)}${x.carried ? ' <span class="tag">carried</span>' : ''}</td><td>${x.doses_given}</td><td>${x.credit ? 'credit: Stage ' + esc(x.credit.stage) + ' only' : '<span class="muted">no learner credit</span>'}</td><td>${x.history.map((h) => esc(h.stage) + ' ' + esc(h.event) + (h.seq > 1 ? '#' + h.seq : '') + ' (' + esc(h.origin) + ' ' + mmss(h.elapsed_sec) + ')').join('<br>')}</td></tr>`).join('');
-  const m = c.emr.mar.map((x) => `<tr><td>${esc(x.order_label)}</td><td>${esc(x.stage)} ${mmss(x.at_elapsed_sec)}</td><td><b>${esc(x.event)}</b>${x.seq > 1 ? ' #' + x.seq : ''}</td><td>${esc(x.origin)}</td></tr>`).join('');
-  const r = c.emr.results.map((x) => `<li>${esc(x.label)} <span class="muted">released in ${esc(x.from_stage)} ${mmss(x.at_elapsed_sec)} by ${esc(x.released_by)}${x.carried ? ' (carried)' : ''}</span></li>`).join('');
+  const nc = c.nurse_context, of = nc.opening_facts || {};
+  const o = c.emr.orders.map((x) => `<tr class="${x.carried ? 'carried' : ''}"><td>${esc(x.label)} <span class="muted">${esc(x.event_id)}</span></td><td><b>${esc(x.pending ? 'pending' : x.state)}</b></td><td>${esc(x.ordered_by)} in ${esc(x.from_stage)} ${mmss(x.at_elapsed_sec)}${x.carried ? ' <span class="tag">carried</span>' : ''}</td><td>${x.doses_given}</td></tr>`).join('');
+  const m = c.emr.mar.map((x) => `<tr><td>${esc(x.order_label)} <span class="muted">${esc(x.order_event_id)}</span></td><td>${esc(x.stage)} ${mmss(x.at_elapsed_sec)}</td><td><b>${esc(x.event)}</b></td><td>${esc(x.origin)}</td></tr>`).join('');
+  const r = c.emr.results.map((x) => `<li>${esc(x.order_label)}: <b>${esc(x.value?.value ?? '')}</b> <span class="muted">released in ${esc(x.released_in_stage)} ${mmss(x.released_at_elapsed_sec)} by ${esc(x.released_by)}${x.carried ? ' (carried)' : ''}</span></li>`).join('');
   const n = c.emr.notes.map((x) => `<li>${esc(x.title)} <span class="muted">signed in ${esc(x.from_stage)} by ${esc(x.signed_by)}${x.carried ? ' (carried)' : ''}</span></li>`).join('');
-  return `<div class="card"><h3>${esc(title || '')} Stage ${esc(c.stage.label)} &middot; room ${esc(c.stage.room_id)} &middot; <span class="tag">${esc(c.stage.status)}</span> &middot; run ${esc(c.run_no)}</h3>
-  <div><b>Variant:</b> ${esc(c.variant.key || '(none: first stage)')}<br>${esc(c.variant.handoff?.opening_note || '')}${(c.variant.handoff?.team_care || []).map((t) => '<br><i>Team care: ' + esc(t.role) + ': ' + esc(t.text) + '</i>').join('')}<br><span class="muted">${esc(c.variant.patient_state?.summary || '')}</span></div>
-  <h3>EMR orders</h3><table><tr><th>Order</th><th>State</th><th>Source</th><th>Doses</th><th>Credit</th><th>History (stage, event, origin, time in stage)</th></tr>${o || '<tr><td colspan=6 class="muted">none</td></tr>'}</table>
+  const cr = (c.credit_evidence || []).map((x) => esc(x.event_id)).join(', ');
+  return `<div class="card"><h3>${esc(title || '')} Stage ${esc(c.stage.label)} &middot; room ${esc(c.stage.room_id)} &middot; <span class="tag">${esc(c.stage.status)}</span> &middot; run ${esc(c.run_no)}${c.stage.frozen_sha ? ' &middot; frozen ' + esc(c.stage.frozen_sha.slice(0, 12)) : ''}</h3>
+  <h3>EMR orders</h3><table><tr><th>Order (event id)</th><th>State</th><th>Source</th><th>Doses</th></tr>${o || '<tr><td colspan=4 class="muted">none</td></tr>'}</table>
   <h3>MAR events (an order is not a dose)</h3><table><tr><th>Order</th><th>When</th><th>Event</th><th>By</th></tr>${m || '<tr><td colspan=4 class="muted">none</td></tr>'}</table>
-  <h3>Released results</h3><ul>${r || '<li class="muted">none</li>'}</ul><h3>Signed notes</h3><ul>${n || '<li class="muted">none</li>'}</ul>
-  <h3>Nurse context (same data; placeholder wording)</h3><ul>${c.nurse_context.facts.map((f) => '<li>' + esc(f) + '</li>').join('') || '<li class="muted">nothing carried</li>'}</ul></div>`;
+  <h3>Released results (chart only)</h3><ul>${r || '<li class="muted">none</li>'}</ul><h3>Signed notes</h3><ul>${n || '<li class="muted">none</li>'}</ul>
+  <h3>Learner credit evidence (this stage, learner-origin only)</h3><p>${cr || '<span class="muted">none</span>'}</p>
+  <h3>Nurse context (narrower; PLACEHOLDER wording; no lab values)</h3>
+  <div><b>Opening facts (variant ${esc(c.variant.key || 'none')}):</b> ${esc(of.handoff?.opening_note || '')}${(of.handoff?.team_care || []).map((t) => '<br><i>Team care: ' + esc(t.role) + ': ' + esc(t.text) + '</i>').join('')}<br><span class="muted">${esc(of.patient_state?.summary || '')}</span></div>
+  <ul>${(nc.carried_facts || []).map((f) => '<li>' + esc(f.text) + '</li>').join('') || '<li class="muted">nothing carried</li>'}</ul></div>`;
 }
 
 document.addEventListener('click', async (e) => {
@@ -104,18 +108,20 @@ function draw() {
   }
   $('manual').innerHTML = html;
 }
+const eid = (p) => p + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 async function doAct(act, arg) {
   const who = cur.who, open = cur.attempts.find((x) => x.status === 'open'), k = KEY[cur.chain], label = cur.chain === 'LD-04' ? '[Placeholder] Key order 04' : '[Placeholder] Key order 05';
+  const ctx = open && cur.ctx[open.stage_index], keyOrder = ctx && [...ctx.emr.orders].reverse().find((o) => o.subject_key === k);
   let r;
   if (act === 'start') r = await rpc(who, 'linked_start_run', { p_chain: cur.cid });
-  if (act === 'order') r = await rpc(who, 'linked_record', { p_attempt: open.id, p_subject: k, p_kind: 'order', p_event: 'ordered', p_payload: { label } });
-  if (act === 'mar') { const n = (cur.ctx[open.stage_index].own_ledger || []).filter((x) => x.event === arg).length + 1; r = await rpc(who, 'linked_record', { p_attempt: open.id, p_subject: k, p_kind: 'mar', p_event: arg, p_payload: { note: '[placeholder]' }, p_event_seq: n }); }
-  if (act === 'note') r = await rpc(who, 'linked_record', { p_attempt: open.id, p_subject: 'note-' + open.stage_index, p_kind: 'note', p_event: 'signed', p_payload: { label: '[Placeholder] Signed note ' + 'ABC'[open.stage_index - 1], text: '[placeholder text]' } });
+  if (act === 'order') r = await rpc(who, 'linked_record', { p_attempt: open.id, p_event_id: eid('ord'), p_kind: 'order', p_event: 'ordered', p_subject: k, p_payload: { label } });
+  if (act === 'mar') r = keyOrder ? await rpc(who, 'linked_record', { p_attempt: open.id, p_event_id: eid('mar'), p_kind: 'mar', p_event: arg, p_parent_event_id: keyOrder.event_id, p_payload: { note: '[placeholder]' } }) : { recorded: false, reason: 'no key order yet' };
+  if (act === 'note') r = await rpc(who, 'linked_record', { p_attempt: open.id, p_event_id: eid('note'), p_kind: 'note', p_event: 'signed', p_subject: 'note-' + open.stage_index, p_payload: { label: '[Placeholder] Signed note ' + 'ABC'[open.stage_index - 1], body: '[placeholder text]' } });
   if (act === 'complete') r = await rpc(who, 'linked_complete_stage', { p_attempt: open.id });
   if (act === 'next') r = await rpc(who, 'linked_open_stage', { p_run: cur.run.id, p_stage: cur.attempts.length + 1 });
   if (act === 'abandon') r = await rpc(who, 'linked_abandon_run', { p_run: cur.run.id });
-  if (act === 'teamorder') r = await rpc('faculty', 'linked_record_as', { p_attempt: open.id, p_origin: 'team', p_subject: k, p_kind: 'order', p_event: 'ordered', p_payload: { label } });
-  if (act === 'result') r = await rpc('faculty', 'linked_record_as', { p_attempt: open.id, p_origin: 'faculty', p_subject: 'result-' + open.stage_index, p_kind: 'result', p_event: 'released', p_payload: { label: '[Placeholder] Result released in ' + 'ABC'[open.stage_index - 1] } });
+  if (act === 'teamorder') r = await rpc('faculty', 'linked_record_as', { p_attempt: open.id, p_origin: 'team', p_event_id: eid('team'), p_kind: 'order', p_event: 'ordered', p_subject: k, p_payload: { label } });
+  if (act === 'result') r = keyOrder ? await rpc('faculty', 'linked_record_as', { p_attempt: open.id, p_origin: 'faculty', p_event_id: eid('res'), p_kind: 'result', p_event: 'released', p_parent_event_id: keyOrder.event_id, p_payload: { label: '[Placeholder] result', value: '[PLACEHOLDER value]' } }) : { recorded: false, reason: 'no key order yet' };
   const keep = cur.tab; await load(); cur.tab = act === 'next' || act === 'start' ? cur.attempts.length : keep; draw();
   $('actout').textContent = 'Server answer: ' + JSON.stringify(r);
 }
