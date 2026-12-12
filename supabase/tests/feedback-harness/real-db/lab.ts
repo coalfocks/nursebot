@@ -52,7 +52,9 @@ const h = await startHarness({
 console.log(`lab on ${h.base}`);
 
 async function runScenario(p: Params) {
-  model.calls = 0; model.fail = p.model === 'fails'; model.followPacket = p.attempt !== 'activity'; model.zeros = false;
+  model.calls = 0; model.fail = p.model === 'fails'; model.followPacket = p.attempt !== 'activity';
+  // Note-only / late-only attempts have no learner dialogue to cite, so the stub model answers with honest zero scores there.
+  model.zeros = ['staff_note', 'late_message', 'late_all', 'learner_note', 'completion_note'].includes(p.attempt);
   model.delayMs = p.model === 'stalls' ? 96000 : p.attempt === 'activity' ? 700 : 0;
   const manifestDelayS = p.attempt === 'opener' && p.midflight !== 'none' ? 1 : 0;
   const seeds = {

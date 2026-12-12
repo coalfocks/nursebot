@@ -119,7 +119,7 @@ export type Seed = {
 };
 // A fresh synthetic learner profile (e.g. to model a school transfer or repeat attempts without touching shared people).
 export const newLearner = async (school: string | null): Promise<string> =>
-  (await psql(`insert into profiles (id, role, school_id) values (gen_random_uuid(), 'student', ${school ? `'${school}'` : 'null'}) returning id;`)).split('\n')[0];
+  (await psql(`insert into profiles (id, role, school_id, full_name, email) values (gen_random_uuid(), 'student', ${school ? `'${school}'` : 'null'}, 'Lena Learner', 'lena.learner@example.test') returning id;`)).split('\n')[0];
 export const moveLearner = (id: string, school: string | null) => psql(`update profiles set school_id = ${school ? `'${school}'` : 'null'} where id = '${id}';`);
 export const seed = async (s: Seed = {}): Promise<string> => {
   const hasSaved = Boolean(s.scores);
