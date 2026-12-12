@@ -11,6 +11,8 @@ import type { Database } from '../lib/database.types';
 import { fetchSpecialtiesForRoom } from '../lib/roomHelpers';
 import { resolveAssignmentRoom } from '../lib/assignmentBaseline';
 import { generateFeedback } from '../lib/feedbackService';
+import { isWaitingForFeedback, mergeFeedbackRow } from '../lib/feedbackStatusFallback';
+import { useFeedbackStatusFallback, type FeedbackRow } from '../hooks/useFeedbackStatusFallback';
 import { isAssignmentWindowOpen } from '../lib/assignmentWindow';
 import { CasePatientBanner } from '../components/CasePatientBanner';
 import { isCompactViewport, useVisualViewportHeight } from '../hooks/useVisualViewportHeight';
@@ -62,10 +64,9 @@ export default function AssignmentView() {
         (payload) => {
           console.log('Assignment updated:', payload);
           if (payload.new) {
-            // Update assignment state with new data
-            setAssignment((prev) =>
-              prev ? { ...prev, ...(payload.new as Partial<Assignment>) } : prev
-            );
+            // Same freshness / attempt / owner checks as the fallback read: a delayed or mismatched event is ignored,
+            // a genuinely newer one (including a retry) is applied.
+            setAssignment((prev) => mergeFeedbackRow(prev, payload.new as Partial<Assignment> & { id: string }) as Assignment | null);
           }
         }
       )
@@ -75,6 +76,15 @@ export default function AssignmentView() {
       channel.unsubscribe();
     };
   }, [assignmentId, assignment?.id]);
+
+  // If the realtime update above is missed, re-read the same owner's row on a bounded backoff until feedback is terminal.
+  // Read-only: no scorer call, no write. Stale answers are dropped by mergeFeedbackRow.
+  useFeedbackStatusFallback({
+    assignmentId,
+    ownerId: user?.id,
+    waiting: isWaitingForFeedback(assignment as { status?: string | null; feedback_status?: 'pending' | 'processing' | 'completed' | 'failed' | null } | null),
+    onRow: (row: FeedbackRow) => setAssignment((prev) => mergeFeedbackRow(prev, row as Partial<Assignment> & { id: string }) as Assignment | null),
+  });
 
   const fetchAssignment = async () => {
     try {
