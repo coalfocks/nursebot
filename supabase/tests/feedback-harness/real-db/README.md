@@ -14,6 +14,8 @@ supabase/tests/feedback-harness/real-db/down.sh
 `20261212180000_feedback_guarded_commit.sql` unchanged. To see the behavior before the fix, point `run.ts` at an
 older checkout of `supabase/functions` (it fails the overlap/stale-read scenarios by design).
 
+`lab.ts` + `lab.html` are an interactive preview of the same thing (pick a starting review, request and mid-flight event; compare pre-fix vs. fixed).
+
 Scenarios: ordinary retry on a saved review; a result arriving mid-retry; two overlapping requests; stale
 opener-only read; failing retry; saved no-activity review (still empty / activity arrived); genuinely empty
 opener (single and overlapping); explicit admin regrade; atomicity in both directions; comments-only merge; RPC grants.
