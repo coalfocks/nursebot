@@ -14,6 +14,7 @@ const DB = process.env.DB ?? 'p85mon-db';
 const user = (frag) => acc.users.find((u) => u.email.includes(frag));
 const results = []; let failed = 0;
 const ok = (name, cond, detail = '') => { results.push({ name, ok: !!cond, detail }); if (!cond) failed++; console.log(`${cond ? 'ok  ' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`); };
+const openEmrFromAssignment = async (page) => { await page.locator('[title^="Open EMR"]').first().click(); await page.waitForURL(/\/emr/, { timeout: 20000 }); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const psql = (sql) => execFileSync('docker', ['exec', DB, 'psql', '-U', 'postgres', '-tAc', sql]).toString().trim();
 
@@ -27,6 +28,8 @@ async function mon(token, path, body, method = 'POST') {
   return { status: r.status, text, json };
 }
 
+// Reset preview-only test state so the run is repeatable: test_user's sessions, all attempts, room 2005 settings back to v1 (baseline 140).
+psql(`delete from emr_monitoring_attempts; delete from student_room_assignments where student_id = (select id from profiles where email = 'p85mon.testuser.a@example.test'); update student_room_assignments set status = 'assigned', completed_at = null; update emr_monitoring_room_configs set config = jsonb_set(config, '{fhr,baselineBpm}', '140'), config_version = 1 where room_id = 2005`);
 const A = user('testuser.a'), B = user('learner.b'), C = user('learner.c'), AD1 = user('admin.school1'), AD2 = user('admin.school2'), SA = user('superadmin');
 const tok = { A: await login(A), B: await login(B), C: await login(C), AD1: await login(AD1), AD2: await login(AD2), SA: await login(SA) };
 ok('all six synthetic accounts sign in through the isolated auth', Object.values(tok).every(Boolean));
@@ -85,7 +88,7 @@ const card2 = page.locator('div.rounded-lg', { has: page.getByRole('heading', { 
 await card2.getByRole('button', { name: /Start session|Continue session/ }).click();
 await page.waitForURL(/\/assignment\/[0-9a-f-]{36}$/, { timeout: 20000 });
 const ctlAssignment = page.url().match(/assignment\/([0-9a-f-]{36})/)[1];
-await page.goto(`${BASE}/emr?assignmentId=${ctlAssignment}`); await sleep(4000);
+await openEmrFromAssignment(page); await page.getByRole('tab', { name: 'Overview' }).waitFor({ timeout: 20000 }); await sleep(4000);
 ok('room without monitoring: no "Open monitor" and no Monitoring tab', (await page.getByTestId('emr-open-monitor').count()) === 0 && (await page.getByRole('tab', { name: 'Monitoring' }).count()) === 0);
 await page.screenshot({ path: `${SHOTS}/06-control-room-no-monitor.png` });
 
@@ -118,7 +121,7 @@ page.once('dialog', (d) => d.accept());
 await card3.getByRole('button', { name: /Start fresh/ }).click();
 await page.waitForURL((u) => /\/assignment\/[0-9a-f-]{36}$/.test(u.pathname) && !u.pathname.includes(assignmentId), { timeout: 20000 });
 const retakeId = page.url().match(/assignment\/([0-9a-f-]{36})/)[1];
-await page.goto(`${BASE}/emr?assignmentId=${retakeId}`); await page.getByTestId('emr-open-monitor').waitFor({ timeout: 20000 });
+await openEmrFromAssignment(page); await page.getByTestId('emr-open-monitor').waitFor({ timeout: 20000 });
 ok('retake (new attempt) picks up the new settings', psql(`select frozen_config_version || ':' || (frozen_config #>> '{fhr,baselineBpm}') from emr_monitoring_attempts where assignment_id='${retakeId}'`) === `${save.json.version}:128`, retakeId);
 ok('original attempt still frozen after the retake', psql(`select frozen_config #>> '{fhr,baselineBpm}' from emr_monitoring_attempts where assignment_id='${assignmentId}'`) === '140');
 
@@ -148,7 +151,7 @@ const rest = await fetch(`${API}/rest/v1/rpc/emr_monitoring_open_attempt`, { met
 ok('monitoring functions are not reachable through public REST', rest.status === 401 || rest.status === 403 || rest.status === 404, `status ${rest.status}`);
 
 // ---------- Completed trace ----------
-await page.goto(`${BASE}/emr?assignmentId=${assignmentId}`); await page.getByTestId('emr-open-monitor').click(); await page.getByTestId('monitoring-chart').waitFor();
+await page.goto(`${BASE}/assignment/${assignmentId}`); await openEmrFromAssignment(page); await page.getByTestId('emr-open-monitor').click(); await page.getByTestId('monitoring-chart').waitFor();
 psql(`update student_room_assignments set status='completed', completed_at=now() where id='${assignmentId}'`);
 const e1 = await mon(tok.A, `/assignments/${assignmentId}/window`, { fromSec: 0, toSec: 100000 });
 await sleep(3000);

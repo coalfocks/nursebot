@@ -11,11 +11,13 @@ insert into public.profiles (id, email, full_name, role, school_id, is_admin, le
   ('a0000000-0000-4000-8000-0000000000d2', 'p85mon.admin.school2@example.test', 'School 2 Admin', 'school_admin', '5c000000-0000-4000-8000-000000000002', true, 'medical'),
   ('a0000000-0000-4000-8000-0000000000e1', 'p85mon.superadmin@example.test', 'Preview Super Admin', 'super_admin', '5c000000-0000-4000-8000-000000000001', true, 'medical');
 insert into public.patients (id, first_name, last_name, mrn, gender, date_of_birth, admission_date, weight_kg, code_status, service, attending_physician) values
-  ('9a000000-0000-4000-8000-000000002005', 'PLACEHOLDER', 'Synthetic L&D Patient', 'SYN-LD05A-001', 'Female', '1996-03-03', '2026-12-12', 78, 'Full code', 'Labor & Delivery (PLACEHOLDER)', 'PLACEHOLDER Attending');
+  ('9a000000-0000-4000-8000-000000002005', 'PLACEHOLDER', 'Synthetic L&D Patient', 'SYN-LD05A-001', 'Female', '1996-03-03', '2026-12-12', 78, 'Full code', 'Labor & Delivery (PLACEHOLDER)', 'PLACEHOLDER Attending'),
+  ('9a000000-0000-4000-8000-000000002006', 'PLACEHOLDER', 'Synthetic Control Patient', 'SYN-NOMON-001', 'Female', '1990-05-05', '2026-12-12', 70, 'Full code', 'Medicine (PLACEHOLDER)', 'PLACEHOLDER Attending');
 insert into public.rooms (id, room_number, patient_id, is_active, learner_program, objective, case_goals, available_school_ids) overriding system value values
   (2005, 'SYN-LD05A', '9a000000-0000-4000-8000-000000002005', true, 'medical', 'PLACEHOLDER: synthetic L&D 05 A-equivalent room (monitoring preview)', 'PLACEHOLDER. No case content.', array['5c000000-0000-4000-8000-000000000001'::uuid, '5c000000-0000-4000-8000-000000000002'::uuid]),
-  (2006, 'SYN-NOMON', null, true, 'medical', 'PLACEHOLDER: synthetic room without monitoring (control)', 'PLACEHOLDER. No case content.', array['5c000000-0000-4000-8000-000000000001'::uuid, '5c000000-0000-4000-8000-000000000002'::uuid]);
+  (2006, 'SYN-NOMON', '9a000000-0000-4000-8000-000000002006', true, 'medical', 'PLACEHOLDER: synthetic room without monitoring (control)', 'PLACEHOLDER. No case content.', array['5c000000-0000-4000-8000-000000000001'::uuid, '5c000000-0000-4000-8000-000000000002'::uuid]);
 update public.patients set room_id = 2005 where id = '9a000000-0000-4000-8000-000000002005';
+update public.patients set room_id = 2006 where id = '9a000000-0000-4000-8000-000000002006';
 -- Baseline chart rows for the room (copied per assignment by the Test Rooms stand-in below).
 insert into public.vital_signs (id, patient_id, room_id, timestamp, temperature, blood_pressure_systolic, blood_pressure_diastolic, heart_rate, respiratory_rate, oxygen_saturation, pain, override_scope) values
   ('7a000000-0000-4000-8000-000000000001', '9a000000-0000-4000-8000-000000002005', 2005, now() - interval '30 minutes', 36.9, 118, 74, 84, 16, 98, 3, 'baseline');
