@@ -29,6 +29,7 @@ import { supabase } from '../lib/supabase';
 import { fetchSpecialtiesForRoom, hasObgynSpecialty } from '../lib/roomHelpers';
 import { useRequestIdentity } from '../hooks/useRequestIdentity';
 import EmrMonitoringTab from '../features/emr/monitoring/EmrMonitoringTab';
+import { OpenMonitorAction } from '../features/emr/monitoring/OpenMonitorAction';
 import { useEmrMonitoring } from '../features/emr/monitoring/useEmrMonitoring';
 import { resolveEmrTab } from '../features/emr/lib/emrTabs';
 import { datetimeLocalToUtc } from '../features/emr/lib/labDisplayTime';
@@ -716,6 +717,7 @@ export default function EmrDashboard() {
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center gap-3">
                   <h2 className="text-xl font-semibold">Overview</h2>
+                  <OpenMonitorAction enabled={monitoringTab} onOpen={() => setActiveTab('monitoring')} />
                   {isSuperAdmin(profile) && (
                     <Button
                       size="sm"
