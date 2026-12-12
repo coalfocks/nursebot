@@ -1,0 +1,129 @@
+== mutation: complete-no-run-lock-no-recheck
+migration: mutate.py complete-no-run-lock-no-recheck (2cce7bd57bdc1da6)
+  info: S1/A: wait=done abandon/complete/retry [{"changed": true, "abandoned": true, "run_status": "abandoned"}, {"changed": true, "completed": true, "frozen_sha": "9c24f90881755a65f664e45a73aef06353eb622ac23b270b7b0ab4dd8f926840", "frozen_rows": 1, "run_completed": false}, {"changed": false, "completed": true, "frozen_sha": "9c24f90881755a65f664e45a73aef06353eb622ac23b270b7b0ab4dd8f926840", "frozen_rows": 1}]
+  info: S1/A: final {"run": "abandoned", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}
+  FAIL: S1/A: the complete waits behind the uncommitted abandon (it does not read a stale "active")
+  ok: S1/A: no error, no deadlock, no lock timeout
+  ok: S1/A: abandon reports abandoned + changed
+  FAIL: S1/A: the waiting complete is rejected cleanly (run_not_active)
+  FAIL: S1/A: a later retry of that complete is rejected too
+  ok: S1/A: run ends ABANDONED (stage A complete never flips it)
+  FAIL: S1/A: stage A: no freeze row, assignment NOT finalised (still in_progress)
+  FAIL: S1/A: earlier frozen hashes and the ledger are unchanged
+  info: S1/B: wait=done abandon/complete/retry [{"changed": true, "abandoned": true, "run_status": "abandoned"}, {"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": false}, {"changed": false, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0}]
+  info: S1/B: final {"run": "abandoned", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}
+  FAIL: S1/B: the complete waits behind the uncommitted abandon (it does not read a stale "active")
+  ok: S1/B: no error, no deadlock, no lock timeout
+  ok: S1/B: abandon reports abandoned + changed
+  FAIL: S1/B: the waiting complete is rejected cleanly (run_not_active)
+  FAIL: S1/B: a later retry of that complete is rejected too
+  ok: S1/B: run ends ABANDONED (stage B complete never flips it)
+  FAIL: S1/B: stage B: no freeze row, assignment NOT finalised (still in_progress)
+  FAIL: S1/B: earlier frozen hashes and the ledger are unchanged
+  info: S1/C: wait=blocked abandon/complete/retry [{"changed": true, "abandoned": true, "run_status": "abandoned"}, {"reason": "run_not_active", "completed": false, "run_status": "abandoned"}, {"reason": "run_not_active", "completed": false, "run_status": "abandoned"}]
+  info: S1/C: final {"run": "abandoned", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "in_progress", "att": "open", "frozen": false}], "finished": true}
+  ok: S1/C: the complete waits behind the uncommitted abandon (it does not read a stale "active")
+  ok: S1/C: no error, no deadlock, no lock timeout
+  ok: S1/C: abandon reports abandoned + changed
+  ok: S1/C: the waiting complete is rejected cleanly (run_not_active)
+  ok: S1/C: a later retry of that complete is rejected too
+  ok: S1/C: run ends ABANDONED (stage C complete never flips it)
+  ok: S1/C: stage C: no freeze row, assignment NOT finalised (still in_progress)
+  ok: S1/C: earlier frozen hashes and the ledger are unchanged
+  info: S2/A: wait=done complete/abandon [{"changed": true, "completed": true, "frozen_sha": "82ec921c87bac9fa414a8d9507e3d3d0f59cec3af518dad174cd5193ad0668c0", "frozen_rows": 1, "run_completed": false}, {"changed": true, "abandoned": true, "run_status": "abandoned"}]
+  info: S2/A: final {"run": "abandoned", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}
+  FAIL: S2/A: the abandon waits behind the uncommitted complete
+  ok: S2/A: no error, no deadlock, no lock timeout
+  ok: S2/A: the complete commits
+  ok: S2/A: stage frozen and its assignment completed
+  ok: S2/A: then the abandon applies: run abandoned, the completed stage stays frozen, no later stage opened
+  info: S2/B: wait=done complete/abandon [{"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": false}, {"changed": true, "abandoned": true, "run_status": "abandoned"}]
+  info: S2/B: final {"run": "abandoned", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}
+  FAIL: S2/B: the abandon waits behind the uncommitted complete
+  ok: S2/B: no error, no deadlock, no lock timeout
+  ok: S2/B: the complete commits
+  ok: S2/B: stage frozen and its assignment completed
+  ok: S2/B: then the abandon applies: run abandoned, the completed stage stays frozen, no later stage opened
+  info: S2/C: wait=blocked complete/abandon [{"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": true}, {"reason": "run_completed", "changed": false, "abandoned": false, "run_status": "completed"}]
+  info: S2/C: final {"run": "completed", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}
+  ok: S2/C: the abandon waits behind the uncommitted complete
+  ok: S2/C: no error, no deadlock, no lock timeout
+  ok: S2/C: the complete commits
+  ok: S2/C: stage frozen and its assignment completed
+  ok: S2/C: the abandon of a COMPLETED run is rejected (run_completed) and changes nothing
+  ok: S2/C: a later abandon is rejected too; finished_at unchanged
+  ok: S3a: rolled-back complete of B: no freeze, assignment in_progress, run active
+  ok: S3a: B then completes normally
+  ok: S3b: rolled-back abandon: run still active, not finished
+  ok: S3b: the run is still completable (C completes, run completed)
+  info: S3c: wait=blocked [{"changed": true, "abandoned": true, "run_status": "abandoned"}, {"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": true}, {"run": "completed", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}]
+  ok: S3c: abandon rolled back -> the waiting complete of C proceeds and completes the run
+  info: S3d: wait=blocked [{"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": true}, {"changed": true, "abandoned": true, "run_status": "abandoned"}, {"run": "abandoned", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "in_progress", "att": "open", "frozen": false}], "finished": true}]
+  ok: S3d: complete rolled back -> the waiting abandon proceeds; C not frozen, its assignment not finalised
+  ok: S3e: second abandon = {abandoned: true, changed: false}; finished_at unchanged
+  ok: S3e: abandoning another learner's run is rejected (not_your_run)
+  ok: S3f: double complete: one freeze, the second waits and returns the same sha (changed = false)
+  info: S4a: wait=blocked [{"run_id": "efe93739-c77d-4dc6-a7c5-745a1dafa63c", "run_no": 1, "stage1": {"stage": "A", "opened": true, "status": "open", "created": true, "attempt_id": "9f26b75a-d9a9-45f2-8e24-355a8b3e5b0a", "variant_key": null}, "created": true, "started": true}, {"run_id": "efe93739-c77d-4dc6-a7c5-745a1dafa63c", "run_no": 1, "created": false, "started": true}]
+  ok: S4a: the second start waits for the first (serialised per learner + chain)
+  ok: S4a: no duplicate-key error (or any error)
+  ok: S4a: first creates run 1, second returns the SAME run (created = false)
+  ok: S4a: exactly one run, one active run, one stage-A attempt
+  ok: S4b: double start after abandon -> exactly one new run (run 2), both callers get it
+  ok: S4c: 15 simultaneous start bursts: every round one created + one same run, no errors
+  ok: S4c: run numbers are gapless (no lost/duplicate run_no)
+  info: S5/abandon-commit: wait=blocked [{"changed": true, "abandoned": true, "run_status": "abandoned"}, {"run_id": "c2d6d53e-1d22-465f-9de8-0d48425a8108", "run_no": 2, "stage1": {"stage": "A", "opened": true, "status": "open", "created": true, "attempt_id": "5f4d87b5-8b52-478c-9d4c-10465cc6d58a", "variant_key": null}, "created": true, "started": true}, {"run": "abandoned", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "in_progress", "att": "open", "frozen": false}], "finished": true}]
+  ok: S5/abandon-commit: the start waits for the closing transaction; no error
+  ok: S5/abandon-commit: after the close commits the start creates a FRESH retake (run 2), never the closing run
+  ok: S5/abandon-commit: old run closed coherently, exactly one active run
+  info: S5/abandon-rollback: wait=blocked [{"changed": true, "abandoned": true, "run_status": "abandoned"}, {"run_id": "9a3ec2d4-a295-4518-b5b6-3805d62adaf7", "run_no": 1, "created": false, "started": true}, {"run": "active", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "in_progress", "att": "open", "frozen": false}], "finished": false}]
+  ok: S5/abandon-rollback: the start waits for the closing transaction; no error
+  ok: S5/abandon-rollback: after the close rolls back the start returns the still-active run
+  info: S5/complete-C-commit: wait=blocked [{"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": true}, {"run_id": "eabac55c-c948-411b-a051-dbad7e4dcb77", "run_no": 2, "stage1": {"stage": "A", "opened": true, "status": "open", "created": true, "attempt_id": "6c2aa2f9-a6b1-460d-8c45-07374474995e", "variant_key": null}, "created": true, "started": true}, {"run": "completed", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}]
+  ok: S5/complete-C-commit: the start waits for the closing transaction; no error
+  ok: S5/complete-C-commit: after the close commits the start creates a FRESH retake (run 2), never the closing run
+  ok: S5/complete-C-commit: old run closed coherently, exactly one active run
+  info: S5/complete-C-rollback: wait=blocked [{"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": true}, {"run_id": "4c571f74-814b-4d1b-bf99-1f07a47150d5", "run_no": 1, "created": false, "started": true}, {"run": "active", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "in_progress", "att": "open", "frozen": false}], "finished": false}]
+  ok: S5/complete-C-rollback: the start waits for the closing transaction; no error
+  ok: S5/complete-C-rollback: after the close rolls back the start returns the still-active run
+  info: S5/start-first-abandon: wait=blocked [{"run_id": "2b6452f0-e4f0-4a07-9a05-2f574fb8a753", "run_no": 1, "created": false, "started": true}, {"changed": true, "abandoned": true, "run_status": "abandoned"}, {"run": "abandoned", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "in_progress", "att": "open", "frozen": false}], "finished": true}]
+  ok: S5/start-first-abandon: the start returns the run while it is still active; the close waits for it; no error
+  ok: S5/start-first-abandon: then the close applies normally
+  info: S5/start-first-complete-C: wait=blocked [{"run_id": "a1538320-c01f-44e8-817c-42958600797d", "run_no": 1, "created": false, "started": true}, {"changed": true, "completed": true, "frozen_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "frozen_rows": 0, "run_completed": true}, {"run": "completed", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "completed", "att": "completed", "frozen": true}], "finished": true}]
+  ok: S5/start-first-complete-C: the start returns the run while it is still active; the close waits for it; no error
+  ok: S5/start-first-complete-C: then the close applies normally
+  ok: S6/abandon: the retake has a new run id, its own stage A and its own ledger
+  ok: S6/abandon: the old run's frozen hashes, attempts and ledger are unchanged by the retake
+  ok: S6/abandon: a write to the old run's stage C is rejected
+  ok: S6/abandon: nothing from the old run leaks into the retake
+  ok: S6/complete-C: the retake has a new run id, its own stage A and its own ledger
+  ok: S6/complete-C: the old run's frozen hashes, attempts and ledger are unchanged by the retake
+  ok: S6/complete-C: a write to the old run's stage C is rejected
+  ok: S6/complete-C: nothing from the old run leaks into the retake
+  ok: S7: record held -> complete waits, then freezes the note (1 row); no deadlock
+  ok: S7: complete held -> record waits, then stage_not_open, nothing written
+  ok: S7: abandon held -> record waits, then run_not_active, nothing written
+  ok: S7: record held -> abandon waits, then applies (note kept)
+  ok: S7: record held -> start waits, then returns the active run
+  ok: S7: abandon + start in one transaction vs a record: no deadlock; retake created; the record is rejected
+  ok: S7: record + complete C in one transaction vs an abandon: no deadlock; run completed; the abandon is rejected
+  ok: S7: other learners are never serialised behind this learner's lock
+  ok: S7: pg_stat_database reports zero deadlocks in this database
+  info: S8: injected [{"reason": "run_not_active", "completed": false, "run_status": "active"}, {"run": "active", "ledger": 1, "run_no": 1, "stages": [{"k": 1, "asg": "completed", "att": "completed", "frozen": true}, {"k": 2, "asg": "completed", "att": "completed", "frozen": true}, {"k": 3, "asg": "in_progress", "att": "open", "frozen": false}], "finished": false}]
+  ok: S8: run closed mid-complete -> the guarded C transition rejects cleanly (run_not_active)
+  ok: S8: ... and undoes the freeze and the assignment (all or nothing); the run is not completed
+  ok: S8: an abandoned run can never be flipped to completed (linked__run_guard)
+  ok: S8: a run's binding (learner) never changes
+  FAIL: S9: linked_complete_stage takes advisory(learner, chain) -> run FOR UPDATE through linked__lock_run
+  ok: S9: linked_abandon_run takes advisory(learner, chain) -> run FOR UPDATE through linked__lock_run
+  ok: S9: linked__record takes advisory(learner, chain) -> run FOR UPDATE through linked__lock_run
+  ok: S9: linked__open_stage takes advisory(learner, chain) -> run FOR UPDATE through linked__lock_run
+  ok: S9: linked_start_run takes the advisory lock BEFORE the active-run lookup (FOR UPDATE)
+  ok: S9: complete locks the run before the attempt (advisory -> run -> attempt)
+linked-ld overlap suite: done
+ok-count: 84
+fail-count: 13
+== existing suite under the same mutation
+  FAIL: guard: a stage of an abandoned run cannot be completed (run stays abandoned)
+  ok: 04 example: the team order never counts as learner credit; the history is not credit evidence
+ok-count: 194
+fail-count: 1

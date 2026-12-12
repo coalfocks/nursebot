@@ -126,6 +126,12 @@ const meta = () => {
     'phase 3: opening handoff history': 'generated from THIS run\'s ledger through the last completed stage, frozen at open (sha256); per-subject PLACEHOLDER template',
     'phase 3 mutations (evidence/phase3/mutations)': (() => { try { return fs.readdirSync(new URL('supabase/preview/linked-ld/evidence/phase3/mutations/', repo)).filter((f) => f.endsWith('.txt')).map((f) => `${f.replace('.txt', '')}: ${countIn('supabase/preview/linked-ld/evidence/phase3/mutations/' + f, /fail-count: (\d+)/)} fail`).join('; '); } catch { return 'n/a'; } })(),
     'phase 3 browser QA (evidence/phase3/browser-qa)': (() => { try { const r = JSON.parse(fs.readFileSync(new URL('supabase/preview/linked-ld/evidence/phase3/browser-qa/results.json', repo))).results; return `${r.filter((x) => x.ok).length}/${r.length} passed`; } catch { return 'n/a'; } })(),
+    'phase 4: concurrency-safe run transitions': 'lock order advisory(learner, chain) -> run FOR UPDATE -> attempt FOR UPDATE in start/open/record/complete/abandon; complete re-checks the run under the lock; C transition guarded (WHERE status = active + row count); closed runs immutable (linked__run_guard); abandon idempotent',
+    'overlap suite (linked-ld-overlap.integration.sql) sha256': fileSha('supabase/tests/linked-ld-overlap.integration.sql'),
+    'overlap runner (run-linked-ld-overlap.sh) sha256': fileSha('supabase/tests/run-linked-ld-overlap.sh'),
+    'phase 4 overlap tests, two real sessions (evidence/phase4/overlap-after-fix.txt)': `${countIn('supabase/preview/linked-ld/evidence/phase4/overlap-after-fix.txt', /ok-count: (\d+)/)} ok, ${countIn('supabase/preview/linked-ld/evidence/phase4/overlap-after-fix.txt', /fail-count: (\d+)/)} failed`,
+    'phase 4 same tests on 7a54b1c (evidence/phase4/overlap-before-fix-7a54b1c.txt)': `${countIn('supabase/preview/linked-ld/evidence/phase4/overlap-before-fix-7a54b1c.txt', /fail-count: (\d+)/)} fail (bug reproduced)`,
+    'phase 4 mutations (evidence/phase4/mutations, overlap fail count)': (() => { try { return fs.readdirSync(new URL('supabase/preview/linked-ld/evidence/phase4/mutations/', repo)).filter((f) => f.endsWith('.txt')).map((f) => `${f.replace('.txt', '')}: ${countIn('supabase/preview/linked-ld/evidence/phase4/mutations/' + f, /fail-count: (\d+)/)} fail`).join('; '); } catch { return 'n/a'; } })(),
     'git head (at gateway start)': process.env.GIT_HEAD ?? 'n/a',
   };
 };
