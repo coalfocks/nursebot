@@ -20,6 +20,11 @@
       sql-mutation-checks.sh: 18/18 KILLED (sql-mutation-results.txt). Initially 2 survived (any-role read, anon grant) ->
       checks added above. client-mutation-checks.py: 9/9 KILLED (client-mutation-results.txt); "save ignores selected
       school" survived first -> authoring test now saves after a school switch and asserts the s2 scope.
-- [ ] 4 browser flow + bundle audit
+- [x] 4 ui-qa.mjs (headless Chrome, capped, one flow): 22/22 PASS (ui-qa-results.json). Found + fixed a real bug:
+      ClinicalNotes hid authoring behind `!forceBaseline`, but forceBaseline = isSuperAdmin, so Super Admin never saw it
+      (new ClinicalNotes.openingNotes.test.tsx fails on the old code, passes now). Preview build needed a router basename:
+      build-preview.sh patches App.tsx for the preview build only and restores it (production App.tsx unchanged).
+      Clean `vite build` (no preview env) audit: 0 hits for p88notes/p87vit/tail12cdf0/skribert/notes-db/api-checks/
+      ui-qa/mutation-check/example.test/SYNTHETIC/Synthetic/PLACEHOLDER/vitest/testkit.
 - [ ] 5 rebuild/swap preview, reseed, neighbour stacks
 - [ ] 6 README, cleanup

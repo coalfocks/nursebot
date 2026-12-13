@@ -1,0 +1,112 @@
+[
+ {
+  "name": "stage B starts empty",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "save confirmed by fresh readback (version 1)",
+  "pass": true,
+  "detail": "Saved version 1 (read back from the server). New attempts will start with these notes; attempts already started keep theirs."
+ },
+ {
+  "name": "learner preview keeps the plan in its own section",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "reload shows saved version 1",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "reload shows the saved opening title",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "reload keeps the plan flag",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "stage A (same patient) has no notes from stage B",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "stage A save confirmed",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "stage B unchanged after stage A save",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "learner sees the stage B set",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "learner view has no inputs or save buttons",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "learner page has no authoring card",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "plan shown apart, labelled not done",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "completed entry collapsed by default",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "completed entry expands in place",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "full view is a large dialog with every entry expanded",
+  "pass": true,
+  "detail": "1024px"
+ },
+ {
+  "name": "full view is read-only",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "learner stage A attempt shows only stage A notes",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "past (completed) attempt unchanged: no opening notes",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "stage B edit saved as version 2",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "started attempt still shows v1 after the edit",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "name": "new attempt started after the edit shows v2",
+  "pass": true,
+  "detail": ""
+ }
+]
