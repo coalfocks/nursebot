@@ -1,5 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.50.0';
 import { corsHeaders } from '../_shared/cors.ts';
+import { filterVitalsVisibleToAttempt } from '../_shared/flowsheet-visibility.ts';
 
 type Role = 'student' | 'test_user' | 'school_admin' | 'super_admin';
 
@@ -135,6 +136,7 @@ type TimelineAssignmentRow = {
   completed_at: string | null;
   status: string | null;
   student_progress_note: string | null;
+  case_started_at?: string | null;
   room_id: number;
   room: {
     id: number;
@@ -215,6 +217,10 @@ type TimelineVitalRow = {
   oxygen_saturation: number | null;
   pain: number | null;
   deleted_at: string | null;
+  // vitals flowsheet columns (20261213040000); absent before that migration
+  corrects_vital_id?: string | null;
+  effective_from?: string | null;
+  flowsheet_exact_room?: boolean | null;
 };
 
 type TimelineImagingRow = {
@@ -603,6 +609,7 @@ const buildTimelineExport = async (
         completed_at,
         status,
         student_progress_note,
+        case_started_at,
         room_id,
         room:room_id ( id, room_number, role, patient_id, specialty:specialty_id ( name ) ),
         school:school_id ( id, name, display_name, slug ),
@@ -664,9 +671,8 @@ const buildTimelineExport = async (
       fetchAllPages<TimelineVitalRow>((from, to) =>
         serviceClient
           .from('vital_signs')
-          .select(
-            'id, assignment_id, room_id, override_scope, timestamp, temperature, blood_pressure_systolic, blood_pressure_diastolic, heart_rate, respiratory_rate, oxygen_saturation, pain, deleted_at',
-          )
+          // '*' so this works before and after the flowsheet migration (flowsheet columns are optional).
+          .select('*')
           .eq('patient_id', patientId)
           .is('deleted_at', null)
           .order('id', { ascending: true })
@@ -789,7 +795,12 @@ const buildTimelineExport = async (
     });
   });
 
-  const filteredVitals = vitalsData.filter((row) =>
+  // Service role bypasses RLS: apply the flowsheet attempt rules (exact room, Case Start cutoff, correction heads).
+  const attemptVitals = filterVitalsVisibleToAttempt(vitalsData, {
+    roomId: assignment.room_id ?? null,
+    caseStartedAt: assignment.case_started_at ?? null,
+  });
+  const filteredVitals = attemptVitals.filter((row) =>
     scopeMatchesContext(
       deriveScope(row.override_scope, row.assignment_id, row.room_id),
       row.room_id,

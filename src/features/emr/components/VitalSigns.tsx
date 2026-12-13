@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
 import { Button } from './ui/Button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/Tabs';
@@ -23,6 +23,20 @@ import { useAuthStore } from '../../../stores/authStore';
 import { isSuperAdmin } from '../../../lib/roles';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { selectLatestVitals } from '../lib/vitalSelection';
+import { VitalsFlowsheet } from './VitalsFlowsheet';
+import { dataTableUpdateToCorrectionValues, type FlowsheetObservation } from '../lib/vitalFlowsheet';
+import {
+  createPendingVitalWrite,
+  readPendingVitalChart,
+  recheckVitalWrite,
+  saveVitalWithConfirmation,
+  writePendingVital,
+  UNCONFIRMED_SAVE_MESSAGE,
+  type PendingVitalWrite,
+  type VitalSaveOutcome,
+} from '../lib/vitalSaveConfirmation';
+import { VitalSaveUnconfirmedNotice, type UnconfirmedSaveState } from './VitalSaveUnconfirmedNotice';
+import { sortVitalsLatestFirst } from '../lib/vitalSelection';
 import { normalizeTemperatureC, normalizeTemperatureF } from '../lib/temperature';
 import {
   buildVitalUpdate,
@@ -47,8 +61,12 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
   const [editErrors, setEditErrors] = useState<string[]>([]);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [editNotice, setEditNotice] = useState<string | null>(null);
-  const { profile } = useAuthStore();
+  // Data Table correction sent but not confirmed by a fresh read: editor + draft locked, Recheck / Retry (same key).
+  const [editConfirm, setEditConfirm] = useState<{ pending: PendingVitalWrite; unconfirmed: UnconfirmedSaveState } | null>(null);
+  const editInFlight = useRef(false);
+  const { profile, user } = useAuthStore();
   const isAdmin = isSuperAdmin(profile);
+  const accountId = user?.id ?? profile?.id ?? null;
   const [roomMeta, setRoomMeta] = useState<{
     id?: number | null;
     room_number?: string | null;
@@ -76,7 +94,22 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
     respiratoryRate: { low: '', high: '' },
     oxygenSaturation: { low: '', high: '' },
   });
-  const requestIdentity = useRequestIdentity(`${patient.id}:${patient.roomId ?? 'none'}:${assignmentId ?? 'none'}`);
+  // Chart isolation: account + patient + room (stage) + attempt. Responses captured under another identity are dropped.
+  const requestIdentity = useRequestIdentity(
+    `${accountId ?? 'anon'}:${patient.id}:${patient.roomId ?? 'none'}:${assignmentId ?? 'none'}`,
+  );
+
+  // Identity change closes the Data Table editor and drops its draft/notice (never carried to another chart/account).
+  useEffect(() => {
+    setEditingVital(null);
+    setEditValues({});
+    setEditErrors([]);
+    setEditNotice(null);
+    setIsSavingEdit(false);
+    setEditConfirm(null);
+    editInFlight.current = false;
+    setIsGenerating(false);
+  }, [requestIdentity]);
 
   useEffect(() => {
     const request = requestIdentity.capture();
@@ -118,6 +151,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
   }, [patient.id, patient.roomId, assignmentId, requestIdentity]);
 
   const handleGenerateVitals = async () => {
+    const request = requestIdentity.capture();
     setIsGenerating(true);
     try {
       const [contextVitals, clinicalNotes, labs, orders] = await Promise.all([
@@ -212,31 +246,35 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
         oxygenSaturation: clampValue(vital.oxygenSaturation, 'oxygenSaturation'),
       }));
 
-      setVitals([...rangedVitals, ...vitals]);
+      if (requestIdentity.isCurrent(request)) setVitals([...rangedVitals, ...vitals]); // never onto another chart
       void emrApi.addVitals(rangedVitals, isAdmin ? null : roomIdForScope);
     } catch (error) {
       console.error('Error generating vitals:', error);
     } finally {
-      setIsGenerating(false);
+      if (requestIdentity.isCurrent(request)) setIsGenerating(false); // identity change already reset it
     }
   };
 
   const latestVitals = selectLatestVitals(vitals, assignmentId);
 
   const openVitalEditor = (vital: VitalSigns) => {
+    if (editInFlight.current || editConfirm) return; // an unconfirmed save keeps its editor
     setEditingVital(vital);
     setEditValues(vitalToEditValues(vital));
     setEditErrors([]);
     setEditNotice(null);
   };
 
-  const reloadVitals = async () => {
+  const reloadVitals = async (request = requestIdentity.capture()) => {
+    if (!requestIdentity.isCurrent(request)) return;
     const data = await emrApi.listVitals(patient.id, assignmentId, patient.roomId ?? null);
+    if (!requestIdentity.isCurrent(request)) return; // late read for another chart
     setVitals(data);
   };
 
   const handleSaveVitalEdit = async () => {
     if (!editingVital) return;
+    const request = requestIdentity.capture();
     const errors = validateVitalEditValues(editValues);
     setEditErrors(errors);
     if (errors.length) return;
@@ -245,20 +283,127 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
       setEditNotice('No changes to save.');
       return;
     }
+    if (isSavingEdit || editInFlight.current || editConfirm) return; // duplicate-save guard (ref: same-tick double click)
+    // Super Admin editing a room reading: same audited, prospective, exact-room correction as the flowsheet
+    // (new version, prior value kept) instead of an in-place UPDATE that would rewrite in-progress attempts, confirmed
+    // by a fresh read through the shared confirm-after-save helper.
+    if (isAdmin && typeof patient.roomId === 'number' && !editingVital.assignmentId) {
+      const pending = createPendingVitalWrite({
+        chartKey: request.key,
+        patientId: patient.id,
+        roomId: patient.roomId,
+        intent: {
+          kind: 'correct',
+          vitalId: editingVital.id,
+          baseVersion: editingVital.version ?? 1,
+          collectedAt: editingVital.timestamp,
+          values: dataTableUpdateToCorrectionValues(update),
+        },
+      });
+      await runDataTableWrite(pending, 'save', request, null);
+      return;
+    }
+    editInFlight.current = true;
     setIsSavingEdit(true);
     try {
       const saved = await emrApi.updateVitalRow(editingVital.id, update);
+      if (!requestIdentity.isCurrent(request)) return;
       if (!saved) {
         setEditErrors(['Could not save the vital sign. Try again.']);
         return;
       }
-      await reloadVitals();
+      // Legacy in-place row (attempt-scoped / roomless): "updated" only when a fresh read shows this row with exactly the
+      // submitted values. The UPDATE is idempotent, so the kept editor can simply be saved again.
+      let fresh: VitalSigns[];
+      try {
+        fresh = await emrApi.listVitals(patient.id, assignmentId, patient.roomId ?? null);
+      } catch {
+        fresh = [];
+      }
+      if (!requestIdentity.isCurrent(request)) return;
+      if (fresh.length) setVitals(fresh);
+      const stored = fresh.find((row) => row.id === editingVital.id) as Record<string, unknown> | undefined;
+      const matches =
+        !!stored && saved.id === editingVital.id && Object.entries(update).every(([field, value]) =>
+          field === 'temperature' // read value is the °F-normalized form of what was written
+            ? typeof stored[field] === 'number' && typeof value === 'number' && Math.abs((stored[field] as number) - value) < 0.01
+            : stored[field] === value,
+        );
+      if (!matches) {
+        setEditErrors([`${UNCONFIRMED_SAVE_MESSAGE} Your edit is kept; save again to retry.`]); // editor + draft kept
+        return;
+      }
       setEditingVital(null);
       setEditValues({});
       setEditNotice('Vital sign updated.');
     } finally {
-      setIsSavingEdit(false);
+      if (requestIdentity.isCurrent(request)) {
+        setIsSavingEdit(false);
+        editInFlight.current = false;
+      }
     }
+  };
+
+  const showConfirmedRows = async (rows: FlowsheetObservation[] | undefined, request: ReturnType<typeof requestIdentity.capture>) => {
+    if (!rows) return;
+    if (!assignmentId) setVitals(sortVitalsLatestFirst(rows)); // the confirming read IS this view's read
+    else await reloadVitals(request); // attempt view: keep its own (cutoff) read
+  };
+
+  const runDataTableWrite = async (
+    pending: PendingVitalWrite,
+    op: 'save' | 'recheck',
+    request: ReturnType<typeof requestIdentity.capture>,
+    previous: UnconfirmedSaveState | null,
+  ) => {
+    const isCurrent = () => requestIdentity.isCurrent(request);
+    editInFlight.current = true;
+    if (previous) setEditConfirm({ pending, unconfirmed: { ...previous, busy: true } });
+    else setIsSavingEdit(true);
+    try {
+      const deps = { write: writePendingVital, read: (s: AbortSignal) => readPendingVitalChart(pending, s), isCurrent };
+      let outcome: VitalSaveOutcome;
+      try {
+        outcome = op === 'recheck' ? await recheckVitalWrite(pending, deps) : await saveVitalWithConfirmation(pending, deps);
+      } catch {
+        outcome = isCurrent() ? { status: 'unconfirmed', reason: 'The save could not be confirmed.', notRecorded: false, pending } : { status: 'stale' };
+      }
+      if (outcome.status === 'stale') return; // late response for another chart: discard
+      if (outcome.status === 'rejected') {
+        setEditConfirm(null);
+        setEditErrors([outcome.message]); // draft (editValues) kept
+        if (outcome.kind === 'conflict') await reloadVitals(request);
+        return;
+      }
+      if (outcome.status === 'unconfirmed') {
+        await showConfirmedRows(outcome.rows, request); // what the server has now (e.g. still the old reading)
+        if (!isCurrent()) return;
+        setEditErrors([]);
+        setEditConfirm({ pending: outcome.pending, unconfirmed: { reason: outcome.reason, notRecorded: outcome.notRecorded, busy: false } });
+        return;
+      }
+      await showConfirmedRows(outcome.rows, request);
+      if (!isCurrent()) return;
+      setEditConfirm(null);
+      setEditingVital(null);
+      setEditValues({});
+      setEditNotice(`Correction saved (version ${outcome.row.version ?? 1}); applies to attempts started from now on.`);
+    } finally {
+      if (isCurrent()) {
+        setIsSavingEdit(false);
+        editInFlight.current = false;
+      }
+    }
+  };
+
+  const recheckVitalEdit = () => {
+    if (!editConfirm || editInFlight.current) return;
+    void runDataTableWrite(editConfirm.pending, 'recheck', requestIdentity.capture(), editConfirm.unconfirmed);
+  };
+
+  const retryVitalEdit = () => {
+    if (!editConfirm?.unconfirmed.notRecorded || editInFlight.current) return;
+    void runDataTableWrite(editConfirm.pending, 'save', requestIdentity.capture(), editConfirm.unconfirmed); // same key
   };
 
   // Convert to Celsius for display, tolerating rows stored in either unit
@@ -663,6 +808,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
                     <input
                       type="number"
                       step="0.1"
+                      disabled={isSavingEdit || !!editConfirm}
                       aria-label={vitalFieldRanges[field].label}
                       className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm"
                       value={editValues[field] ?? ''}
@@ -678,11 +824,21 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
                   ))}
                 </ul>
               )}
+              {editConfirm && (
+                <VitalSaveUnconfirmedNotice state={editConfirm.unconfirmed} onRecheck={recheckVitalEdit} onRetry={retryVitalEdit} />
+              )}
               <div className="flex justify-end gap-2">
-                <Button variant="outline" onClick={() => setEditingVital(null)} disabled={isSavingEdit}>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setEditConfirm(null);
+                    setEditingVital(null);
+                  }}
+                  disabled={isSavingEdit || !!editConfirm?.unconfirmed.busy}
+                >
                   Cancel
                 </Button>
-                <Button onClick={handleSaveVitalEdit} disabled={isSavingEdit}>
+                <Button onClick={handleSaveVitalEdit} disabled={isSavingEdit || !!editConfirm}>
                   {isSavingEdit ? 'Saving...' : 'Save'}
                 </Button>
               </div>
@@ -696,11 +852,13 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
               <CardTitle>Flowsheet View</CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-center py-8 text-muted-foreground">
-                <Activity className="h-12 w-12 mx-auto mb-4 opacity-50" />
-                <p>Flowsheet view similar to Epic EMR coming soon...</p>
-                <p className="text-sm">This will display vitals in a time-based grid format</p>
-              </div>
+              <VitalsFlowsheet
+                patient={patient}
+                assignmentId={assignmentId}
+                canEdit={isAdmin}
+                accountId={accountId}
+                onSaved={() => void reloadVitals()}
+              />
             </CardContent>
           </Card>
         </TabsContent>
