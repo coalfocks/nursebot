@@ -144,9 +144,29 @@ Confirmation mutants KILLED: fresh read removed, response identity check, return
 version match, exact value match, zero treated as no value, collection time, current head, request key match, chart
 match, key reuse (new key on retry), recheck writes, keep-draft off in all three views, Data Table legacy confirm off.
 
-NOT done in this pass (see final report): SQL mutation checks, api-checks / ui-qa / ui-qa-isolation re-runs, new browser
-false-success / lost-response checks, production-build string audit, and the p87vit update. The preview DB does NOT yet
-have the `client_request_id` migration applied (checked: 0 such columns in vit-db), and p87vit still serves the a1ab6a9 build.
+Verified 2026-12-13 (second pass, source = ec00b1a, unchanged through HEAD; build id `p87vit-d6ee2a3`):
+- Preview DB: `client_request_id` migration applied to vit-db only (1 column, `emr_vitals_flowsheet_replay`/`by_request` present).
+- api-checks **90/90** (adds [J] replay by another Super Admin -> 400, replay after the room is re-assigned to another
+  patient -> 400; keyed repeat returns the same row; three concurrent keyed adds/corrections -> one row).
+- SQL mutants (`sql-mutation-checks.sh`): **23/23 killed** (13 earlier + 10 idempotency: replay removed in add/correct,
+  replay after CAS, no reuse check, no advisory lock + no unique index, key not stored on add/correct, by_request without
+  role check, replay without actor check, replay without patient check). Restore: 0 fails.
+- Browser, candidate bundle on a temporary local front (127.0.0.1:55725, removed afterwards): ui-qa **42/42**,
+  ui-qa-isolation **23/23** (chart-switch guards), NEW `ui-qa-confirm.mjs` **65/65**: false success (200 + new id, stale
+  fresh read), lost response after the write, lost request before the write (Recheck -> nothing recorded -> Retry with the
+  same key -> one row) for Flowsheet correct, Flowsheet add, Overview > Edit vitals and Data Table edit, plus a chart switch
+  while unconfirmed.
+- Old behavior (1c9b4a9 build, scratch worktree, removed): `ui-qa-confirm.mjs` **8/37** — no "Couldn't confirm" notice in
+  any of the 12 scenarios; false success shows "Correction saved" in Overview and Data Table and silently closes the
+  editor (draft dropped, stale grid) in Flowsheet correct/add; no request key sent. The 8 passes are "draft kept" after a
+  network error (old code kept the editor open on errors).
+- Production `vite build` string audit: no `p87vit`, `tail12cdf0`, `example.test`, `ISOLATED`, `PLACEHOLDER`, `SYN-VIT`,
+  harness/QA/mutation/port strings (only `localhost` hit is supabase-js's own default constant).
+- p87vit swapped by rename-exchange to `index-5KWjU5dF.js`; previous a1ab6a9 bundle (`index-Dloj2urg.js`) kept as
+  `~/p87vit-backend/dist.bak-20261213T055136Z`. Preview data reseeded to the 5-row baseline. /p85mon, /p83ld: 200, unchanged.
+
+Not verified: production RLS / shared environment; the Data Table legacy in-place UPDATE path (attempt-scoped rows /
+roomless patients) is covered by vitest only, not by the browser checks; real timeouts (20 s) only in vitest.
 
 ## Teardown
 ```bash
@@ -174,8 +194,13 @@ a20e453eff94e7f9a9107bfb93ed1b48fda41d6f1ab6a5f71c92d5a3010ea5d3  src/features/e
 3e1bff25eef78eb9b70b1db21da286bd80a06b28c9dcadd39124f09ad0fd6908  src/pages/EmrDashboard.tsx
 66a607075aca532633e8f04a60f8a38957b82446144adbb8ca13fa84aa86bfc5  src/pages/EmrDashboard.overviewVitalsIsolation.test.tsx
 cdcc8bb33157dbfd04a59c11c806a77eb39aa33491d41826a14c892751e910f3  src/App.tsx
-77b9822d42daf3ca839cb61c09355fb9a18aa3069c31c2eb42635d8e64a5b2c3  (served) dist/index.html
+77b9822d42daf3ca839cb61c09355fb9a18aa3069c31c2eb42635d8e64a5b2c3  (served, pre-swap) dist/index.html
 4fb121e1968d8ba1250448581a55d25377aaf97a98d8212462337cf947a4d0bd  (served) dist/assets/index-Dloj2urg.js
 ```
 Previous bundle (808fd4a, `index-CO3gU9ec.js`) kept as `~/p87vit-backend/dist.bak-20261213T045237Z`. Rollback: swap it
 back into `dist` (same rename-exchange as the deploy).
+
+Served since 2026-12-13T05:51Z: `dist/assets/index-5KWjU5dF.js`
+`3edb7387b5320a229cf82edc0f150534d9d411b02845752d749c9442ba0ca19e`, `dist/index.html`
+`cdccb583960b7bd20c94c45a8072e8eaf00986da9bbd556279ca539b524ddf1c`. Rollback: rename-exchange `dist.bak-20261213T055136Z`
+back into `dist`.
