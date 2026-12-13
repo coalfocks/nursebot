@@ -91,6 +91,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
     setEditErrors([]);
     setEditNotice(null);
     setIsSavingEdit(false);
+    setIsGenerating(false);
   }, [requestIdentity]);
 
   useEffect(() => {
@@ -233,7 +234,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
     } catch (error) {
       console.error('Error generating vitals:', error);
     } finally {
-      setIsGenerating(false);
+      if (requestIdentity.isCurrent(request)) setIsGenerating(false); // identity change already reset it
     }
   };
 

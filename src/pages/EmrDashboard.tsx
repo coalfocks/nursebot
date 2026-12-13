@@ -569,13 +569,17 @@ export default function EmrDashboard() {
     setCustomSectionErrors({});
     const filtered = normalized.filter((section) => section.title && section.content);
 
-    const updated = await emrApi.updatePatientCustomSections(selectedPatient.id, filtered);
+    const request = capturePatientRequest();
+    const patientId = selectedPatient.id;
+    const updated = await emrApi.updatePatientCustomSections(patientId, filtered);
     if (updated) {
-      setSelectedPatient({ ...selectedPatient, customOverviewSections: updated });
+      // By id: a late save for patient A must not re-select A (or overwrite B) if B is open now.
+      setSelectedPatient((prev) => (prev?.id === patientId ? { ...prev, customOverviewSections: updated } : prev));
       setPatients((prev) =>
-        prev.map((p) => (p.id === selectedPatient.id ? { ...p, customOverviewSections: updated } : p)),
+        prev.map((p) => (p.id === patientId ? { ...p, customOverviewSections: updated } : p)),
       );
     }
+    if (!isCurrentPatientRequest(request)) return;
     setIsEditingCustomSections(false);
   };
 
@@ -597,11 +601,13 @@ export default function EmrDashboard() {
     const extension = file.name.split('.').pop() || 'png';
     const safeExtension = extension.replace(/[^a-zA-Z0-9]/g, '') || 'png';
     const path = `overview/${selectedPatient.id}/${sectionId}-${Date.now()}.${safeExtension}`;
+    const request = capturePatientRequest();
 
     const { error: uploadError } = await supabase
       .storage
       .from('imaging_studies')
       .upload(path, file, { contentType: file.type });
+    if (!isCurrentPatientRequest(request)) return; // late upload for another chart: never into this chart's draft
 
     if (uploadError) {
       console.error('Failed to upload overview image', uploadError);
@@ -1101,6 +1107,7 @@ export default function EmrDashboard() {
                           variant="outline"
                           onClick={async () => {
                             if (!selectedPatient) return;
+                            const basePatient = selectedPatient;
                             const updated = await emrApi.updatePatient(selectedPatient.id, {
                               firstName: baselineEditForm.firstName || selectedPatient.firstName,
                               lastName: baselineEditForm.lastName || selectedPatient.lastName,
@@ -1111,14 +1118,15 @@ export default function EmrDashboard() {
                               await emrApi.updateRoom(roomMeta.id, { room_number: baselineEditForm.roomNumber });
                             }
                             if (updated) {
-                              setSelectedPatient({
-                                ...selectedPatient,
-                                ...updated,
-                                room: baselineEditForm.roomNumber || selectedPatient.room,
-                              });
+                              // By id: never re-select this patient if another chart was opened meanwhile.
+                              setSelectedPatient((prev) =>
+                                prev?.id === basePatient.id
+                                  ? { ...prev, ...updated, room: baselineEditForm.roomNumber || prev.room }
+                                  : prev,
+                              );
                               setPatients((prev) =>
                                 prev.map((p) =>
-                                  p.id === selectedPatient.id
+                                  p.id === basePatient.id
                                     ? { ...p, ...updated, room: baselineEditForm.roomNumber || p.room }
                                     : p,
                                 ),
@@ -1198,6 +1206,7 @@ export default function EmrDashboard() {
                             disabled={isSavingSandboxLab || !sandboxLabForm.testName.trim()}
                             onClick={async () => {
                               if (!selectedPatient || !sandboxLabForm.testName.trim()) return;
+                              const labRequest = capturePatientRequest();
                               const authoredBaselineTime = datetimeLocalToUtc(baselineLabTimestamp);
                               setIsSavingSandboxLab(true);
                               try {
@@ -1222,7 +1231,7 @@ export default function EmrDashboard() {
                                 ];
                                 await emrApi.addLabResults(labsWithAssignment, selectedPatient.roomId ?? null);
                                 setLabsRefreshToken((t) => t + 1);
-                                setSandboxLabForm({
+                                if (isCurrentPatientRequest(labRequest)) setSandboxLabForm({
                                   testName: '',
                                   value: '',
                                   unit: '',
@@ -1244,6 +1253,7 @@ export default function EmrDashboard() {
                             disabled={isSavingSandboxLab || !sandboxLabForm.testName.trim()}
                             onClick={async () => {
                               if (!selectedPatient || !sandboxLabForm.testName.trim()) return;
+                              const labRequest = capturePatientRequest();
                               const authoredBaselineTime = datetimeLocalToUtc(baselineLabTimestamp);
                               setIsSavingSandboxLab(true);
                               try {
@@ -1326,7 +1336,7 @@ export default function EmrDashboard() {
                                 }));
                                 await emrApi.addLabResults(labsWithAssignment, selectedPatient.roomId ?? null);
                                 setLabsRefreshToken((t) => t + 1);
-                                setSandboxLabForm({
+                                if (isCurrentPatientRequest(labRequest)) setSandboxLabForm({
                                   testName: '',
                                   value: '',
                                   unit: '',
@@ -1717,14 +1727,16 @@ export default function EmrDashboard() {
               </Button>
               <Button
                 onClick={async () => {
-                  const updated = await emrApi.updatePatientIntakeOutput(selectedPatient.id, ioForm);
+                  const request = capturePatientRequest();
+                  const patientId = selectedPatient.id;
+                  const updated = await emrApi.updatePatientIntakeOutput(patientId, ioForm);
                   if (updated) {
-                    setSelectedPatient({ ...selectedPatient, intakeOutput: updated });
+                    setSelectedPatient((prev) => (prev?.id === patientId ? { ...prev, intakeOutput: updated } : prev));
                     setPatients((prev) =>
-                      prev.map((p) => (p.id === selectedPatient.id ? { ...p, intakeOutput: updated } : p)),
+                      prev.map((p) => (p.id === patientId ? { ...p, intakeOutput: updated } : p)),
                     );
                   }
-                  setIoModalOpen(false);
+                  if (isCurrentPatientRequest(request)) setIoModalOpen(false);
                 }}
               >
                 Save
@@ -1790,6 +1802,7 @@ export default function EmrDashboard() {
               <Button
                 onClick={async () => {
                   if (!medForm.name.trim()) return;
+                  const request = capturePatientRequest();
                   const newOrder: MedicalOrder = {
                     id: crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(),
                     patientId: selectedPatient.id,
@@ -1807,6 +1820,7 @@ export default function EmrDashboard() {
                     orderTime: new Date().toISOString(),
                   };
                   const savedOrder = await emrApi.addOrder(newOrder, forceBaseline ? null : selectedPatient.roomId ?? null);
+                  if (!isCurrentPatientRequest(request)) return; // late response for another chart: discard
                   if (!savedOrder) {
                     alert('Could not save medication. Please try again.');
                     return;
