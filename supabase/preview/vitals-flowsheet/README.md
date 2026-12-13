@@ -106,6 +106,48 @@ Not covered: the browser QA of the Overview scenario ran only against the fixed 
 React test is the before/after proof). Production RLS and the shared environment were not exercised. Non-vitals handlers
 in the audit table were fixed by reading, not by new tests.
 
+## Reliable save confirmation (confirm-after-save, 2026-12-13, on top of 1c9b4a9)
+
+Every vitals editor reports "saved" only after a fresh read of the same chart (patient + exact room, current heads) shows
+the row the server returned: same id AND version (version = base + 1 for a correction, 1 for an add), this write's
+`client_request_id`, exactly the submitted values (0 is a value; null clears) and collection time, and for a correction
+the current head of that reading. Otherwise the editor and draft stay open with a persistent "Couldn’t confirm this was
+saved" notice and **Recheck** (read only). **Retry save** appears only after a recheck found nothing recorded and resends
+with the SAME request key; the server replays the first row instead of inserting a duplicate
+(`emr_vitals_flowsheet_replay`, replay before CAS, `by_request` lookup). Shared code: `src/features/emr/lib/vitalSaveConfirmation.ts`,
+`components/VitalSaveUnconfirmedNotice.tsx`. Wired into Flowsheet (correct + add), Overview > Edit vitals
+(`EmrDashboard.handleSaveVitals`), Data Table edit (room readings via the audited correction RPC). The Data Table legacy
+in-place row update (attempt-scoped rows / roomless patients) now also requires a fresh read showing the row with the
+submitted values before "Vital sign updated."; it keeps the editor with the warning otherwise (the UPDATE is idempotent, so
+saving again is the retry). Chart-switch guards, prospective scope, server-side attempt cutoff, fail-closed start time,
+409 handling and audit are unchanged; the helper re-checks the chart key after every await and returns `stale` (touch
+nothing) on a switch.
+
+Pain rule: untouched. Legacy pain values are not re-validated; validation of new/changed pain values is an OPEN product
+decision (not made here).
+
+Audited/tested (vitest, source ec00b1a+): shared suite (a–i, i2) runs against all three views (Flowsheet correct, Flowsheet
+add, Overview, Data Table): false success (success with new id but fresh read returns previous rows), lost response,
+timeout, missing id/version, wrong value incl. zero pain/O2 flow, Recheck never writes, Retry only after not-recorded and
+reuses the key, double-click and same-tick double-click send one write, chart switch while confirmation pending never
+shows A's warning on B. Unit tests for the pure check (id/version/key/value/time/head/room mismatches).
+
+Client mutation checks (`mutation-checks.py`, 59 mutants): **49 killed, 10 survived**. Survivors, all second layers behind
+a KILLED primary guard: `iso-draft-key-scope-off`, `ov-overview-unkeyed`, `ov-editor-unkeyed`, `ov-notice-unkeyed`
+(render-time key filters; the key-change effect clears the same state), `iso-response-key-check-off`,
+`iso-datatable-all-identity-checks-off`, `ov-all-post-await-checks-off`, `ov-load-key-check-off` (these now only remove
+the component-level checks; the helper's own `isCurrent` re-check after every await is the primary guard and its mutants
+`ov-postsave-key-check-off` / `iso-datatable-late-save-check-off` are KILLED; a late A outcome is also hidden by the
+render-time key filter), `ov-retry-before-recheck`, `fs-retry-before-recheck` (handler guard; the Retry button is not
+rendered until a recheck found nothing recorded, and `notice-retry-before-recheck` is KILLED).
+Confirmation mutants KILLED: fresh read removed, response identity check, returned id ignored, version match, returned
+version match, exact value match, zero treated as no value, collection time, current head, request key match, chart
+match, key reuse (new key on retry), recheck writes, keep-draft off in all three views, Data Table legacy confirm off.
+
+NOT done in this pass (see final report): SQL mutation checks, api-checks / ui-qa / ui-qa-isolation re-runs, new browser
+false-success / lost-response checks, production-build string audit, and the p87vit update. The preview DB does NOT yet
+have the `client_request_id` migration applied (checked: 0 such columns in vit-db), and p87vit still serves the a1ab6a9 build.
+
 ## Teardown
 ```bash
 kill $(cat ~/p87vit-backend/gateway.pid) $(cat ~/p87vit-backend/front.pid)
