@@ -50,6 +50,8 @@ bash $P/reset.sh && PW_CORE=~/skriber-fe/node_modules/playwright-core node $P/ui
 # Browser chart isolation (23 checks: flowsheet Add/correct switch, late save/read, fail-closed start time,
 # Overview > Edit vitals late save + late reload + same-chart save)
 bash $P/reset.sh && PW_CORE=~/skriber-fe/node_modules/playwright-core node $P/ui-qa-isolation.mjs $B/accounts.json OUT
+# Browser confirm-after-save (65 checks: false success / lost response / retry-same-key in all four writes; resets vit-db itself)
+PW_CORE=~/skriber-fe/node_modules/playwright-core node $P/ui-qa-confirm.mjs $B/accounts.json OUT [baseUrl]
 # Mutation checks: 41 client mutants (vitest; 34 killed, 7 known redundant-layer survivors, see below) and 13 SQL mutants
 # (api-checks, all killed). ONLY=name1,name2 runs a subset; the harness restores every file after each mutant.
 python3 -I $P/mutation-checks.py $R
