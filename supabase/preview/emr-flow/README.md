@@ -74,3 +74,7 @@ updated_at, completed_at)`), with row triggers off so nothing else changes; repa
 `preview_parity.created_at_backfill`. Idempotent. Apply after `mar-real/apply.sh`:
 `docker exec -i p85mon-db psql -U postgres -v ON_ERROR_STOP=1 < supabase/preview/emr-flow/60-assignment-ordering-parity.sql`.
 Rollback: `60-assignment-ordering-parity-rollback.sql` (restores the logged NULLs and drops the defaults/index).
+UI check (non-destructive, adds attempts): `SHOTS=<dir> node supabase/preview/emr-flow/qa-continue-session.mjs` (Continue = newest while active,
+after completion, in a separate tab and after reload; SYN-NOMON too). Real-code note: TestRooms orders `created_at desc` with
+PostgREST's default NULLS FIRST and no tiebreaker; with production's `DEFAULT now()` and no writer passing `created_at`, NULLs and
+same-transaction ties do not occur on the Test Rooms path, so this is hardening only, not changed here.
