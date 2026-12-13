@@ -44,12 +44,16 @@ bash $P/build-preview.sh
 # API (31 checks: denial matrix, latest-by-collection-time, CAS 409, prospective + room/stage hashes, stage-A no-leak)
 for f in vitalFlowsheet scope; do (cd $R && npx esbuild src/features/emr/lib/$f.ts --bundle --platform=node --format=esm --outfile=$B/lib/$f.js); done
 bash $P/reset.sh && ACCOUNTS=$B/accounts.json LIB=$B/lib BASE=http://127.0.0.1:55723 ANON=$(cat $B/anon.key) node $P/api-checks.mjs
-# Browser (41 checks, headless Chrome through the Funnel URL; screenshots + results.json in OUT)
+# Browser (42 checks, headless Chrome through the Funnel URL; screenshots + results.json in OUT)
 bash $P/reset.sh && PW_CORE=~/skriber-fe/node_modules/playwright-core node $P/ui-qa.mjs $B/accounts.json OUT
-# Mutation checks: 13 client mutants (vitest) and 5 SQL mutants (api-checks); all must be KILLED
+# Mutation checks: 26 client mutants (vitest; 2 known survivors, see below) and 13 SQL mutants (api-checks); all must be KILLED
 python3 -I $P/mutation-checks.py $R
 bash $P/sql-mutation-checks.sh $R
 ```
+
+Known client-mutant survivors (pre-existing, no unit test covers them): `iso-draft-key-scope-off` (redundant with the
+key-change effect clearing the add draft) and `iso-datatable-late-save-check-off` (a late Data Table conflict could set
+the edit error on another chart; the success path re-checks before writing). Add a test before trusting that path.
 
 ## Teardown
 ```bash
@@ -65,17 +69,17 @@ rows (corrections and added observations), the head index, the two check constra
 (including `oxygen_device` / `oxygen_flow_lpm` values). Verified on vit-db: after rollback 0 functions / 0 added columns;
 re-applying the migration restores 4 functions.
 
-## sha256 (at the commit that added this README; served bundle built from the same source)
+## sha256 (source at the commit that last updated this block; served bundle built from the same source)
 ```
-397f18c2d9f61ae0879fda0eb6a2a963618afa1ac0a1cadfcb5e40194681d363  supabase/migrations/20261213040000_emr_vitals_flowsheet.sql
-921fa33583807711826a0a740192220b26d21dada5da9ede66464e55ab686ff6  supabase/rollbacks/20261213040000_emr_vitals_flowsheet_rollback.sql
+3fc2edf34c13a7b1252bd9b250238fa72c1fdc974f5e2230fc0b2e8ae658cc0f  supabase/migrations/20261213040000_emr_vitals_flowsheet.sql
+d06e5dcc3392f2a1cd73e520a10d994c0cd030f119e4b3dc78b75fe7e3ee13a9  supabase/rollbacks/20261213040000_emr_vitals_flowsheet_rollback.sql
 2e38a1f949c09552bbdfdeda75d1dacf51be9e4e6a827d88ffc0653615fd259b  src/features/emr/lib/vitalSelection.ts
-5bd66fe19ae1580f969cc4f1e89e155b004ba257e4264905f42e756e48ebd75f  src/features/emr/lib/vitalFlowsheet.ts
-9001fef3e79b36f8f74f5d8237271118dcc17d5ee598adb68bb3d4ba243c2ad2  src/features/emr/lib/api.ts
-765a4f8e7b24496b4b08022213f71039d173f50e24943c8cf09473114feed1c6  src/features/emr/components/VitalsFlowsheet.tsx
-79481af29abc3a40e87d20a65519dfb075a86f5a514df6c029093712a0e1cb5d  src/features/emr/components/VitalSigns.tsx
+a1a8010e928f9892078b72fe024d665f6cfd1c43d2aa839fde7eb4a86fc90641  src/features/emr/lib/vitalFlowsheet.ts
+3cbb9560dab224c9d0efade06f713076059506d521b3b4da56e202c43e4c88b1  src/features/emr/lib/api.ts
+bb7d7034c58280c5012291eb2c21d2fb511a6f4594341626406e0da9b53f1614  src/features/emr/components/VitalsFlowsheet.tsx
+91aa959833709d459349ef3dfb44b2abbde678ef01e4f4a7b737fa745a723143  src/features/emr/components/VitalSigns.tsx
 40154d0f4b726b27fe9cbcbac8e1a7695f3f8e242f80cd15454ef5a6324e8b26  src/pages/EmrDashboard.tsx
 cdcc8bb33157dbfd04a59c11c806a77eb39aa33491d41826a14c892751e910f3  src/App.tsx
-22b7f4eddfede2c990033fedef877595911e9bb9bf14796fa45c97c4256035f5  (served) dist/index.html
-e671db71b1bba61f0101f618a2a85c2331080ac992da64e585a47c97278e2346  (served) dist/assets/index-BHYoeqkf.js
+485d392603d674368221b06da8fce9d60aff1484275ffbfa166ffc7254ae914d  (served) dist/index.html
+f0a557fe8927123cc775b4cba71e70c658d2172501cd006b60fadad0bc9875cc  (served) dist/assets/index-CO3gU9ec.js
 ```
