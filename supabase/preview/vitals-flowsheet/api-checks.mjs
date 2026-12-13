@@ -218,5 +218,25 @@ await rest(`student_room_assignments?id=eq.${ATT.roomY}`, SA, { method: 'PATCH',
 ok('J', 'unknown (NULL) attempt start still fails closed: no flowsheet-authored rows', yNull.length > 0 && yNull.every((v) => !v.effective_from), `rows ${yNull.length}`);
 const forgedKey = await rest('vital_signs', tok['learner.b'], { method: 'POST', body: JSON.stringify({ patient_id: PATIENT, room_id: 3102, override_scope: 'room', timestamp: '2026-12-12T12:00:00Z', heart_rate: 1, client_request_id: key() }) });
 ok('J', 'learner cannot squat a request key with a direct insert', forgedKey.status === 403 || forgedKey.status === 401, `${forgedKey.status}`);
+// [J] replay identity: a second Super Admin cannot replay another admin's key; a room re-assigned to another patient
+// cannot replay the first patient's row. Setup touches ONLY the disposable vit-db (reset.sql truncates profiles/rooms).
+{
+  const { execFileSync } = await import('node:child_process');
+  const psql = (sql) => execFileSync('docker', ['exec', 'vit-db', 'psql', '-q', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c', sql]);
+  const { jwt_secret } = JSON.parse(fs.readFileSync(process.env.ACCOUNTS));
+  const b64 = (x) => Buffer.from(x).toString('base64url');
+  const SA2_ID = 'b7000000-0000-4000-8000-0000000000e2', now = Math.floor(Date.now() / 1000);
+  const h = b64(JSON.stringify({ alg: 'HS256', typ: 'JWT' })), pl = b64(JSON.stringify({ aud: 'authenticated', role: 'authenticated', sub: SA2_ID, iat: now, exp: now + 600 }));
+  const SA2 = `${h}.${pl}.${crypto.createHmac('sha256', jwt_secret).update(`${h}.${pl}`).digest('base64url')}`;
+  psql(`insert into public.profiles (id, email, full_name, role, is_admin) values ('${SA2_ID}', 'p87vit.superadmin2@example.test', 'Second Super Admin (api-checks only)', 'super_admin', true) on conflict (id) do nothing`);
+  const otherActor = await rpc('emr_vitals_flowsheet_add', addArgs, SA2);
+  ok('J', 'another Super Admin replaying the same key -> 400 idempotency_key_reused (no row, not the first row)', otherActor.status === 400 && /idempotency_key_reused/.test(otherActor.body?.message ?? '') && (await keyCount(K2)) === 1, `${otherActor.status} ${otherActor.body?.message ?? otherActor.body?.id}`);
+  psql(`delete from public.profiles where id = '${SA2_ID}'`);
+  const roomPatient = (await rest(`rooms?id=eq.${addArgs.p_room_id}&select=patient_id`, SA)).body[0]?.patient_id;
+  psql(`update public.rooms set patient_id = '${PATIENT2}' where id = ${addArgs.p_room_id}`);
+  const movedPatient = await rpc('emr_vitals_flowsheet_add', { ...addArgs, p_patient_id: PATIENT2 }, SA);
+  psql(`update public.rooms set patient_id = ${roomPatient ? `'${roomPatient}'` : 'null'} where id = ${addArgs.p_room_id}`);
+  ok('J', 'room re-assigned to another patient: same key for that patient -> 400 idempotency_key_reused (no cross-chart replay)', movedPatient.status === 400 && /idempotency_key_reused/.test(movedPatient.body?.message ?? '') && (await keyCount(K2)) === 1, `${movedPatient.status} ${movedPatient.body?.message ?? movedPatient.body?.id}`);
+}
 fs.writeFileSync(process.env.OUT ?? '/dev/null', JSON.stringify({ before, after, denied, matrix, results }, null, 1));
 console.log(`\n${results.filter((r) => r.pass).length}/${results.length} passed`);
