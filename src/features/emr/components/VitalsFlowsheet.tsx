@@ -13,6 +13,16 @@ import {
   formatCollectedAt,
   flowsheetIsolationKey,
 } from '../lib/vitalFlowsheet';
+import {
+  createPendingVitalWrite,
+  readPendingVitalChart,
+  recheckVitalWrite,
+  saveVitalWithConfirmation,
+  writePendingVital,
+  type PendingVitalWrite,
+  type VitalSaveOutcome,
+} from '../lib/vitalSaveConfirmation';
+import { VitalSaveUnconfirmedNotice, type UnconfirmedSaveState } from './VitalSaveUnconfirmedNotice';
 
 interface VitalsFlowsheetProps {
   patient: Patient;
@@ -30,9 +40,14 @@ type CellEdit = {
   vitalId: string;
   rowKey: FlowsheetRowKey;
   baseVersion: number;
+  /** Collection time of the reading being corrected (a correction keeps it exactly). */
+  collectedAt: string;
   draft: string;
   error?: string;
   status: 'editing' | 'saving';
+  /** Sent but not confirmed by a fresh read: draft locked, Recheck (read only) / Retry (same request key). */
+  pending?: PendingVitalWrite;
+  unconfirmed?: UnconfirmedSaveState;
 };
 
 type AddDraft = {
@@ -41,6 +56,8 @@ type AddDraft = {
   values: Partial<Record<FlowsheetRowKey, string>>;
   error?: string;
   saving: boolean;
+  pending?: PendingVitalWrite;
+  unconfirmed?: UnconfirmedSaveState;
 };
 
 type Readback = { key: string; kind: 'correction' | 'observation'; vital: FlowsheetObservation };
@@ -138,51 +155,125 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, onS
 
   const latest = selectLatestFlowsheetVitals(observations, assignmentId);
 
+  // An unconfirmed save keeps its editor: no other editor may replace it until it is confirmed or explicitly cancelled.
+  const hasUnconfirmed = Boolean(edit?.pending || addDraft?.pending);
+
   const startEdit = (observation: FlowsheetObservation, rowKey: FlowsheetRowKey) => {
-    if (!editable || inFlightKey.current) return;
+    if (!editable || inFlightKey.current || hasUnconfirmed) return;
     setReadback(null);
-    setEdit({ key, vitalId: observation.id, rowKey, baseVersion: observation.version ?? 1, draft: cellDraftText(observation, rowKey), status: 'editing' });
+    setEdit({
+      key,
+      vitalId: observation.id,
+      rowKey,
+      baseVersion: observation.version ?? 1,
+      collectedAt: observation.timestamp,
+      draft: cellDraftText(observation, rowKey),
+      status: 'editing',
+    });
+  };
+
+  /**
+   * Shared confirm-after-save (lib/vitalSaveConfirmation): 'save' sends exactly one write with the pending request key
+   * (first save or an explicit retry), 'recheck' only re-reads. Success is shown only for a confirmed fresh read.
+   */
+  const confirmWrite = async (
+    requestKey: string,
+    signal: AbortSignal,
+    pending: PendingVitalWrite,
+    op: 'save' | 'recheck',
+  ): Promise<VitalSaveOutcome> => {
+    const deps = {
+      write: writePendingVital,
+      read: (s: AbortSignal) => readPendingVitalChart(pending, s),
+      isCurrent: () => isCurrent(requestKey, signal),
+      signal,
+    };
+    try {
+      return op === 'recheck' ? await recheckVitalWrite(pending, deps) : await saveVitalWithConfirmation(pending, deps);
+    } catch {
+      if (!isCurrent(requestKey, signal)) return { status: 'stale' };
+      return { status: 'unconfirmed', reason: 'The save could not be confirmed.', notRecorded: false, pending };
+    }
+  };
+
+  const showFreshRows = (requestKey: string, rows: FlowsheetObservation[] | undefined) => {
+    if (!rows) return;
+    loadSeq.current += 1; // supersede any older read
+    setData({ key: requestKey, rows });
+    setLoadState({ key: requestKey, status: 'ready' });
+  };
+
+  const runEdit = async (draft: CellEdit, pending: PendingVitalWrite, op: 'save' | 'recheck', signal: AbortSignal) => {
+    const requestKey = draft.key;
+    inFlightKey.current = requestKey;
+    setEdit(
+      draft.unconfirmed
+        ? { ...draft, unconfirmed: { ...draft.unconfirmed, busy: true } }
+        : { ...draft, status: 'saving', error: undefined },
+    );
+    try {
+      const outcome = await confirmWrite(requestKey, signal, pending, op);
+      if (outcome.status === 'stale') return; // late response for another chart: discard
+      if (outcome.status === 'rejected') {
+        setEdit({ ...draft, status: 'editing', pending: undefined, unconfirmed: undefined, error: outcome.message }); // draft kept
+        if (outcome.kind === 'conflict') void load(requestKey, signal);
+        return;
+      }
+      if (outcome.status === 'unconfirmed') {
+        showFreshRows(requestKey, outcome.rows);
+        setEdit({
+          ...draft,
+          status: 'editing',
+          error: undefined,
+          pending: outcome.pending,
+          unconfirmed: { reason: outcome.reason, notRecorded: outcome.notRecorded, busy: false },
+        });
+        return;
+      }
+      showFreshRows(requestKey, outcome.rows);
+      setEdit(null);
+      setReadback({ key: requestKey, kind: 'correction', vital: outcome.row });
+      onSaved?.();
+    } finally {
+      if (inFlightKey.current === requestKey) inFlightKey.current = null;
+    }
   };
 
   const saveEdit = async () => {
     const draft = edit;
     const signal = controllerRef.current?.signal;
     if (!draft || roomId === null || inFlightKey.current || !signal) return; // single-flight
-    const requestKey = draft.key;
+    if (draft.pending) return; // unconfirmed: only Recheck / Retry (same request key)
     const parsed = parseFlowsheetCell(draft.rowKey, draft.draft);
     if (parsed.error || !parsed.values) {
       setEdit({ ...draft, error: parsed.error ?? 'Invalid value' }); // draft kept
       return;
     }
-    inFlightKey.current = requestKey;
-    setEdit({ ...draft, status: 'saving', error: undefined });
-    try {
-      const result = await emrApi.correctFlowsheetVital(
-        { vitalId: draft.vitalId, patientId: patient.id, roomId, baseVersion: draft.baseVersion, values: parsed.values },
-        { signal },
-      );
-      if (!isCurrent(requestKey, signal)) return; // late response for another chart: discard
-      if (!result.ok) {
-        setEdit({ ...draft, status: 'editing', error: result.message }); // draft kept on conflict/error
-        if (result.kind === 'conflict') void load(requestKey, signal);
-        return;
-      }
-      const rows = await load(requestKey, signal); // readback from the server, not local state
-      if (!isCurrent(requestKey, signal)) return;
-      const saved = rows?.find((row) => row.id === result.vital.id);
-      setEdit(null);
-      if (saved) setReadback({ key: requestKey, kind: 'correction', vital: saved });
-      onSaved?.();
-    } catch (error) {
-      if (!isCurrent(requestKey, signal)) return;
-      setEdit({ ...draft, status: 'editing', error: error instanceof Error ? error.message : 'Save failed' });
-    } finally {
-      if (inFlightKey.current === requestKey) inFlightKey.current = null;
-    }
+    const pending = createPendingVitalWrite({
+      chartKey: draft.key,
+      patientId: patient.id,
+      roomId,
+      intent: { kind: 'correct', vitalId: draft.vitalId, baseVersion: draft.baseVersion, collectedAt: draft.collectedAt, values: parsed.values },
+    });
+    await runEdit(draft, pending, 'save', signal);
+  };
+
+  const recheckEdit = () => {
+    const draft = edit;
+    const signal = controllerRef.current?.signal;
+    if (!draft?.pending || inFlightKey.current || !signal) return;
+    void runEdit(draft, draft.pending, 'recheck', signal);
+  };
+
+  const retryEdit = () => {
+    const draft = edit;
+    const signal = controllerRef.current?.signal;
+    if (!draft?.pending || !draft.unconfirmed?.notRecorded || inFlightKey.current || !signal) return;
+    void runEdit(draft, draft.pending, 'save', signal); // same pending = same request key: cannot duplicate
   };
 
   const openAdd = () => {
-    if (!editable || inFlightKey.current) return;
+    if (!editable || inFlightKey.current || hasUnconfirmed) return;
     setReadback(null);
     setEdit(null);
     setAddDraft({ key, collectedAt: '', values: {}, saving: false });
@@ -192,7 +283,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, onS
     const draft = addDraft;
     const signal = controllerRef.current?.signal;
     if (!draft || roomId === null || inFlightKey.current || !signal) return;
-    const requestKey = draft.key;
+    if (draft.pending) return; // unconfirmed: only Recheck / Retry
     const collectedMs = new Date(draft.collectedAt).getTime();
     if (!draft.collectedAt || !Number.isFinite(collectedMs)) {
       setAddDraft({ ...draft, error: 'Collection time is required (ISO, e.g. 2026-12-13T10:15:00Z).' });
@@ -213,30 +304,60 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, onS
       setAddDraft({ ...draft, error: 'Enter at least one reading.' });
       return;
     }
+    const pending = createPendingVitalWrite({
+      chartKey: draft.key,
+      patientId: patient.id,
+      roomId,
+      intent: { kind: 'add', collectedAt: draft.collectedAt.trim(), values },
+    });
+    await runAdd(draft, pending, 'save', signal);
+  };
+
+  const runAdd = async (draft: AddDraft, pending: PendingVitalWrite, op: 'save' | 'recheck', signal: AbortSignal) => {
+    const requestKey = draft.key;
     inFlightKey.current = requestKey;
-    setAddDraft({ ...draft, saving: true, error: undefined });
+    setAddDraft(
+      draft.unconfirmed ? { ...draft, unconfirmed: { ...draft.unconfirmed, busy: true } } : { ...draft, saving: true, error: undefined },
+    );
     try {
-      const result = await emrApi.addFlowsheetObservation(
-        { roomId, patientId: patient.id, collectedAt: draft.collectedAt.trim(), values },
-        { signal },
-      );
-      if (!isCurrent(requestKey, signal)) return; // late response for another chart: discard
-      if (!result.ok) {
-        setAddDraft({ ...draft, saving: false, error: result.message });
+      const outcome = await confirmWrite(requestKey, signal, pending, op);
+      if (outcome.status === 'stale') return; // late response for another chart: discard
+      if (outcome.status === 'rejected') {
+        setAddDraft({ ...draft, saving: false, pending: undefined, unconfirmed: undefined, error: outcome.message });
         return;
       }
-      const rows = await load(requestKey, signal);
-      if (!isCurrent(requestKey, signal)) return;
-      const saved = rows?.find((row) => row.id === result.vital.id);
+      if (outcome.status === 'unconfirmed') {
+        showFreshRows(requestKey, outcome.rows);
+        setAddDraft({
+          ...draft,
+          saving: false,
+          error: undefined,
+          pending: outcome.pending,
+          unconfirmed: { reason: outcome.reason, notRecorded: outcome.notRecorded, busy: false },
+        });
+        return;
+      }
+      showFreshRows(requestKey, outcome.rows);
       setAddDraft(null);
-      if (saved) setReadback({ key: requestKey, kind: 'observation', vital: saved });
+      setReadback({ key: requestKey, kind: 'observation', vital: outcome.row });
       onSaved?.();
-    } catch (error) {
-      if (!isCurrent(requestKey, signal)) return;
-      setAddDraft({ ...draft, saving: false, error: error instanceof Error ? error.message : 'Save failed' });
     } finally {
       if (inFlightKey.current === requestKey) inFlightKey.current = null;
     }
+  };
+
+  const recheckAdd = () => {
+    const draft = addDraft;
+    const signal = controllerRef.current?.signal;
+    if (!draft?.pending || inFlightKey.current || !signal) return;
+    void runAdd(draft, draft.pending, 'recheck', signal);
+  };
+
+  const retryAdd = () => {
+    const draft = addDraft;
+    const signal = controllerRef.current?.signal;
+    if (!draft?.pending || !draft.unconfirmed?.notRecorded || inFlightKey.current || !signal) return;
+    void runAdd(draft, draft.pending, 'save', signal); // same request key
   };
 
   if (status.status === 'loading') return <p className="text-sm text-muted-foreground">Loading flowsheet…</p>;
@@ -337,22 +458,30 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, onS
                               aria-label={`Correct ${row.label}`}
                               className="w-24 rounded border px-1"
                               value={edit.draft}
-                              disabled={edit.status === 'saving'}
+                              disabled={edit.status === 'saving' || !!edit.pending}
                               onChange={(event) => setEdit({ ...edit, draft: event.target.value, error: undefined })}
                               onKeyDown={(event) => {
-                                if (event.key === 'Enter') void saveEdit();
+                                if (event.key === 'Enter' && !edit.pending) void saveEdit();
                                 if (event.key === 'Escape') setEdit(null);
                               }}
                             />
                             <div className="flex gap-1">
-                              <Button size="sm" onClick={() => void saveEdit()} disabled={edit.status === 'saving'}>
+                              <Button size="sm" onClick={() => void saveEdit()} disabled={edit.status === 'saving' || !!edit.pending}>
                                 {edit.status === 'saving' ? 'Saving…' : 'Save correction'}
                               </Button>
-                              <Button size="sm" variant="outline" onClick={() => setEdit(null)} disabled={edit.status === 'saving'}>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setEdit(null)}
+                                disabled={edit.status === 'saving' || !!edit.unconfirmed?.busy}
+                              >
                                 Cancel
                               </Button>
                             </div>
                             {edit.error && <p role="alert" className="text-xs text-red-600">{edit.error}</p>}
+                            {edit.unconfirmed && (
+                              <VitalSaveUnconfirmedNotice state={edit.unconfirmed} onRecheck={recheckEdit} onRetry={retryEdit} />
+                            )}
                           </div>
                         ) : editable ? (
                           <button
@@ -408,6 +537,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, onS
               className="ml-2 w-64 rounded border px-1"
               placeholder="2026-12-13T10:15:00Z"
               value={addDraft.collectedAt}
+              disabled={addDraft.saving || !!addDraft.pending}
               onChange={(event) => setAddDraft({ ...addDraft, collectedAt: event.target.value, error: undefined })}
             />
           </label>
@@ -420,6 +550,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, onS
                   className="ml-2 w-28 rounded border px-1"
                   placeholder={row.key === 'bloodPressure' ? '120/80' : row.key === 'oxygenDevice' ? 'Nasal cannula' : ''}
                   value={addDraft.values[row.key] ?? ''}
+                  disabled={addDraft.saving || !!addDraft.pending}
                   onChange={(event) =>
                     setAddDraft({ ...addDraft, values: { ...addDraft.values, [row.key]: event.target.value }, error: undefined })
                   }
@@ -428,11 +559,16 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, onS
             ))}
           </div>
           {addDraft.error && <p role="alert" className="mt-2 text-sm text-red-600">{addDraft.error}</p>}
+          {addDraft.unconfirmed && (
+            <div className="mt-2">
+              <VitalSaveUnconfirmedNotice state={addDraft.unconfirmed} onRecheck={recheckAdd} onRetry={retryAdd} />
+            </div>
+          )}
           <div className="mt-3 flex gap-2">
-            <Button size="sm" onClick={() => void saveAdd()} disabled={addDraft.saving}>
+            <Button size="sm" onClick={() => void saveAdd()} disabled={addDraft.saving || !!addDraft.pending}>
               {addDraft.saving ? 'Saving…' : 'Save new observation'}
             </Button>
-            <Button size="sm" variant="outline" onClick={() => setAddDraft(null)} disabled={addDraft.saving}>
+            <Button size="sm" variant="outline" onClick={() => setAddDraft(null)} disabled={addDraft.saving || !!addDraft.unconfirmed?.busy}>
               Cancel
             </Button>
           </div>

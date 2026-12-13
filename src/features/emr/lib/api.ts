@@ -38,6 +38,7 @@ type VitalRow = Database['public']['Tables']['vital_signs']['Row'] & {
   edited_by?: string | null;
   version?: number | null;
   flowsheet_exact_room?: boolean | null;
+  client_request_id?: string | null;
 };
 
 const optionalNumber = (value: unknown): number | undefined => {
@@ -70,6 +71,7 @@ export const mapVitalRow = (row: VitalRow, fallbackPatientId = ''): VitalSigns =
   editedBy: row.edited_by ?? null,
   version: row.version ?? 1,
   flowsheetExactRoom: Boolean(row.flowsheet_exact_room),
+  clientRequestId: row.client_request_id ?? null,
   createdAt: row.created_at ?? undefined,
   updatedAt: row.updated_at ?? undefined,
   deletedAt: row.deleted_at,
@@ -119,9 +121,17 @@ const flowsheetRpc = (name: string, args: Record<string, unknown>, signal?: Abor
     signal,
   ) as Promise<RpcResult>;
 
+/**
+ * ok: the server answered with a row; rowId/rowVersion are exactly what the response carried (null = missing, which the
+ * caller must treat as unconfirmed). kind 'error' = outcome UNKNOWN (no response, network/gateway failure, no row): the
+ * write may or may not have been recorded. Every other kind is a definite server refusal (nothing was recorded).
+ */
 export type FlowsheetWriteResult =
-  | { ok: true; vital: VitalSigns }
-  | { ok: false; kind: 'conflict' | 'forbidden' | 'invalid' | 'error'; message: string };
+  | { ok: true; vital: VitalSigns; rowId: string | null; rowVersion: number | null }
+  | { ok: false; kind: 'conflict' | 'forbidden' | 'invalid' | 'rejected' | 'error'; message: string };
+
+// A Postgres SQLSTATE in the error means the statement failed and its transaction rolled back: nothing was recorded.
+const isDatabaseErrorCode = (code?: string) => typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code);
 
 export const toFlowsheetWriteResult = (
   data: unknown,
@@ -137,11 +147,18 @@ export const toFlowsheetWriteResult = (
     }
     if (error.code === '42501' || /forbidden/.test(message)) return { ok: false, kind: 'forbidden', message: 'Only Super Admin can edit the flowsheet.' };
     if (error.code === '22023' || error.code === '23514') return { ok: false, kind: 'invalid', message };
+    if (isDatabaseErrorCode(error.code)) return { ok: false, kind: 'rejected', message };
     return { ok: false, kind: 'error', message };
   }
   const row = Array.isArray(data) ? data[0] : data;
   if (!row || typeof row !== 'object') return { ok: false, kind: 'error', message: 'Save returned no row' };
-  return { ok: true, vital: mapVitalRow(row as VitalRow) };
+  const raw = row as VitalRow;
+  return {
+    ok: true,
+    vital: mapVitalRow(raw),
+    rowId: typeof raw.id === 'string' && raw.id ? raw.id : null,
+    rowVersion: typeof raw.version === 'number' && Number.isInteger(raw.version) ? raw.version : null,
+  };
 };
 
 const assignmentChainClient: AssignmentChainRpcClient = {
@@ -1152,7 +1169,7 @@ export const emrApi = {
 
   /** Super Admin: correct one reading in one exact room (audited new version; the original row is kept). */
   async correctFlowsheetVital(
-    input: { vitalId: string; patientId: string; roomId: number; baseVersion: number; values: FlowsheetValues },
+    input: { vitalId: string; patientId: string; roomId: number; baseVersion: number; values: FlowsheetValues; clientRequestId?: string },
     options: RequestOptions = {},
   ): Promise<FlowsheetWriteResult> {
     const { data, error } = await flowsheetRpc(
@@ -1163,6 +1180,7 @@ export const emrApi = {
         p_room_id: input.roomId,
         p_base_version: input.baseVersion,
         p_values: input.values,
+        p_client_request_id: input.clientRequestId ?? null,
       },
       options.signal,
     );
@@ -1171,7 +1189,7 @@ export const emrApi = {
 
   /** Super Admin: add a new observation (new collection time) to one exact room. Distinct from a correction. */
   async addFlowsheetObservation(
-    input: { roomId: number; patientId: string; collectedAt: string; values: FlowsheetValues },
+    input: { roomId: number; patientId: string; collectedAt: string; values: FlowsheetValues; clientRequestId?: string },
     options: RequestOptions = {},
   ): Promise<FlowsheetWriteResult> {
     const { data, error } = await flowsheetRpc(
@@ -1181,6 +1199,7 @@ export const emrApi = {
         p_patient_id: input.patientId,
         p_collected_at: input.collectedAt,
         p_values: input.values,
+        p_client_request_id: input.clientRequestId ?? null,
       },
       options.signal,
     );
