@@ -41,15 +41,21 @@ async function login(tag) {
   const page = await ctx.newPage();
   page.setDefaultTimeout(20000);
   const u = acct(tag);
-  await page.goto(`${BASE}/login`);
-  await page.fill('input[type="email"]', u.email);
-  await page.fill('input[type="password"]', u.password);
-  await Promise.all([page.waitForURL((url) => !url.pathname.endsWith('/login'), { timeout: 20000 }), page.click('button[type="submit"]')]);
-  return { ctx, page };
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' });
+      await page.fill('input[type="email"]', u.email);
+      await page.fill('input[type="password"]', u.password);
+      await Promise.all([page.waitForURL((url) => !url.pathname.endsWith('/login'), { timeout: 30000, waitUntil: 'commit' }), page.click('button[type="submit"]')]);
+      return { ctx, page };
+    } catch (error) {
+      if (attempt >= 3) throw error; // Funnel hiccup: retry the sign-in
+    }
+  }
 }
 
 async function openEmr(page, query) {
-  await page.goto(`${BASE}/emr?${query}`);
+  await page.goto(`${BASE}/emr?${query}`, { waitUntil: 'domcontentloaded' });
   await page.getByRole('tab', { name: /Overview/ }).first().waitFor();
 }
 
@@ -193,7 +199,7 @@ await p.getByRole('button', { name: 'Save correction' }).click();
 await p.getByTestId('flowsheet-readback').waitFor();
 await sa2.page.getByRole('button', { name: 'Save correction' }).click();
 const alert = sa2.page.getByRole('alert').filter({ hasText: /changed this reading/ });
-await alert.waitFor();
+await alert.waitFor().catch(async (e) => { await shot(sa2.page, 'debug-cas'); console.log('DEBUG alerts:', await sa2.page.getByRole('alert').allTextContents()); throw e; });
 check('cas', 'second editor gets conflict (409) message', /Someone else changed/.test((await alert.textContent()) ?? ''));
 check('cas', 'losing editor draft retained (99)', (await sa2.page.getByRole('textbox', { name: 'Correct Heart rate' }).inputValue()) === '99');
 await shot(sa2.page, 'sa2-conflict');
@@ -209,6 +215,21 @@ await sa2.page.getByRole('button', { name: 'Save correction' }).click();
 await sa2.page.getByRole('alert').first().waitFor();
 check('cas', 'network error: error shown, draft retained (97)', (await sa2.page.getByRole('textbox', { name: 'Correct Heart rate' }).inputValue()) === '97', (await sa2.page.getByRole('alert').first().textContent())?.slice(0, 100));
 await sa2.ctx.close();
+
+// Data Table edit (legacy editor) must also be an audited, prospective correction: t3 RR 18 -> 17
+await openEmr(p, `roomId=${ROOM_B}`);
+await p.getByRole('tab', { name: /^Vitals/ }).first().click();
+await p.getByRole('tab', { name: 'Data Table' }).click();
+const before3 = rpcCalls.length;
+await p.locator('tr', { has: p.getByRole('cell', { name: '92', exact: true }) }).getByRole('button', { name: 'Edit' }).click();
+await p.locator('label', { hasText: 'Respiratory rate (/min)' }).locator('input').fill('17');
+await p.getByRole('button', { name: 'Save', exact: true }).click();
+await p.getByText(/Correction saved \(version 2\)/).waitFor();
+check('datatable', 'Data Table edit goes through the audited correct RPC (1 call, version 2)', rpcCalls.length - before3 === 1 && rpcCalls.at(-1).fn === 'emr_vitals_flowsheet_correct', `${rpcCalls.length - before3} calls`);
+await p.getByRole('tab', { name: 'Flowsheet View' }).click();
+g = await readGrid(p);
+check('datatable', 'flowsheet shows t3 RR 17 (re-fetched), latest still t3', g.cell('respiratoryRate', T3) === '17' && g.latest?.startsWith(T3), `${g.cell('respiratoryRate', T3)} ${g.latest}`);
+await shot(p, 'sa-flowsheet-after-datatable-edit');
 await sa.ctx.close();
 
 // ---- Prospective + room/stage scope (item 5): learner views after the Super Admin edits
@@ -219,7 +240,8 @@ for (const k of ['completedA', 'inProgressA', 'otherSchoolC', 'stageA', 'roomY']
 }
 check('scope', 'notStartedB: picks up edits (hash changed)', before.notStartedB.hash !== after.notStartedB.hash, `${before.notStartedB.hash} -> ${after.notStartedB.hash}`);
 check('scope', 'notStartedB: sees t1 HR 110, t2 HR 101, new 07:00 column; latest t3', after.notStartedB.grid.cell('heartRate', T1) === '110' && after.notStartedB.grid.cell('heartRate', T2) === '101' && after.notStartedB.grid.cols.some((c) => c.at.startsWith('2026-12-12T07:00')) && after.notStartedB.grid.latest?.startsWith(T3));
-check('scope', 'inProgressA: keeps pinned t1 HR 112 and no 07:00 column', after.inProgressA.grid.cell('heartRate', T1) === '112' && !after.inProgressA.grid.cols.some((c) => c.at.startsWith('2026-12-12T07:00')));
+check('scope', 'inProgressA: keeps pinned t1 HR 112, t3 RR 18 and no 07:00 column', after.inProgressA.grid.cell('heartRate', T1) === '112' && after.inProgressA.grid.cell('respiratoryRate', T3) === '18' && !after.inProgressA.grid.cols.some((c) => c.at.startsWith('2026-12-12T07:00')));
+check('scope', 'notStartedB: sees Data Table edit t3 RR 17; Overview RR 17', after.notStartedB.grid.cell('respiratoryRate', T3) === '17' && after.notStartedB.overview.rr === '17 /min', after.notStartedB.overview.rr);
 check('learner', 'after edits: in-progress Overview latest == flowsheet latest', after.inProgressA.overview.collectedTitle === after.inProgressA.grid.latest);
 check('learner', 'after edits: not-started Overview HR matches flowsheet latest', after.notStartedB.overview.hr === `${after.notStartedB.grid.cell('heartRate', after.notStartedB.grid.latest)} bpm`, after.notStartedB.overview.hr);
 
