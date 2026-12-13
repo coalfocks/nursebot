@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import AdminLayout from '../components/admin/AdminLayout';
-import MonitoringAuthoring from '../features/emr/monitoring/MonitoringAuthoring';
+import MonitoringAuthoring, { FROZEN_AT_CASE_START, type VersionedConfig } from '../features/emr/monitoring/MonitoringAuthoring';
 import { defaultConfig } from '../features/emr/monitoring/config';
 import { fetalStartMode } from '../features/emr/monitoring/fetalConnection';
 import {
@@ -14,30 +14,35 @@ import { isSuperAdmin } from '../lib/roles';
 
 /**
  * Super Admin: author the Monitoring settings for each room (the existing editor, now saving to the server), and a small
- * test harness for the conditional fetal start modes. Settings saved here reach learners only through NEW attempts:
- * an attempt that has already opened Monitoring keeps the settings it opened with.
+ * test harness for the conditional fetal start modes. Settings are frozen at Case Start for each attempt: a save reaches
+ * NEW attempts only. Every read carries the config and its version together; a save sends the version the draft was read
+ * at and the server refuses it (409) if the room changed since.
  */
 export default function SuperAdminMonitoring() {
   const { profile, user } = useAuthStore();
   const [rooms, setRooms] = useState<MonitoringRoomRow[] | null>(null);
   const [error, setError] = useState('');
-  const versions = useRef<Record<string, number>>({});
   const allowed = isSuperAdmin(profile);
+  const userId = user?.id;
 
   useEffect(() => {
-    if (!allowed || !monitoringApiBase()) return;
-    listMonitoringRooms().then(setRooms).catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }, [allowed]);
+    // A different account starts from nothing: no rooms, errors or drafts carried over from the previous one.
+    setRooms(null); setError('');
+    if (!allowed || !userId || !monitoringApiBase()) return;
+    let alive = true;
+    listMonitoringRooms().then((r) => alive && setRooms(r)).catch((e) => alive && setError(e instanceof Error ? e.message : String(e)));
+    return () => { alive = false; };
+  }, [allowed, userId]);
 
   const stages = useMemo(() => (rooms ?? []).map((r) => ({ id: String(r.room_id), label: `Room ${r.room_number}${r.has_config ? (r.enabled ? '' : ' (off)') : ' (not set up)'}` })), [rooms]);
-  const loadConfig = useCallback(async (stageId: string): Promise<AuthorConfig> => {
+  // Config and version travel together from one response; nothing here caches a version per room.
+  const loadConfig = useCallback(async (stageId: string): Promise<VersionedConfig> => {
     const { config, version } = await getMonitoringRoomConfig(Number(stageId));
-    versions.current[stageId] = version;
-    return config ?? defaultConfig();
+    return { config: config ?? defaultConfig(), revision: version };
   }, []);
-  const saveConfig = useCallback(async (stageId: string, config: AuthorConfig) => {
-    const { version } = await saveMonitoringRoomConfig(Number(stageId), config, versions.current[stageId] ?? 0);
-    versions.current[stageId] = version;
+  const saveConfig = useCallback(async (stageId: string, config: AuthorConfig, baseRevision: number | null) => {
+    const { version } = await saveMonitoringRoomConfig(Number(stageId), config, baseRevision ?? 0);
+    return { revision: version };
   }, []);
 
   if (!user) return <Navigate to="/login" replace />;
@@ -47,12 +52,12 @@ export default function SuperAdminMonitoring() {
       <div className="mx-auto max-w-5xl space-y-8 p-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900">Monitoring settings by room</h1>
-          <p className="mt-1 text-sm text-slate-600">Learners get these settings when they first open Monitoring for an assignment, and keep them for that attempt. New assignments and fresh attempts pick up what you save here.</p>
+          <p className="mt-1 text-sm text-slate-600">{FROZEN_AT_CASE_START}</p>
         </div>
         {!monitoringApiBase() && <p role="alert" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">The Monitoring API is not configured for this build.</p>}
         {error && <p role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</p>}
         {rooms && stages.length === 0 && <p className="text-sm text-slate-600">No rooms yet.</p>}
-        {rooms && stages.length > 0 && <MonitoringAuthoring profile={profile} stages={stages} loadConfig={loadConfig} saveConfig={saveConfig} />}
+        {rooms && stages.length > 0 && <MonitoringAuthoring key={userId} accountKey={userId} profile={profile} stages={stages} loadConfig={loadConfig} saveConfig={saveConfig} />}
         <FetalHarness />
       </div>
     </AdminLayout>
