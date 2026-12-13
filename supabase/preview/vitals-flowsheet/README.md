@@ -206,3 +206,21 @@ Served since 2026-12-13T05:51Z: `dist/assets/index-5KWjU5dF.js`
 `3edb7387b5320a229cf82edc0f150534d9d411b02845752d749c9442ba0ca19e`, `dist/index.html`
 `cdccb583960b7bd20c94c45a8072e8eaf00986da9bbd556279ca539b524ddf1c`. Rollback: rename-exchange `dist.bak-20261213T055136Z`
 back into `dist`.
+
+## Returned-id mismatch fix (2026-12-13, on top of c0c3735 = main c5060a1 for this file)
+Defect: `checkPendingVitalWrite` confirmed when the response named row A but the only fresh row was B with the same request
+key/version/time/values (fell through to `byKey[0]`). Fix: when the response carried an id and the fresh read has no row
+with that id -> unconfirmed (`notRecorded: false`, so no Retry). With no id received (lost response) Recheck still confirms
+by the request key. Tests: 3 unit + shared suite case `(c2)` in all four editors (Flowsheet correct/add, Overview, Data
+Table). On c0c3735: 6 fail (returns confirmed). Mutants: guard removed -> 6 fail; `byKey` fallback removed -> 10 fail.
+vitest 1053 pass (c0c3735: 1046) + the 3 Deno-only file failures; tsc 338 (none in changed files); eslint clean.
+Browser on the swapped bundle: ui-qa 42/42, ui-qa-isolation 23/23, ui-qa-confirm 65/65 (no new browser scenario for c2).
+```
+c2c82ae854f7e2b79f7c883978a767a26d4cb1077540574bbff379a5cd0b1172  src/features/emr/lib/vitalSaveConfirmation.ts
+021cbd2fe4467a3a74493ef1015fdd5cf0d5e5499132fc5f38e2b97e92cefcdc  src/features/emr/lib/vitalSaveConfirmation.test.ts
+e561a2ca83ddab181296f8f188a2ab304be82ab41cc53b10505896b0efd4fc4d  src/features/emr/lib/vitalSaveConfirmation.testkit.ts
+b0b70d49476274307baec8a2e9dc3704ea364507de1d02fb0de15283b4262519  (served, build p87vit-6720dce) dist/assets/index-Dw9HJiYw.js
+754c02d9a2188deb6404730a0a69642ccb78d7649caa35092d1f0da3d48e4889  (served) dist/index.html
+```
+Served since 2026-12-13T06:35Z. Previous bundle (`index-5KWjU5dF.js`) kept as `~/p87vit-backend/dist.bak-20261213T063522Z`;
+rollback = rename-exchange it back into `dist`. Data reseeded to the 5-row baseline (fingerprint matches); no migration change.
