@@ -47,6 +47,10 @@ select t.asg('50000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-00
 create table t.pre_rows as select * from public.emr_monitoring_attempts;
 
 \ir ../migrations/20261212230000_emr_monitoring_freeze_at_case_start.sql
+-- -v with_20261213010000=1: run every check below on top of the next migration too (reads wait for a pending completion).
+\if :{?with_20261213010000}
+\ir ../migrations/20261213010000_emr_monitoring_read_waits_for_completion.sql
+\endif
 
 select t.eq('7 existing frozen trace kept byte-for-byte', (select count(*) from public.emr_monitoring_attempts a join t.pre_rows p using (assignment_id)
   where (a.*)::text = (p.*)::text), 1::bigint);
@@ -146,6 +150,16 @@ select t.eq('5 open not executable by clients', has_function_privilege('authenti
 select t.eq('5 service role can open', has_function_privilege('service_role', 'public.emr_monitoring_open_attempt(uuid, uuid)', 'execute'), true);
 select 'emr monitoring freeze at case start: ok';
 
+\if :{?with_20261213010000}
+select count(*) as n_att_before, string_agg((a.*)::text, '|' order by assignment_id) as att_rows_before from public.emr_monitoring_attempts a \gset
+\ir ../rollbacks/20261213010000_emr_monitoring_read_waits_for_completion_rollback.sql
+select t.eq('rollback 20261213010000: open/harness no longer take the assignment row lock', (select bool_and(position('for share' in pg_get_functiondef(f)) = 0) from unnest(array[
+  'public.emr_monitoring_open_attempt(uuid,uuid)'::regprocedure, 'public.emr_monitoring_harness_state(uuid,uuid)'::regprocedure, 'public.emr_monitoring_harness_cas_fetal(uuid,uuid,jsonb,jsonb)'::regprocedure]) f), true);
+select t.eq('rollback 20261213010000: attempt rows kept byte-for-byte', (select string_agg((a.*)::text, '|' order by assignment_id) from public.emr_monitoring_attempts a), :'att_rows_before');
+select t.eq('rollback 20261213010000: restored open still serves the frozen attempt', (t.open('30000000-0000-0000-0000-000000000001') ->> 'enabled')::boolean, true);
+select t.eq('rollback 20261213010000: restored functions still service-role only', has_function_privilege('authenticated', 'public.emr_monitoring_open_attempt(uuid, uuid)', 'execute')
+  or has_function_privilege('authenticated', 'public.emr_monitoring_harness_state(uuid, uuid)', 'execute') or has_function_privilege('authenticated', 'public.emr_monitoring_harness_cas_fetal(uuid, uuid, jsonb, jsonb)', 'execute'), false);
+\endif
 \ir ../rollbacks/20261212230000_emr_monitoring_freeze_at_case_start_rollback.sql
 select t.eq('rollback: trigger and capture function gone', (select count(*) from pg_trigger where tgname = 'emr_monitoring_capture_at_case_start') = 0 and to_regprocedure('public.emr_monitoring_capture_at_case_start()') is null, true);
 select t.eq('rollback: attempts kept', (select count(*) from public.emr_monitoring_attempts) > 0, true);

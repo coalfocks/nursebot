@@ -6,6 +6,7 @@
 #   docker rm -f emo-scratch
 # OVERLAP_BASE=1        stop at 20261212230000 (the code before the fix: reproduces the race, expected to FAIL)
 # OVERLAP_EXTRA=<file>  apply extra SQL after the migrations (mutation runs)
+# VERBOSE=1              print every check, not only failures
 # Every session runs with lock_timeout / statement_timeout, so a hang fails instead of blocking.
 set -uo pipefail
 case "${PGHOST:-}" in 127.0.0.1|localhost|/tmp*) ;; *) echo "refusing: PGHOST must be a local scratch server" >&2; exit 1;; esac
@@ -13,7 +14,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$PWD
 DB=emo_scratch
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
-export PGOPTIONS="-c lock_timeout=6s -c statement_timeout=20s"
+export PGOPTIONS="-c lock_timeout=6s -c statement_timeout=20s -c client_min_messages=warning"
 psql -qtAX -d postgres -c "drop database if exists $DB" -c "create database $DB" >/dev/null
 export PGDATABASE=$DB
 P() { psql -qtAX -v ON_ERROR_STOP=1 "$@"; }
@@ -81,7 +82,7 @@ uuid() { P -c "select gen_random_uuid()"; }
 hold() { PGAPPNAME=$1 psql -qtAX -v ON_ERROR_STOP=1 -c "begin; $2; select pg_sleep($3); $4;" >/dev/null 2>"$W/$1.err" & }
 # after APP OFFSET TAG "SQL": once APP is holding, wait OFFSET more seconds, then run SQL timed as TAG on a new session.
 after() { psql -qtAX -c "select t.wait_sleeping('$1')" -c "select pg_sleep($2)" -c "select t.timed('$3', \$q\$$4\$q\$)" >/dev/null 2>"$W/$3.err" & }
-check() { P -c "set client_min_messages = notice" -c "$1" 2>&1 | sed -n 's/.*NOTICE:  //p' | tee -a "$W/results"; }
+check() { P -c "set client_min_messages = notice" -c "$1" 2>&1 | sed -n 's/.*NOTICE:  //p' >> "$W/results"; }
 clean_errs() { ! grep -q . "$W"/${1:-*}.err 2>/dev/null; } # clean_errs [SESSION]: no stderr from that session (default: any)
 OWNER=00000000-0000-0000-0000-0000000000a1; SA=00000000-0000-0000-0000-0000000000d1
 COMPLETE() { echo "update public.student_room_assignments set status = 'completed' where id = '$1' returning status"; }
@@ -228,6 +229,7 @@ sleep 1.2 # cumulative stats are flushed by each backend shortly after it goes i
 check "select t.ok('6 pg_stat_database deadlocks unchanged ($DL0)', deadlocks = $DL0, deadlocks::text) from pg_stat_database where datname = current_database();"
 if grep -l -E '40P01|deadlock' "$W"/*.err >/dev/null 2>&1; then echo "FAIL a session hit a deadlock: $(grep -h -E '40P01|deadlock' "$W"/*.err | head -3)" | tee -a "$W/results"; fi
 
+if [ "${VERBOSE:-}" = 1 ]; then cat "$W/results"; else grep '^FAIL' "$W/results"; fi
 n_ok=$(grep -c '^ok ' "$W/results"); n_fail=$(grep -c '^FAIL' "$W/results")
 psql -qtAX -d postgres -c "drop database $DB" >/dev/null
 echo "completion overlap: $n_ok ok, $n_fail failed"

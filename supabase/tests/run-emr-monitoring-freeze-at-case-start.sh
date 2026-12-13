@@ -7,9 +7,14 @@ case "${PGHOST:-}" in 127.0.0.1|localhost|/tmp*) ;; *) echo "refusing: PGHOST mu
 cd "$(dirname "$0")/../.."
 psql -qtA -d postgres -c "drop database if exists emf_scratch" -c "create database emf_scratch" >/dev/null
 export PGDATABASE=emf_scratch
-psql -qtA -v ON_ERROR_STOP=1 -c "set client_min_messages = notice" -f supabase/tests/emr-monitoring-freeze-at-case-start.integration.sql 2>&1 | tee /tmp/emf-out.$$ | grep -E "FAIL|ERROR|: ok$" || true
-grep -q 'freeze at case start rollback: ok' /tmp/emf-out.$$ || { echo "FAILED"; rm -f /tmp/emf-out.$$; exit 1; }
-echo "sql checks passed: $(grep -c 'NOTICE:  ok' /tmp/emf-out.$$)"; rm -f /tmp/emf-out.$$
+# Once on 20261212230000 alone, once with 20261213010000 (reads wait for a pending completion) applied on top.
+for extra in "" "-v with_20261213010000=1"; do
+  psql -qtA -d postgres -c "drop database if exists emf_scratch" -c "create database emf_scratch" >/dev/null
+  # shellcheck disable=SC2086
+  psql -qtA -v ON_ERROR_STOP=1 $extra -c "set client_min_messages = notice" -f supabase/tests/emr-monitoring-freeze-at-case-start.integration.sql 2>&1 | tee /tmp/emf-out.$$ | grep -E "FAIL|ERROR|: ok$" || true
+  grep -q 'freeze at case start rollback: ok' /tmp/emf-out.$$ || { echo "FAILED"; rm -f /tmp/emf-out.$$; exit 1; }
+  echo "sql checks passed${extra:+ (with 20261213010000)}: $(grep -c 'NOTICE:  ok' /tmp/emf-out.$$)"; rm -f /tmp/emf-out.$$
+done
 
 # 6 (concurrency): two sessions start the same assignment at the same time; exactly one capture.
 psql -qtA -d postgres -c "drop database emf_scratch" -c "create database emf_scratch" >/dev/null
@@ -27,6 +32,7 @@ create table public.student_room_assignments (id uuid primary key, student_id uu
 \ir supabase/migrations/20261120090000_case_started_at.sql
 \ir supabase/migrations/20261212140000_emr_monitoring_server_state.sql
 \ir supabase/migrations/20261212230000_emr_monitoring_freeze_at_case_start.sql
+\ir supabase/migrations/20261213010000_emr_monitoring_read_waits_for_completion.sql
 insert into public.profiles values ('00000000-0000-0000-0000-0000000000a1', 'student', '00000000-0000-0000-0000-00000000000a'), ('00000000-0000-0000-0000-0000000000d1', 'super_admin', null);
 insert into public.rooms values (1, 'R1');
 select public.emr_monitoring_save_config('00000000-0000-0000-0000-0000000000d1', 1, '{"enabled":true,"marker":"v1"}', 0);
@@ -39,3 +45,6 @@ wait $p1 $p2
 got=$(psql -qtA -c "select count(*) || ',' || min(frozen_config->>'marker') || ',' || bool_and(t.started_at = a.case_started_at) from public.emr_monitoring_attempts t join public.student_room_assignments a on a.id = t.assignment_id")
 [ "$got" = "1,v1,true" ] && echo "concurrent starts: one capture (v1) ok" || { echo "FAIL concurrent starts: $got"; exit 1; }
 psql -qtA -d postgres -c "drop database emf_scratch" >/dev/null
+
+# Reads overlapping an uncommitted completion (20261213010000): real sessions, both lock orders, deadlock matrix, isolation.
+supabase/tests/run-emr-monitoring-completion-overlap.sh
