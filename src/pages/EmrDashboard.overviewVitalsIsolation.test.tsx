@@ -11,6 +11,7 @@ const { api, auth } = vi.hoisted(() => ({
     listPatientsForStudent: vi.fn(),
     listOrders: vi.fn(),
     listVitals: vi.fn(),
+    listFlowsheetVitals: vi.fn(),
     addVitals: vi.fn(),
     correctFlowsheetVital: vi.fn(),
     addFlowsheetObservation: vi.fn(),
@@ -88,11 +89,15 @@ const renderDashboard = async () => {
   await waitFor(() => expect(spo2()).toBe('94%'));
 };
 
+// Request key of the most recent write (the server stores it on the row it creates).
+const lastRequestId = (): string | undefined =>
+  (api.correctFlowsheetVital.mock.calls.at(-1)?.[0] ?? api.addFlowsheetObservation.mock.calls.at(-1)?.[0])?.clientRequestId;
+const savedA = (): VitalSigns => ({ ...vital('a2', PA, 96, 80, 2), correctsVitalId: 'a1', clientRequestId: lastRequestId() });
 // A's save succeeds server-side: A's latest becomes 96%.
 const applyServerSaveForA = () => {
-  serverRows.pA = [vital('a2', PA, 96, 80, 2)];
+  serverRows.pA = [savedA()];
 };
-const savedResult = () => ({ ok: true as const, vital: vital('a2', PA, 96, 80, 2) });
+const savedResult = () => ({ ok: true as const, vital: savedA(), rowId: 'a2', rowVersion: 2 });
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -102,6 +107,10 @@ beforeEach(() => {
   api.listPatients.mockResolvedValue([PA, PB]);
   api.listOrders.mockResolvedValue([]);
   api.listVitals.mockImplementation(async (patientId: string) => serverRows[patientId] ?? []);
+  // The confirming fresh read goes through the same (possibly held) server read.
+  api.listFlowsheetVitals.mockImplementation(async (patientId: string, assignmentId?: string, roomId?: number) =>
+    ((await api.listVitals(patientId, assignmentId, roomId)) as VitalSigns[]).map((v) => ({ ...v, previous: [], corrected: Boolean(v.correctsVitalId) })),
+  );
 });
 
 describe('Overview > Edit vitals chart isolation', () => {
@@ -181,7 +190,7 @@ describe('Overview > Edit vitals chart isolation', () => {
     fireEvent.change(field('Heart Rate'), { target: { value: '77' } });
 
     await act(async () => {
-      reload.resolve([vital('a2', PA, 96, 80, 2)]);
+      reload.resolve([savedA()]);
       await new Promise((r) => setTimeout(r, 20));
     });
 
@@ -235,9 +244,11 @@ describe('Overview > Edit vitals chart isolation', () => {
         applyServerSaveForA();
         return savedResult();
       }
-      serverRows.pB = [vital('b2', PB, 99, 70, 6)];
-      return { ok: true as const, vital: vital('b2', PB, 99, 70, 6) };
+      const b2 = { ...vital('b2', PB, 99, 70, 6), correctsVitalId: 'b1', clientRequestId: lastRequestId() };
+      serverRows.pB = [b2];
+      return { ok: true as const, vital: b2, rowId: 'b2', rowVersion: 6 };
     });
+    serverRows.pB = [vital('b1', PB, 98, 70, 5)];
     api.listVitals.mockImplementation(async (patientId: string) =>
       patientId === 'pA' && holdA && serverRows.pA[0].id === 'a2' ? reload.promise : serverRows[patientId] ?? [],
     );
@@ -258,7 +269,7 @@ describe('Overview > Edit vitals chart isolation', () => {
 
     holdA = false;
     await act(async () => {
-      reload.resolve([vital('a2', PA, 96, 80, 2)]);
+      reload.resolve([savedA()]);
       await new Promise((r) => setTimeout(r, 20));
     });
     expect(spo2()).toBe('99%');
@@ -277,7 +288,7 @@ describe('Overview > Edit vitals chart isolation', () => {
     await waitFor(() => expect(spo2()).toBe('96%'));
     expect(api.addVitals).not.toHaveBeenCalled();
     expect(api.correctFlowsheetVital).toHaveBeenCalledWith(
-      { vitalId: 'a1', patientId: 'pA', roomId: 3102, baseVersion: 1, values: { oxygen_saturation: 96 } },
+      { vitalId: 'a1', patientId: 'pA', roomId: 3102, baseVersion: 1, values: { oxygen_saturation: 96 }, clientRequestId: expect.any(String) },
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     expect(screen.getByTestId('overview-vitals-notice').textContent).toMatch(/version 2/);
@@ -291,9 +302,10 @@ describe('Overview > Edit vitals chart isolation', () => {
       </MemoryRouter>,
     );
     await waitFor(() => expect(api.listVitals).toHaveBeenCalledWith('pA', undefined, 3102));
-    api.addFlowsheetObservation.mockImplementation(async () => {
-      applyServerSaveForA();
-      return savedResult();
+    api.addFlowsheetObservation.mockImplementation(async (input: { collectedAt: string; clientRequestId: string }) => {
+      const added = { ...vital('a9', PA, 96, 80, 1), timestamp: input.collectedAt, clientRequestId: input.clientRequestId };
+      serverRows.pA = [added];
+      return { ok: true as const, vital: added, rowId: 'a9', rowVersion: 1 };
     });
     openEditor();
     fireEvent.change(field('O2 Sat'), { target: { value: '96' } });

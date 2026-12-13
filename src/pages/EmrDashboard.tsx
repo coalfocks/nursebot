@@ -742,10 +742,11 @@ export default function EmrDashboard() {
       }
       if (outcome.status === 'unconfirmed') {
         showRows(outcome.rows); // what the server has now (e.g. still the old reading)
+        // Cancelled while saving: reopen with the draft rather than silently losing an unconfirmed write.
         setVitalsEditor((prev) =>
-          sameEditor(prev)
+          sameEditor(prev) || prev === null
             ? {
-                ...prev!,
+                ...(prev ?? draft),
                 saving: false,
                 errors: [],
                 pending: outcome.pending,

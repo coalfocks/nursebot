@@ -4,7 +4,7 @@ import { VitalSignsComponent } from './VitalSigns';
 import type { Patient, VitalSigns } from '../lib/types';
 
 const { api, auth } = vi.hoisted(() => ({
-  api: { listVitals: vi.fn(), getRoomContext: vi.fn(), updateVitalRow: vi.fn(), addVitals: vi.fn(), correctFlowsheetVital: vi.fn() },
+  api: { listVitals: vi.fn(), getRoomContext: vi.fn(), updateVitalRow: vi.fn(), addVitals: vi.fn(), correctFlowsheetVital: vi.fn(), listFlowsheetVitals: vi.fn() },
   auth: { profile: { id: 'educator', role: 'super_admin', full_name: 'Synthetic educator' } },
 }));
 vi.mock('../lib/api', () => ({ emrApi: api }));
@@ -30,7 +30,15 @@ beforeEach(() => {
   api.getRoomContext.mockResolvedValue({ data: null, error: null });
   api.listVitals.mockResolvedValue([row()]);
   api.updateVitalRow.mockResolvedValue(row({ respiratoryRate: 18 }));
-  api.correctFlowsheetVital.mockResolvedValue({ ok: true, vital: row({ id: 'vital-2', respiratoryRate: 18, version: 2 }) });
+  // Server stand-in: the correction is recorded with the request key; the confirming fresh read goes through listVitals.
+  api.correctFlowsheetVital.mockImplementation(async (input: { clientRequestId: string }) => {
+    const v2 = row({ id: 'vital-2', roomId: 57, respiratoryRate: 18, version: 2, correctsVitalId: 'vital-1', clientRequestId: input.clientRequestId });
+    api.listVitals.mockResolvedValue([v2]);
+    return { ok: true, vital: v2, rowId: 'vital-2', rowVersion: 2 };
+  });
+  api.listFlowsheetVitals.mockImplementation(async (pid: string, aid?: string, roomId?: number) =>
+    (((await api.listVitals(pid, aid, roomId)) as VitalSigns[] | undefined) ?? []).map((v) => ({ ...v, previous: [], corrected: Boolean(v.correctsVitalId) })),
+  );
 });
 
 describe('admin vital row editor', () => {
@@ -46,7 +54,10 @@ describe('admin vital row editor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     // Super Admin + room context: audited, prospective correction (new version), never an in-place UPDATE.
     await waitFor(() =>
-      expect(api.correctFlowsheetVital).toHaveBeenCalledWith({ vitalId: 'vital-1', patientId: 'synthetic-patient', roomId: 57, baseVersion: 1, values: { respiratory_rate: 18 } }),
+      expect(api.correctFlowsheetVital).toHaveBeenCalledWith(
+        { vitalId: 'vital-1', patientId: 'synthetic-patient', roomId: 57, baseVersion: 1, values: { respiratory_rate: 18 }, clientRequestId: expect.any(String) },
+        expect.anything(),
+      ),
     );
     expect(api.updateVitalRow).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByText('Edit vital sign')).not.toBeInTheDocument());
@@ -66,7 +77,7 @@ describe('admin vital row editor', () => {
     fireEvent.change(rr, { target: { value: '20' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText(/Someone else changed this reading/)).toBeInTheDocument();
-    expect(api.correctFlowsheetVital).toHaveBeenCalledWith(expect.objectContaining({ values: { respiratory_rate: 20 } }));
+    expect(api.correctFlowsheetVital).toHaveBeenCalledWith(expect.objectContaining({ values: { respiratory_rate: 20 } }), expect.anything());
     expect((within(dialog.closest('div')!.parentElement as HTMLElement).getByLabelText('Respiratory rate (/min)') as HTMLInputElement).value).toBe('20');
   });
 
