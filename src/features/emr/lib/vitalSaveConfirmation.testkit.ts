@@ -381,4 +381,20 @@ export const defineSaveConfirmationSuite = (makeDriver: () => SaveConfirmationDr
     await waitFor(() => expect(d.successShown()).toBe(true));
     expect(d.server.writes).toHaveLength(1);
   });
+
+  it('(i2) two clicks in the same tick (before re-render disables Save) still send one write', async () => {
+    const d = makeDriver();
+    await d.mount();
+    d.fill('normal');
+    d.server.holdWrites();
+    act(() => {
+      d.clickSave();
+      d.clickSave();
+    });
+    await flush();
+    expect(d.server.writes).toHaveLength(1);
+    await d.server.releaseWrites();
+    await waitFor(() => expect(d.successShown()).toBe(true));
+    expect(d.server.writes).toHaveLength(1);
+  });
 };

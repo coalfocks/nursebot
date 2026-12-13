@@ -60,6 +60,26 @@ describe('checkPendingVitalWrite', () => {
   });
 });
 
+describe('response identity must match the fresh read', () => {
+  it('a returned version that differs from the stored row is unconfirmed even when the expected version is stored', () => {
+    const p = { ...pendingCorrect(), returnedVersion: 3 };
+    expect(checkPendingVitalWrite(p, [head(p)], { requireResponseIdentity: true }).status).toBe('unconfirmed');
+  });
+  it('a returned id that names a different row than the request key is unconfirmed', () => {
+    const p = { ...pendingCorrect(), returnedId: 'v9' };
+    const other = { ...original, id: 'v9', clientRequestId: 'someone-else' };
+    expect(checkPendingVitalWrite(p, [head(p), other], { requireResponseIdentity: true }).status).toBe('unconfirmed');
+  });
+  it('a success response without id/version never confirms and never reads', async () => {
+    const p = { ...pendingCorrect(), returnedId: null, returnedVersion: null };
+    const read = vi.fn().mockResolvedValue([head(p)]);
+    const write = vi.fn().mockResolvedValue({ ok: true, vital: head(p), rowId: null, rowVersion: null });
+    const outcome = await saveVitalWithConfirmation(p, { write, read, isCurrent: () => true });
+    expect(outcome).toMatchObject({ status: 'unconfirmed', reason: expect.stringMatching(/did not include/) });
+    expect(read).not.toHaveBeenCalled();
+  });
+});
+
 describe('saveVitalWithConfirmation / recheckVitalWrite', () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- loose mocks: tests feed malformed/never-resolving results on purpose
   const deps = (write: (...args: any[]) => any, read: (...args: any[]) => any): VitalSaveDeps => ({ write, read, isCurrent: () => true });
