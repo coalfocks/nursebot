@@ -26,5 +26,6 @@
       build-preview.sh patches App.tsx for the preview build only and restores it (production App.tsx unchanged).
       Clean `vite build` (no preview env) audit: 0 hits for p88notes/p87vit/tail12cdf0/skribert/notes-db/api-checks/
       ui-qa/mutation-check/example.test/SYNTHETIC/Synthetic/PLACEHOLDER/vitest/testkit.
-- [ ] 5 rebuild/swap preview, reseed, neighbour stacks
-- [ ] 6 README, cleanup
+- [x] 5 preview rebuilt from d141899 and swapped (original bundle kept: ~/p88notes-backend/dist.bak-20261213T180713Z);
+      reseeded baseline (2 demo sets, 2 frozen attempts); /p88notes 200; /p87vit /p85mon /p83ld 200, index byte-identical.
+- [x] 6 README.md written; scratch (/tmp/p88, dist.new, prod build) removed.
