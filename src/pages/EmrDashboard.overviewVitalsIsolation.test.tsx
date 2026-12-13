@@ -1,0 +1,222 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import type { Patient, VitalSigns } from '../features/emr/lib/types';
+
+// Overview > Edit vitals chart isolation: a late save or reload for patient A must never land on patient B's chart.
+const { api, auth } = vi.hoisted(() => ({
+  api: {
+    listPatients: vi.fn(),
+    listPatientsForStudent: vi.fn(),
+    listOrders: vi.fn(),
+    listVitals: vi.fn(),
+    addVitals: vi.fn(),
+    correctFlowsheetVital: vi.fn(),
+    addFlowsheetObservation: vi.fn(),
+    getMarAssignmentContext: vi.fn(),
+    getPatientByRoomId: vi.fn(),
+    getPatient: vi.fn(),
+  },
+  auth: { profile: { id: 'sa-1', role: 'super_admin' } as Record<string, unknown>, user: { id: 'sa-1' } as { id: string } | null },
+}));
+
+vi.mock('../features/emr/lib/api', () => ({ emrApi: api }));
+vi.mock('../stores/authStore', () => ({ useAuthStore: () => auth }));
+vi.mock('../lib/supabase', () => {
+  const chain: Record<string, unknown> = {};
+  for (const m of ['select', 'eq', 'is', 'order', 'limit', 'in']) chain[m] = () => chain;
+  chain.maybeSingle = async () => ({ data: null, error: null });
+  return {
+    supabase: {
+      from: () => chain,
+      rpc: async () => ({ data: null, error: null }),
+      storage: { from: () => ({ upload: async () => ({ error: null }), getPublicUrl: () => ({ data: { publicUrl: '' } }) }) },
+      functions: { invoke: async () => ({ data: null, error: null }) },
+    },
+  };
+});
+vi.mock('../lib/roomHelpers', () => ({ fetchSpecialtiesForRoom: async () => [], hasObgynSpecialty: () => false }));
+vi.mock('../features/emr/monitoring/useEmrMonitoring', () => ({ useEmrMonitoring: () => ({ status: 'disabled' }) }));
+vi.mock('../features/emr/monitoring/EmrMonitoringTab', () => ({ default: () => null }));
+vi.mock('../features/emr/monitoring/OpenMonitorAction', () => ({ OpenMonitorAction: () => null }));
+vi.mock('../features/emr/components/ClinicalNotes', () => ({ ClinicalNotes: () => null }));
+vi.mock('../features/emr/components/LabResults', () => ({ LabResults: () => null }));
+vi.mock('../features/emr/components/VitalSigns', () => ({ VitalSignsComponent: () => null }));
+vi.mock('../features/emr/components/OrdersManagement', () => ({ OrdersManagement: () => null }));
+vi.mock('../features/emr/components/MedicationAdministrationRecord', () => ({ MedicationAdministrationRecord: () => null }));
+vi.mock('../features/emr/components/ImagingStudies', () => ({ ImagingStudies: () => null }));
+vi.mock('../components/Navbar', () => ({ default: () => null }));
+vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
+
+import EmrDashboard from './EmrDashboard';
+
+type Deferred<T> = { promise: Promise<T>; resolve: (v: T) => void };
+const deferred = <T,>(): Deferred<T> => {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+};
+
+const patient = (key: string, roomId: number): Patient => ({
+  id: `p${key}`, roomId, room: String(roomId), mrn: `MRN-${key}`, firstName: 'Syn', lastName: `Patient${key}`,
+  dateOfBirth: '2000-01-01', gender: 'Other', allergies: [], codeStatus: 'Full Code',
+} as Patient);
+const PA = patient('A', 3102);
+const PB = patient('B', 3201);
+const vital = (id: string, p: Patient, spo2: number, heartRate: number, version = 1): VitalSigns => ({
+  id, patientId: p.id, roomId: p.roomId, assignmentId: null, overrideScope: 'room', timestamp: '2026-12-12T08:00:00Z',
+  oxygenSaturation: spo2, heartRate, version,
+} as VitalSigns);
+
+let serverRows: Record<string, VitalSigns[]>;
+
+const spo2 = () => screen.getByTestId('overview-vitals-spo2').textContent;
+const editor = () => screen.queryByRole('heading', { name: 'Edit vitals' })?.parentElement ?? null;
+const openEditor = () => fireEvent.click(screen.getByRole('button', { name: 'Edit vitals' }));
+const field = (label: string) => within(editor()!).getByLabelText(label) as HTMLInputElement;
+const selectPatient = (p: Patient) => fireEvent.click(screen.getByText(`${p.lastName}, ${p.firstName}`));
+
+const renderDashboard = async () => {
+  render(
+    <MemoryRouter>
+      <EmrDashboard />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(spo2()).toBe('94%'));
+};
+
+// A's save succeeds server-side: A's latest becomes 96%.
+const applyServerSaveForA = () => {
+  serverRows.pA = [vital('a2', PA, 96, 80, 2)];
+};
+const savedResult = () => ({ ok: true as const, vital: vital('a2', PA, 96, 80, 2) });
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  auth.profile = { id: 'sa-1', role: 'super_admin' };
+  auth.user = { id: 'sa-1' };
+  serverRows = { pA: [vital('a1', PA, 94, 80)], pB: [vital('b1', PB, 98, 70)] };
+  api.listPatients.mockResolvedValue([PA, PB]);
+  api.listOrders.mockResolvedValue([]);
+  api.listVitals.mockImplementation(async (patientId: string) => serverRows[patientId] ?? []);
+});
+
+describe('Overview > Edit vitals chart isolation', () => {
+  it('delayed SAVE on A, Cancel, select B, open B editor, A resolves: B keeps 98% and its draft', async () => {
+    await renderDashboard();
+    const save = deferred<unknown>();
+    // Whichever write path the Overview editor uses, it is held open.
+    api.addVitals.mockImplementation(() => save.promise.then(() => undefined));
+    api.correctFlowsheetVital.mockImplementation(() => save.promise);
+    api.addFlowsheetObservation.mockImplementation(() => save.promise);
+
+    openEditor();
+    fireEvent.change(field('O2 Sat'), { target: { value: '96' } });
+    fireEvent.click(within(editor()!).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.addVitals.mock.calls.length + api.correctFlowsheetVital.mock.calls.length).toBe(1));
+    fireEvent.click(within(editor()!).getByRole('button', { name: 'Cancel' }));
+    expect(editor()).toBeNull();
+
+    selectPatient(PB);
+    await waitFor(() => expect(spo2()).toBe('98%'));
+    openEditor();
+    expect(field('O2 Sat').value).toBe('98');
+    fireEvent.change(field('Heart Rate'), { target: { value: '77' } });
+
+    const listCallsBefore = api.listVitals.mock.calls.length;
+    await act(async () => {
+      applyServerSaveForA();
+      save.resolve(savedResult());
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(spo2()).toBe('98%');
+    expect(editor()).not.toBeNull();
+    expect(field('O2 Sat').value).toBe('98');
+    expect(field('Heart Rate').value).toBe('77');
+    expect(screen.queryByTestId('overview-vitals-notice')).toBeNull();
+    // A's late response did not trigger a reload of A onto B's chart.
+    expect(api.listVitals.mock.calls.slice(listCallsBefore).filter(([id]) => id === 'pA')).toHaveLength(0);
+
+    // A's save did complete server-side: reopening A shows it from a fresh read, with no editor carried over.
+    selectPatient(PA);
+    await waitFor(() => expect(spo2()).toBe('96%'));
+    expect(editor()).toBeNull();
+  });
+
+  it('delayed RELOAD on A, Cancel, select B, open B editor, A reload resolves: B keeps 98% and its draft', async () => {
+    await renderDashboard();
+    let reloadDelivered = false;
+    api.correctFlowsheetVital.mockImplementation(async () => {
+      applyServerSaveForA();
+      return savedResult();
+    });
+    api.addFlowsheetObservation.mockImplementation(async () => savedResult());
+    api.addVitals.mockImplementation(async () => {
+      applyServerSaveForA();
+    });
+    const reload = deferred<VitalSigns[]>();
+    api.listVitals.mockImplementation(async (patientId: string) =>
+      patientId === 'pA' && serverRows.pA[0].id === 'a2' && !reloadDelivered ? reload.promise : serverRows[patientId] ?? [],
+    );
+
+    openEditor();
+    fireEvent.change(field('O2 Sat'), { target: { value: '96' } });
+    fireEvent.click(within(editor()!).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.listVitals.mock.calls.filter(([id]) => id === 'pA').length).toBeGreaterThanOrEqual(2));
+    fireEvent.click(within(editor()!).getByRole('button', { name: 'Cancel' }));
+
+    reloadDelivered = true; // later reads of A (after switching back) are served normally
+    selectPatient(PB);
+    await waitFor(() => expect(spo2()).toBe('98%'));
+    openEditor();
+    fireEvent.change(field('Heart Rate'), { target: { value: '77' } });
+
+    await act(async () => {
+      reload.resolve([vital('a2', PA, 96, 80, 2)]);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(spo2()).toBe('98%');
+    expect(editor()).not.toBeNull();
+    expect(field('O2 Sat').value).toBe('98');
+    expect(field('Heart Rate').value).toBe('77');
+    expect(screen.queryByTestId('overview-vitals-notice')).toBeNull();
+  });
+
+  it('same chart: a save that resolves while A is still open updates A and closes the editor', async () => {
+    await renderDashboard();
+    const save = deferred<unknown>();
+    api.addVitals.mockImplementation(() => save.promise.then(() => undefined));
+    api.correctFlowsheetVital.mockImplementation(() => save.promise);
+    api.addFlowsheetObservation.mockImplementation(() => save.promise);
+
+    openEditor();
+    fireEvent.change(field('O2 Sat'), { target: { value: '96' } });
+    fireEvent.click(within(editor()!).getByRole('button', { name: 'Save' }));
+    await act(async () => {
+      applyServerSaveForA();
+      save.resolve(savedResult());
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    await waitFor(() => expect(spo2()).toBe('96%'));
+    expect(editor()).toBeNull();
+  });
+
+  it('selecting another patient while the editor is open closes it and drops the draft', async () => {
+    await renderDashboard();
+    openEditor();
+    fireEvent.change(field('O2 Sat'), { target: { value: '91' } });
+    selectPatient(PB);
+    expect(editor()).toBeNull();
+    await waitFor(() => expect(spo2()).toBe('98%'));
+    expect(editor()).toBeNull();
+    selectPatient(PA);
+    await waitFor(() => expect(spo2()).toBe('94%'));
+    openEditor();
+    expect(field('O2 Sat').value).toBe('94'); // A's draft (91) was not kept
+  });
+});
