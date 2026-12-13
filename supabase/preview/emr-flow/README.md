@@ -61,3 +61,16 @@ Checks: `LD=<test_user SYN-LD05A assignment> supabase/preview/emr-flow/mar-real/
 UI: `SHOTS=<dir> node supabase/preview/emr-flow/qa-mar.mjs`. Reset: `reset.sql` then `mar-real/50-seed-mar.sql`.
 Still preview-only (not MAR): `standins.sql`'s profiles/schools policies, `is_super_admin`, learner_program columns and the empty
 walkthrough tables. Content tables (patients, rooms, vital_signs, notes, labs, orders, `manual_mar_packets`, ...) have no RLS here.
+
+## Assignment ordering parity (2026-12-13): `60-assignment-ordering-parity.sql`
+Test Rooms picks the room's "Continue session" attempt as the first row of `student_room_assignments` ordered by
+`created_at desc` (src/pages/TestRooms.tsx). Production defines `created_at timestamptz DEFAULT now()` (migration
+20250204050056) and the real `create_test_user_assignment_with_manual_snapshot` omits `created_at`, so every attempt gets
+its insert time. The preview's `base-schema.generated.sql` (from TS types) had no default, so every preview row was NULL,
+the ORDER BY was a full tie, and Continue opened the oldest attempt (heap order). The script restores the production
+defaults (`created_at`/`updated_at` `now()`) and `student_room_assignments_official_idx`, then backfills only NULL
+`created_at` with the earliest timestamp the row already has (`least(effective_date, window_start, case_started_at,
+updated_at, completed_at)`), with row triggers off so nothing else changes; repaired rows are logged in
+`preview_parity.created_at_backfill`. Idempotent. Apply after `mar-real/apply.sh`:
+`docker exec -i p85mon-db psql -U postgres -v ON_ERROR_STOP=1 < supabase/preview/emr-flow/60-assignment-ordering-parity.sql`.
+Rollback: `60-assignment-ordering-parity-rollback.sql` (restores the logged NULLs and drops the defaults/index).
