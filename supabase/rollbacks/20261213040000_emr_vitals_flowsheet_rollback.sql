@@ -4,6 +4,19 @@
 --   select * from public.vital_signs where flowsheet_exact_room or corrects_vital_id is not null;
 -- the restrictive policy references the columns and is_super_admin(); drop it first (existing policies are untouched)
 drop policy if exists emr_vitals_flowsheet_rows_super_admin_only on public.vital_signs;
+-- restore get_assignment_event_manifest's vital content expression exactly (reverse of the migration's replacement)
+do $$
+declare
+  d text;
+  old_expr constant text := $e$to_jsonb(v) - 'id' - 'assignment_id' - 'patient_id' - 'room_id' - 'school_id' - 'created_at' - 'updated_at' - 'deleted_at',$e$;
+  new_expr constant text := $e$to_jsonb(v) - 'id' - 'assignment_id' - 'patient_id' - 'room_id' - 'school_id' - 'created_at' - 'updated_at' - 'deleted_at' - 'corrects_vital_id' - 'effective_from' - 'edited_by' - 'version' - 'flowsheet_exact_room' - 'client_request_id' - (case when v.oxygen_device is null then 'oxygen_device' else '' end) - (case when v.oxygen_flow_lpm is null then 'oxygen_flow_lpm' else '' end),$e$;
+begin
+  if to_regprocedure('public.get_assignment_event_manifest(uuid)') is null then return; end if;
+  d := pg_get_functiondef('public.get_assignment_event_manifest(uuid)'::regprocedure);
+  if position(new_expr in d) > 0 then
+    execute replace(d, new_expr, old_expr);
+  end if;
+end $$;
 drop function if exists public.emr_vitals_flowsheet_attempt_rows(uuid, uuid, bigint);
 drop function if exists public.emr_vitals_flowsheet_by_request(uuid);
 drop function if exists public.emr_vitals_flowsheet_add(bigint, uuid, timestamptz, jsonb, uuid);

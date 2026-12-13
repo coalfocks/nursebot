@@ -58,6 +58,30 @@ begin
   end if;
 end $$;
 
+-- Feedback manifest: get_assignment_event_manifest renders vital rows with to_jsonb(v) minus bookkeeping keys. Without this,
+-- the new non-null columns (version = 1, flowsheet_exact_room = false) would appear in every attempt vital event's content and
+-- change the feedback evidence text/fingerprint. Strip the flowsheet bookkeeping keys (and the O2 keys when null) so the
+-- manifest stays byte-identical for every existing row. Surgical: edits only that expression in the CURRENT production
+-- definition; fails closed if the definition has drifted. Idempotent. Rollback reverses the same replacement.
+do $$
+declare
+  d text;
+  old_expr constant text := $e$to_jsonb(v) - 'id' - 'assignment_id' - 'patient_id' - 'room_id' - 'school_id' - 'created_at' - 'updated_at' - 'deleted_at',$e$;
+  new_expr constant text := $e$to_jsonb(v) - 'id' - 'assignment_id' - 'patient_id' - 'room_id' - 'school_id' - 'created_at' - 'updated_at' - 'deleted_at' - 'corrects_vital_id' - 'effective_from' - 'edited_by' - 'version' - 'flowsheet_exact_room' - 'client_request_id' - (case when v.oxygen_device is null then 'oxygen_device' else '' end) - (case when v.oxygen_flow_lpm is null then 'oxygen_flow_lpm' else '' end),$e$;
+begin
+  if to_regprocedure('public.get_assignment_event_manifest(uuid)') is null then
+    raise exception 'get_assignment_event_manifest(uuid) not found';
+  end if;
+  d := pg_get_functiondef('public.get_assignment_event_manifest(uuid)'::regprocedure);
+  if position(new_expr in d) > 0 then
+    return;  -- already applied
+  end if;
+  if (length(d) - length(replace(d, old_expr, ''))) / length(old_expr) <> 1 then
+    raise exception 'get_assignment_event_manifest definition drifted: expected exactly one vital content expression';
+  end if;
+  execute replace(d, old_expr, new_expr);
+end $$;
+
 -- One head per (corrected row, room): a second correction of the same version is a conflict, not a fork.
 create unique index if not exists vital_signs_correction_head_uidx
   on public.vital_signs (corrects_vital_id, room_id)
