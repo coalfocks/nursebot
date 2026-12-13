@@ -69,7 +69,7 @@ async function editor(srv) {
 }
 const seed = (page) => page.getByLabel(/Seed \(same seed/);
 const version = async (page) => (await page.getByTestId('editing-version').textContent()).trim();
-const state = (page) => page.getByTestId('editor-state').getAttribute('data-state');
+const state = (page) => page.getByTestId('editor-state').getAttribute('data-state', { timeout: 500 }).catch(() => null); // null on builds without the state marker
 const reloadBtn = (page) => page.getByRole('button', { name: /reload(ing)? server version/i });
 const saveBtn = (page) => page.getByRole('button', { name: 'Save stage' });
 const until = async (fn, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return true; await sleep(100); } return false; };
@@ -85,8 +85,9 @@ async function twoEditorConflict(srv, e2draft = '23') {
   return e2;
 }
 
+const scenario = async (name, fn) => { try { await fn(); } catch (e) { failed++; console.log(`FAIL ${name} exception: ${String(e?.message ?? e).split('\n')[0]}`); } };
 try {
-  { // Regression A1: reload GET delayed; typing 33 is impossible; then the server version (11, v3) loads.
+  await scenario('A1', async () => { // Regression A1: reload GET delayed; typing 33 is impossible; then the server version (11, v3) loads.
     const srv = scratchServer(); const { ctx, page } = await twoEditorConflict(srv);
     ok('A1 setup: 409 kept draft 23 at version 2', (await seed(page).inputValue()) === '23' && (await version(page)) === '2', JSON.stringify(srv.log.filter((l) => l.method === 'PUT')));
     srv.plan[9001].push('hold');
@@ -106,8 +107,8 @@ try {
     await seed(page).fill('12'); await saveBtn(page).click(); await page.getByText(/Saved as version 4/).waitFor();
     ok('A1 next save based on v3', srv.log.filter((l) => l.method === 'PUT').at(-1).expectedVersion === 3);
     await ctx.close();
-  }
-  { // Regression A2 (defense in depth): a programmatic change during the delayed reload is kept; server version only announced.
+  });
+  await scenario('A2', async () => { // Regression A2 (defense in depth): a programmatic change during the delayed reload is kept; server version only announced.
     const srv = scratchServer(); const { ctx, page } = await twoEditorConflict(srv);
     srv.plan[9001].push('hold'); await reloadBtn(page).click(); await until(() => srv.held.length === 1);
     await seed(page).evaluate((el) => { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(el, '33'); el.dispatchEvent(new Event('input', { bubbles: true })); });
@@ -120,8 +121,8 @@ try {
     const put = srv.log.filter((l) => l.method === 'PUT').at(-1);
     ok('A2 save from kept draft sends base 2 and is refused; server keeps v3/11', put.expectedVersion === 2 && srv.rows[9001].version === 3 && srv.rows[9001].config.seed === 11, JSON.stringify(put));
     await ctx.close();
-  }
-  { // Regression B: reload 500 then network abort; draft/conflict/base kept; Discard can't restore v2; save still 409; retry works.
+  });
+  await scenario('B', async () => { // Regression B: reload 500 then network abort; draft/conflict/base kept; Discard can't restore v2; save still 409; retry works.
     const srv = scratchServer(); const { ctx, page } = await twoEditorConflict(srv);
     srv.plan[9001].push(500); await reloadBtn(page).click();
     await page.getByTestId('reload-error').waitFor();
@@ -140,8 +141,8 @@ try {
     await seed(page).fill('45'); await saveBtn(page).click(); await page.getByText(/Saved as version 4/).waitFor();
     ok('B next save uses base 3', srv.log.filter((l) => l.method === 'PUT').at(-1).expectedVersion === 3);
     await ctx.close();
-  }
-  { // Guards: tab close during reload asks (beforeunload); late answer after the page moved on is harmless.
+  });
+  await scenario('G', async () => { // Guards: tab close during reload asks (beforeunload); late answer after the page moved on is harmless.
     const srv = scratchServer(); const { ctx, page } = await twoEditorConflict(srv);
     srv.plan[9001].push('hold'); await reloadBtn(page).click(); await until(() => srv.held.length === 1);
     await page.close({ runBeforeUnload: true }); await sleep(800);
@@ -149,7 +150,7 @@ try {
     srv.held.shift()();
     ok('G after release: loaded', await until(async () => (await seed(page).inputValue()) === '11'));
     await ctx.close();
-  }
+  });
   ok('no writes escaped the mock (aborted non-GET outside /monitoring mock)', blockedWrites.length === 0, blockedWrites.join(', '));
 } catch (e) { failed++; console.log('FAIL exception', e?.stack ?? e); }
 finally { await browser.close(); }
