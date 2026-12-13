@@ -23,6 +23,7 @@ import { useAuthStore } from '../../../stores/authStore';
 import { isSuperAdmin } from '../../../lib/roles';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { selectLatestVitals } from '../lib/vitalSelection';
+import { VitalsFlowsheet } from './VitalsFlowsheet';
 import { normalizeTemperatureC, normalizeTemperatureF } from '../lib/temperature';
 import {
   buildVitalUpdate,
@@ -696,11 +697,13 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
               <CardTitle>Flowsheet View</CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-center py-8 text-muted-foreground">
-                <Activity className="h-12 w-12 mx-auto mb-4 opacity-50" />
-                <p>Flowsheet view similar to Epic EMR coming soon...</p>
-                <p className="text-sm">This will display vitals in a time-based grid format</p>
-              </div>
+              <VitalsFlowsheet
+                patient={patient}
+                assignmentId={assignmentId}
+                canEdit={isAdmin}
+                accountId={profile?.id ?? null}
+                onSaved={() => void reloadVitals()}
+              />
             </CardContent>
           </Card>
         </TabsContent>

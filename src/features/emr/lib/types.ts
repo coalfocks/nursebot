@@ -120,6 +120,20 @@ export interface VitalSigns {
   pain?: number;
   weight?: number;
   height?: number;
+  /** Oxygen delivery device at collection time, stored exactly (e.g. 'Nasal cannula'). */
+  oxygenDevice?: string;
+  /** Oxygen flow in L/min. 0 is a valid reading, distinct from undefined (not documented). */
+  oxygenFlowLpm?: number;
+  /** Exact stored temperature (unit as authored; °C when < 50). `temperature` is the °F-normalized read value. */
+  temperatureRaw?: number;
+  /** Flowsheet: the row this correction replaces (prior value retained on that row). */
+  correctsVitalId?: string | null;
+  /** Flowsheet edit time (server). Attempts started before it keep the previous value. Undefined = legacy, always effective. */
+  effectiveFrom?: string | null;
+  editedBy?: string | null;
+  version?: number;
+  /** Flowsheet row: matches only its own room, never room lineage. */
+  flowsheetExactRoom?: boolean;
   /** Row creation time (stable across corrections); used only as a tie-break after collection time. */
   createdAt?: string;
   updatedAt?: string;

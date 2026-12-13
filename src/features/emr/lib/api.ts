@@ -19,6 +19,8 @@ import type {
 
 import { resolveOverrideScope, scopeMatchesContext, type RoomLineage } from './scope';
 import { normalizeTemperatureF } from './temperature';
+import { sortVitalsLatestFirst } from './vitalSelection';
+import { resolveFlowsheetVitals, type FlowsheetObservation, type FlowsheetValues } from './vitalFlowsheet';
 import { mapManualMarPacket, type ManualMarPacket, type ManualMarPacketResult, type ManualMarReadiness } from './manualMar';
 import { readAssignmentChainPriorStageContextForAssignment, type AssignmentChainRpcClient } from '../../../../supabase/functions/_shared/assignment-chain';
 type ClinicalNoteRow = Database['public']['Tables']['clinical_notes']['Row'];
@@ -27,6 +29,93 @@ type LabResultRow = Database['public']['Tables']['lab_results']['Row'];
 type MedicalOrderRow = Database['public']['Tables']['medical_orders']['Row'];
 
 const deriveScope = resolveOverrideScope;
+
+type VitalRow = Database['public']['Tables']['vital_signs']['Row'] & {
+  oxygen_device?: string | null;
+  oxygen_flow_lpm?: number | null;
+  corrects_vital_id?: string | null;
+  effective_from?: string | null;
+  edited_by?: string | null;
+  version?: number | null;
+  flowsheet_exact_room?: boolean | null;
+};
+
+const optionalNumber = (value: unknown): number | undefined => {
+  if (value === null || value === undefined || value === '') return undefined;
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+};
+
+export const mapVitalRow = (row: VitalRow, fallbackPatientId = ''): VitalSigns => ({
+  id: row.id,
+  patientId: row.patient_id ?? fallbackPatientId,
+  assignmentId: row.assignment_id ?? undefined,
+  roomId: row.room_id ?? undefined,
+  overrideScope: deriveScope(row.override_scope, row.assignment_id, row.room_id),
+  timestamp: row.timestamp,
+  temperature: normalizeTemperatureF(optionalNumber(row.temperature)),
+  temperatureRaw: optionalNumber(row.temperature),
+  bloodPressureSystolic: optionalNumber(row.blood_pressure_systolic),
+  bloodPressureDiastolic: optionalNumber(row.blood_pressure_diastolic),
+  heartRate: optionalNumber(row.heart_rate),
+  respiratoryRate: optionalNumber(row.respiratory_rate),
+  oxygenSaturation: optionalNumber(row.oxygen_saturation),
+  oxygenDevice: row.oxygen_device ?? undefined,
+  oxygenFlowLpm: optionalNumber(row.oxygen_flow_lpm),
+  pain: optionalNumber(row.pain),
+  weight: optionalNumber(row.weight),
+  height: optionalNumber(row.height),
+  correctsVitalId: row.corrects_vital_id ?? null,
+  effectiveFrom: row.effective_from ?? null,
+  editedBy: row.edited_by ?? null,
+  version: row.version ?? 1,
+  flowsheetExactRoom: Boolean(row.flowsheet_exact_room),
+  createdAt: row.created_at ?? undefined,
+  updatedAt: row.updated_at ?? undefined,
+  deletedAt: row.deleted_at,
+});
+
+const fetchAttemptStartedAt = async (assignmentId: string): Promise<string | null> => {
+  const { data, error } = await supabase
+    .from('student_room_assignments')
+    .select('case_started_at')
+    .eq('id', assignmentId)
+    .maybeSingle();
+  if (error) {
+    console.error('Error fetching attempt start', error);
+    return null;
+  }
+  return (data as { case_started_at?: string | null } | null)?.case_started_at ?? null;
+};
+
+// database.types.ts predates these functions; keep the call typed at the boundary instead of widening the client.
+const flowsheetRpc = (name: string, args: Record<string, unknown>) =>
+  (supabase.rpc as unknown as (fn: string, params: Record<string, unknown>) => Promise<{ data: unknown; error: { code?: string; message?: string } | null }>)(
+    name,
+    args,
+  );
+
+export type FlowsheetWriteResult =
+  | { ok: true; vital: VitalSigns }
+  | { ok: false; kind: 'conflict' | 'forbidden' | 'invalid' | 'error'; message: string };
+
+export const toFlowsheetWriteResult = (
+  data: unknown,
+  error: { code?: string; message?: string } | null,
+): FlowsheetWriteResult => {
+  if (error) {
+    const message = error.message ?? 'Save failed';
+    if (error.code === 'PT409' || /version_conflict/.test(message)) {
+      return { ok: false, kind: 'conflict', message: 'Someone else changed this reading. Reload to see the saved value; your draft is kept.' };
+    }
+    if (error.code === '42501' || /forbidden/.test(message)) return { ok: false, kind: 'forbidden', message: 'Only Super Admin can edit the flowsheet.' };
+    if (error.code === '22023' || error.code === '23514') return { ok: false, kind: 'invalid', message };
+    return { ok: false, kind: 'error', message };
+  }
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row || typeof row !== 'object') return { ok: false, kind: 'error', message: 'Save returned no row' };
+  return { ok: true, vital: mapVitalRow(row as VitalRow) };
+};
 
 const assignmentChainClient: AssignmentChainRpcClient = {
   rpc: async (name, args) => {
@@ -967,54 +1056,70 @@ export const emrApi = {
   },
 
   async listVitals(patientId: string, assignmentId?: string, roomId?: number | null): Promise<VitalSigns[]> {
+    const observations = await emrApi.listFlowsheetVitals(patientId, assignmentId, roomId);
+    return sortVitalsLatestFirst(observations);
+  },
+
+  /**
+   * Vitals for one view, ascending by collection time: scope (baseline/room lineage/attempt), exact-room flowsheet rows,
+   * prospective filter against the attempt's Case Start, and correction heads (with retained previous values).
+   */
+  async listFlowsheetVitals(patientId: string, assignmentId?: string, roomId?: number | null): Promise<FlowsheetObservation[]> {
     const targetRooms = await getRoomLineage(roomId);
-    const { data, error } = await supabase
-      .from('vital_signs')
-      .select('*')
-      .eq('patient_id', patientId)
-      .is('deleted_at', null)
-      // Latest = collection time, never edit time (a correction must not reorder history).
-      .order('timestamp', { ascending: false })
-      .order('created_at', { ascending: false });
+    const [{ data, error }, attemptStartedAt] = await Promise.all([
+      supabase
+        .from('vital_signs')
+        .select('*')
+        .eq('patient_id', patientId)
+        .is('deleted_at', null)
+        // Latest = collection time, never edit time (a correction must not reorder history).
+        .order('timestamp', { ascending: false })
+        .order('created_at', { ascending: false }),
+      assignmentId ? fetchAttemptStartedAt(assignmentId) : Promise.resolve(null),
+    ]);
 
     if (error) {
       console.error('Error fetching vitals', error);
       return [];
     }
 
-    return (data ?? [])
-      .map((row) => {
-        const scope = deriveScope(row.override_scope, row.assignment_id, row.room_id);
-        return {
-          id: row.id,
-          patientId: row.patient_id ?? patientId,
-          assignmentId: row.assignment_id ?? undefined,
-          roomId: row.room_id ?? undefined,
-          overrideScope: scope,
-          timestamp: row.timestamp,
-          temperature: normalizeTemperatureF(row.temperature),
-          bloodPressureSystolic: row.blood_pressure_systolic ?? undefined,
-          bloodPressureDiastolic: row.blood_pressure_diastolic ?? undefined,
-          heartRate: row.heart_rate ?? undefined,
-          respiratoryRate: row.respiratory_rate ?? undefined,
-          oxygenSaturation: row.oxygen_saturation ?? undefined,
-          pain: row.pain ?? undefined,
-          weight: row.weight ?? undefined,
-          height: row.height ?? undefined,
-          createdAt: row.created_at ?? undefined,
-          updatedAt: row.updated_at ?? undefined,
-          deletedAt: row.deleted_at,
-        };
-      })
-      .filter((vital) =>
-        scopeMatchesContext(
-          vital.overrideScope ?? 'baseline',
-          vital.roomId ?? null,
-          targetRooms,
-          vital.assignmentId ?? null,
-          assignmentId,
-        ),
-      );
+    const rows = (data ?? []).map((row) => mapVitalRow(row as VitalRow, patientId));
+    const scoped = rows.filter((vital) =>
+      scopeMatchesContext(
+        vital.overrideScope ?? 'baseline',
+        vital.roomId ?? null,
+        targetRooms,
+        vital.assignmentId ?? null,
+        assignmentId,
+      ),
+    );
+    // Predecessors stay resolvable for readback even when they are out of scope for this view.
+    const scopedIds = new Set(scoped.map((row) => row.id));
+    const predecessors = rows.filter((row) => !scopedIds.has(row.id));
+    const resolved = resolveFlowsheetVitals([...scoped, ...predecessors], { roomId: roomId ?? null, assignmentId, attemptStartedAt });
+    return resolved.filter((row) => scopedIds.has(row.id));
+  },
+
+  /** Super Admin: correct one reading in one exact room (audited new version; the original row is kept). */
+  async correctFlowsheetVital(input: { vitalId: string; roomId: number; baseVersion: number; values: FlowsheetValues }): Promise<FlowsheetWriteResult> {
+    const { data, error } = await flowsheetRpc('emr_vitals_flowsheet_correct', {
+      p_vital_id: input.vitalId,
+      p_room_id: input.roomId,
+      p_base_version: input.baseVersion,
+      p_values: input.values,
+    });
+    return toFlowsheetWriteResult(data, error);
+  },
+
+  /** Super Admin: add a new observation (new collection time) to one exact room. Distinct from a correction. */
+  async addFlowsheetObservation(input: { roomId: number; patientId: string; collectedAt: string; values: FlowsheetValues }): Promise<FlowsheetWriteResult> {
+    const { data, error } = await flowsheetRpc('emr_vitals_flowsheet_add', {
+      p_room_id: input.roomId,
+      p_patient_id: input.patientId,
+      p_collected_at: input.collectedAt,
+      p_values: input.values,
+    });
+    return toFlowsheetWriteResult(data, error);
   },
 
   async addVitals(vitals: VitalSigns[], roomId?: number | null): Promise<void> {
