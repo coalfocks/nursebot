@@ -196,8 +196,11 @@ describe('VitalsFlowsheet chart isolation', () => {
   });
 
   it('same-key save response still applies (readback shown)', async () => {
-    const added = obs('a-new', 'pA', 3102, 120);
-    api.addFlowsheetObservation.mockResolvedValue({ ok: true, vital: added });
+    let added!: FlowsheetObservation;
+    api.addFlowsheetObservation.mockImplementation(async (input: { clientRequestId: string; collectedAt: string }) => {
+      added = { ...obs('a-new', 'pA', 3102, 120), timestamp: input.collectedAt, clientRequestId: input.clientRequestId };
+      return { ok: true, vital: added, rowId: 'a-new', rowVersion: 1 };
+    });
     render(<VitalsFlowsheet patient={PA} canEdit accountId="sa" />);
     await screen.findAllByTestId('flowsheet-time-column');
     openAddAndFill();

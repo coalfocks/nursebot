@@ -14,7 +14,17 @@ import { PatientSidebar } from '../features/emr/components/PatientSidebar';
 import { ClinicalNotes } from '../features/emr/components/ClinicalNotes';
 import { LabResults } from '../features/emr/components/LabResults';
 import { VitalSignsComponent } from '../features/emr/components/VitalSigns';
-import { formatVitalValue, selectLatestVitals } from '../features/emr/lib/vitalSelection';
+import { formatVitalValue, selectLatestVitals, sortVitalsLatestFirst } from '../features/emr/lib/vitalSelection';
+import {
+  createPendingVitalWrite,
+  readPendingVitalChart,
+  recheckVitalWrite,
+  saveVitalWithConfirmation,
+  writePendingVital,
+  type PendingVitalWrite,
+  type VitalSaveOutcome,
+} from '../features/emr/lib/vitalSaveConfirmation';
+import { VitalSaveUnconfirmedNotice, type UnconfirmedSaveState } from '../features/emr/components/VitalSaveUnconfirmedNotice';
 import { dataTableUpdateToCorrectionValues, flowsheetIsolationKey } from '../features/emr/lib/vitalFlowsheet';
 import { buildVitalUpdate, validateVitalEditValues, vitalToEditValues, type VitalEditValues } from '../features/emr/lib/vitalEdit';
 import { OrdersManagement } from '../features/emr/components/OrdersManagement';
@@ -48,6 +58,9 @@ type OverviewVitalsEditor = {
   values: VitalEditValues;
   errors: string[];
   saving: boolean;
+  /** Sent but not confirmed by a fresh read: draft locked, Recheck (read only) / Retry (same request key). */
+  pending?: PendingVitalWrite;
+  unconfirmed?: UnconfirmedSaveState;
 };
 
 type GeneratedRpcResult = { data: unknown; error: { code?: string; message?: string } | null };
@@ -633,7 +646,7 @@ export default function EmrDashboard() {
   };
 
   const openVitalsEditor = () => {
-    if (!overviewVitalsEditable || vitalsInFlightKey.current) return;
+    if (!overviewVitalsEditable || vitalsInFlightKey.current || vitalsEditor?.pending) return;
     setVitalsNotice(null);
     vitalsEditorSeq.current += 1;
     setVitalsEditor({
@@ -647,14 +660,18 @@ export default function EmrDashboard() {
   };
 
   const setVitalsEditorValue = (field: keyof VitalEditValues, value: string) =>
-    setVitalsEditor((prev) => (prev && prev.key === vitalsKeyRef.current ? { ...prev, values: { ...prev.values, [field]: value }, errors: [] } : prev));
+    setVitalsEditor((prev) =>
+      prev && prev.key === vitalsKeyRef.current && !prev.pending ? { ...prev, values: { ...prev.values, [field]: value }, errors: [] } : prev,
+    );
 
   // Cancel closes the editor only; a save already sent may still complete server-side and is then shown on this chart.
   const cancelVitalsEditor = () => setVitalsEditor(null);
 
   /**
    * Overview "Edit vitals" (Super Admin): the same audited, prospective, exact-room path as the flowsheet —
-   * a correction (new version, prior value kept) of the latest reading, or a new observation when none exists.
+   * a correction (new version, prior value kept) of the latest reading, or a new observation when none exists —
+   * through the shared confirm-after-save (lib/vitalSaveConfirmation): "saved" only after a fresh read of this chart
+   * shows the returned row/version with exactly the submitted values; otherwise the editor stays open with Recheck.
    * After every await the response is dropped unless the same chart (account/patient/room/attempt) is still open.
    */
   const handleSaveVitals = async () => {
@@ -663,7 +680,7 @@ export default function EmrDashboard() {
     const patientId = selectedPatient?.id;
     const roomId = selectedPatient?.roomId;
     if (!draft || !signal || !patientId || typeof roomId !== 'number' || !overviewVitalsEditable) return;
-    if (vitalsInFlightKey.current || draft.saving) return; // single-flight
+    if (vitalsInFlightKey.current || draft.saving || draft.pending) return; // single-flight; unconfirmed: Recheck/Retry only
     const requestKey = draft.key;
     if (!isCurrentVitals(requestKey, signal)) return;
     const errors = validateVitalEditValues(draft.values);
@@ -678,43 +695,92 @@ export default function EmrDashboard() {
       setVitalsEditor({ ...draft, errors: ['No changes to save.'] });
       return;
     }
+    const pending = createPendingVitalWrite({
+      chartKey: requestKey,
+      patientId,
+      roomId,
+      intent: draft.original
+        ? { kind: 'correct', vitalId: draft.original.id, baseVersion: draft.original.version ?? 1, collectedAt: draft.original.timestamp, values }
+        : { kind: 'add', collectedAt: new Date().toISOString(), values },
+    });
+    await runVitalsWrite(draft, pending, 'save', signal);
+  };
+
+  const runVitalsWrite = async (draft: OverviewVitalsEditor, pending: PendingVitalWrite, op: 'save' | 'recheck', signal: AbortSignal) => {
+    const requestKey = draft.key;
     const sameEditor = (prev: OverviewVitalsEditor | null) => !!prev && prev.key === requestKey && prev.id === draft.id;
+    const isCurrent = () => isCurrentVitals(requestKey, signal);
     vitalsInFlightKey.current = requestKey;
-    setVitalsEditor({ ...draft, saving: true, errors: [] });
+    setVitalsEditor(
+      draft.unconfirmed ? { ...draft, unconfirmed: { ...draft.unconfirmed, busy: true } } : { ...draft, saving: true, errors: [] },
+    );
+    const showRows = (rows?: VitalSigns[]) => {
+      if (rows) setOverviewVitals({ key: requestKey, vital: selectLatestVitals(sortVitalsLatestFirst(rows), effectiveAssignmentId) ?? null });
+    };
     try {
-      const result = draft.original
-        ? await emrApi.correctFlowsheetVital(
-            { vitalId: draft.original.id, patientId, roomId, baseVersion: draft.original.version ?? 1, values },
-            { signal },
-          )
-        : await emrApi.addFlowsheetObservation({ roomId, patientId, collectedAt: new Date().toISOString(), values }, { signal });
-      if (!isCurrentVitals(requestKey, signal)) return; // late response for another chart: discard
-      if (!result.ok) {
-        setVitalsEditor((prev) => (sameEditor(prev) ? { ...prev!, saving: false, errors: [result.message] } : prev)); // draft kept
-        if (result.kind === 'conflict') {
+      const deps = { write: writePendingVital, read: (s: AbortSignal) => readPendingVitalChart(pending, s), isCurrent, signal };
+      let outcome: VitalSaveOutcome;
+      try {
+        outcome = op === 'recheck' ? await recheckVitalWrite(pending, deps) : await saveVitalWithConfirmation(pending, deps);
+      } catch {
+        outcome = isCurrent()
+          ? { status: 'unconfirmed', reason: 'The save could not be confirmed.', notRecorded: false, pending }
+          : { status: 'stale' };
+      }
+      if (outcome.status === 'stale') return; // late response for another chart: discard
+      if (outcome.status === 'rejected') {
+        setVitalsEditor((prev) =>
+          sameEditor(prev) ? { ...prev!, saving: false, pending: undefined, unconfirmed: undefined, errors: [outcome.message] } : prev,
+        ); // draft kept
+        if (outcome.kind === 'conflict') {
           const latest = await loadOverviewVitals(requestKey, signal);
-          if (!isCurrentVitals(requestKey, signal)) return;
+          if (!isCurrent()) return;
           // Keep the draft, now based on the reading that is current on the server.
           if (latest !== undefined) setVitalsEditor((prev) => (sameEditor(prev) ? { ...prev!, original: latest } : prev));
         }
         return;
       }
-      await loadOverviewVitals(requestKey, signal); // readback from the server, not local state
-      if (!isCurrentVitals(requestKey, signal)) return;
+      if (outcome.status === 'unconfirmed') {
+        showRows(outcome.rows); // what the server has now (e.g. still the old reading)
+        setVitalsEditor((prev) =>
+          sameEditor(prev)
+            ? {
+                ...prev!,
+                saving: false,
+                errors: [],
+                pending: outcome.pending,
+                unconfirmed: { reason: outcome.reason, notRecorded: outcome.notRecorded, busy: false },
+              }
+            : prev,
+        );
+        return;
+      }
+      showRows(outcome.rows); // readback from the confirming server read, not local state
       setVitalsEditor((prev) => (sameEditor(prev) ? null : prev));
       setVitalsNotice({
         key: requestKey,
-        text: draft.original
-          ? `Correction saved (version ${result.vital.version ?? 1}); applies to attempts started from now on.`
-          : 'Observation added; applies to attempts started from now on.',
+        text:
+          pending.intent.kind === 'correct'
+            ? `Correction saved (version ${outcome.row.version ?? 1}); applies to attempts started from now on.`
+            : 'Observation added; applies to attempts started from now on.',
       });
-    } catch (error) {
-      if (!isCurrentVitals(requestKey, signal)) return;
-      const message = error instanceof Error ? error.message : 'Save failed';
-      setVitalsEditor((prev) => (sameEditor(prev) ? { ...prev!, saving: false, errors: [message] } : prev));
     } finally {
       if (vitalsInFlightKey.current === requestKey) vitalsInFlightKey.current = null;
     }
+  };
+
+  const recheckVitals = () => {
+    const draft = vitalsEditor;
+    const signal = vitalsControllerRef.current?.signal;
+    if (!draft?.pending || vitalsInFlightKey.current || !signal) return;
+    void runVitalsWrite(draft, draft.pending, 'recheck', signal);
+  };
+
+  const retryVitals = () => {
+    const draft = vitalsEditor;
+    const signal = vitalsControllerRef.current?.signal;
+    if (!draft?.pending || !draft.unconfirmed?.notRecorded || vitalsInFlightKey.current || !signal) return;
+    void runVitalsWrite(draft, draft.pending, 'save', signal); // same request key: cannot duplicate
   };
 
   const content = selectedPatient ? (
@@ -1610,7 +1676,7 @@ export default function EmrDashboard() {
                     step={field === 'temperature' ? '0.1' : undefined}
                     className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm"
                     value={vitalsEditor.values[field] ?? ''}
-                    disabled={vitalsEditor.saving}
+                    disabled={vitalsEditor.saving || !!vitalsEditor.pending}
                     onChange={(e) => setVitalsEditorValue(field, e.target.value)}
                   />
                 </label>
@@ -1623,11 +1689,14 @@ export default function EmrDashboard() {
                 ))}
               </div>
             )}
+            {vitalsEditor.unconfirmed && (
+              <VitalSaveUnconfirmedNotice state={vitalsEditor.unconfirmed} onRecheck={recheckVitals} onRetry={retryVitals} />
+            )}
             <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={cancelVitalsEditor}>
+              <Button variant="outline" onClick={cancelVitalsEditor} disabled={!!vitalsEditor.unconfirmed?.busy}>
                 Cancel
               </Button>
-              <Button onClick={() => void handleSaveVitals()} disabled={vitalsEditor.saving}>
+              <Button onClick={() => void handleSaveVitals()} disabled={vitalsEditor.saving || !!vitalsEditor.pending}>
                 {vitalsEditor.saving ? 'Saving…' : 'Save'}
               </Button>
             </div>
