@@ -35,7 +35,17 @@ const changedFields = (a: AuthorConfig, b: AuthorConfig) =>
 
 /** What the draft was loaded from: config and revision from the SAME response, for the SAME account and stage. */
 interface Base { key: string; stageId: string; revision: number | null; config: AuthorConfig }
-type Status = { kind: 'idle' | 'saved' | 'error' | 'conflict'; message?: string; serverRevision?: number | null; changed?: string[] };
+/** Outcome of the last save or load, shown under the buttons. */
+type Status = { kind: 'idle' | 'saved' | 'error'; message?: string };
+/**
+ * The base is known to be out of date (a save got 409). It stays until a successful read of the CURRENT server state
+ * replaces the draft (explicit, confirmed reload) or a save succeeds. While it is set, "Discard changes" is unavailable:
+ * the base is the old version, and putting it back on screen would show stale settings as if they were current.
+ */
+interface Conflict { message: string; serverRevision?: number | null; changed?: string[]; notice?: string }
+/** Reload is an explicit state: the editor is locked while it is in flight; a failure keeps everything and allows a retry. */
+type Reload = { phase: 'idle' } | { phase: 'reloading' } | { phase: 'failed'; message: string };
+export type EditorState = 'idle' | 'conflict' | 'reloading' | 'reload-failed' | 'saved' | 'error';
 
 const num = (v: string) => (v.trim() === '' ? NaN : Number(v));
 const inputCls = 'mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm';
@@ -53,8 +63,16 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
   const [base, setBase] = useState<Base | null>(null);
   const [draft, setDraft] = useState<AuthorConfig | null>(null);
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
+  const [conflict, setConflict] = useState<Conflict | null>(null);
+  const [reload, setReload] = useState<Reload>({ phase: 'idle' });
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
+  // Single-flight reload; the ticket also tells a late answer it no longer owns the editor.
+  const reloadTicket = useRef(0);
+  // Bumped by every edit, synchronously: a reload answer replaces the draft only if nothing was edited since it started.
+  const edits = useRef(0);
+  // Conflict-details reads (after a 409) are numbered too: only the latest may fill in the banner.
+  const detailsSeq = useRef(0);
   // Every read gets a ticket; only the latest ticket for the CURRENT account+stage may fill the draft. A late answer to an
   // earlier read (A -> B -> A) is dropped, so the draft's config and its base revision always come from one response.
   const seq = useRef(0);
@@ -77,18 +95,20 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
 
   useEffect(() => {
     if (!allowed || !stageId) return;
-    setBase(null); setDraft(null); setStatus({ kind: 'idle' });
+    setBase(null); setDraft(null); setStatus({ kind: 'idle' }); setConflict(null); setReload({ phase: 'idle' });
     load(stageId, key).catch((e) => setStatus({ kind: 'error', message: errText(e) }));
-    return () => { seq.current++; }; // leaving this account/stage invalidates any read still in flight
+    return () => { seq.current++; reloadTicket.current = 0; detailsSeq.current++; }; // leaving this account/stage invalidates any read still in flight
   }, [allowed, stageId, key, load]);
 
   const errors = useMemo(() => (draft ? validateConfig(draft) : []), [draft]);
   const dirty = draft != null && base != null && JSON.stringify(draft) !== JSON.stringify(base.config);
+  const reloading = reload.phase === 'reloading';
+  const editorState: EditorState = reloading ? 'reloading' : reload.phase === 'failed' ? 'reload-failed' : conflict ? 'conflict' : status.kind;
   const preview = useMemo(() => (draft && errors.length === 0 ? sampleStage(draft, 0, draft.stageDurationSec) : null), [draft, errors.length]);
 
-  // No silent loss: closing/reloading the tab or following an in-app link with a dirty draft or a save in flight asks first.
+  // No silent loss: closing/reloading the tab or following an in-app link with a dirty draft, or a save or reload in flight, asks first.
   useEffect(() => {
-    if (!dirty && !saving) return;
+    if (!dirty && !saving && !reloading) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
     const onClick = (e: MouseEvent) => {
       const a = (e.target as Element | null)?.closest?.('a[href]');
@@ -98,20 +118,20 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
     window.addEventListener('beforeunload', onBeforeUnload);
     document.addEventListener('click', onClick, true);
     return () => { window.removeEventListener('beforeunload', onBeforeUnload); document.removeEventListener('click', onClick, true); };
-  }, [dirty, saving]);
+  }, [dirty, saving, reloading]);
 
   if (!allowed) return <p role="alert" className="rounded border border-red-200 bg-red-50 p-4 text-sm text-red-800">Monitoring authoring is available to Super Admins only.</p>;
 
-  const set = (patch: Partial<AuthorConfig>) => { setDraft((d) => (d ? { ...d, ...patch } : d)); setStatus((st) => (st.kind === 'conflict' ? st : { kind: 'idle' })); };
+  const set = (patch: Partial<AuthorConfig>) => { edits.current++; setDraft((d) => (d ? { ...d, ...patch } : d)); setStatus({ kind: 'idle' }); };
   const setEvent = (id: string, patch: Partial<MonitoringEvent>) => set({ events: draft!.events.map((e) => (e.id === id ? { ...e, ...patch } : e)) });
   const setGap = (id: string, patch: Partial<SignalGap>) => set({ gaps: draft!.gaps.map((g) => (g.id === id ? { ...g, ...patch } : g)) });
   const switchStage = (id: string) => {
-    if (id === stageId || savingRef.current) return;
+    if (id === stageId || savingRef.current || reloadTicket.current) return;
     if (dirty && !window.confirm(`Discard your unsaved changes to ${stageLabel}?`)) return;
     setStageId(id);
   };
   const save = async () => {
-    if (!draft || !base || errors.length || savingRef.current) return; // single flight
+    if (!draft || !base || errors.length || savingRef.current || reloadTicket.current) return; // single flight; never during a reload
     savingRef.current = true; setSaving(true);
     const sent = structuredClone(draft); const k = key; const sid = stageId; const baseRevision = base.revision;
     try {
@@ -119,33 +139,71 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
       if (keyRef.current !== k) return;
       const revision = r && typeof r === 'object' && typeof r.revision === 'number' ? r.revision : baseRevision;
       setBase({ key: k, stageId: sid, revision, config: sent });
+      setConflict(null); setReload({ phase: 'idle' }); detailsSeq.current++;
       setStatus({ kind: 'saved', message: `Saved${revision != null ? ` as version ${revision}` : ''}. Applies to new attempts only; attempts already started keep the settings captured at their Case Start.` });
     } catch (e) {
       if (keyRef.current !== k) return;
       if (isConflict(e)) {
-        // Keep the draft as it is; show what the server has now; never rebase silently.
-        setStatus({ kind: 'conflict', message: `Not saved: someone saved a newer version of ${stages.find((s) => s.id === sid)?.label ?? sid} after you opened it (you edited version ${baseRevision ?? '?'}). Your draft is kept.` });
+        // Keep the draft as it is; show what the server has now; never rebase silently. The base does NOT move here.
+        setStatus({ kind: 'idle' }); setReload({ phase: 'idle' });
+        setConflict({ message: `Not saved: someone saved a newer version of ${stages.find((s) => s.id === sid)?.label ?? sid} after you opened it (you edited version ${baseRevision ?? '?'}). Your draft is kept.` });
+        const ticket = ++detailsSeq.current;
         loadConfig(sid).then((now) => {
-          if (keyRef.current !== k || !isVersioned(now)) return;
-          setStatus((st) => (st.kind === 'conflict' ? { ...st, serverRevision: now.revision, changed: changedFields(sent, now.config) } : st));
+          if (keyRef.current !== k || ticket !== detailsSeq.current || !isVersioned(now)) return; // a reload/save/switch since then owns the banner
+          setConflict((c) => (c && (c.serverRevision == null || now.revision >= c.serverRevision) ? { ...c, serverRevision: now.revision, changed: changedFields(sent, now.config) } : c));
         }).catch(() => { /* the conflict message stands without the details */ });
       } else {
         setStatus({ kind: 'error', message: `Not saved: ${errText(e)}. Your changes are still here; you can try again.` });
       }
     } finally { savingRef.current = false; setSaving(false); }
   };
-  /** Explicit discard: the draft is replaced only after the user confirms AND the server version has loaded. */
+  /**
+   * Explicit discard: the draft is replaced only after the user confirms AND a read of the current server version succeeds.
+   * While the read is in flight the editor is locked (and room switches, saves and leaving are guarded). If the read fails,
+   * the draft, the conflict and the base all stay as they were and the user can retry. If the draft was edited anyway while
+   * the read was in flight, the edit is kept and the server version is only announced.
+   */
   const reloadServerVersion = async () => {
+    if (!base || reloadTicket.current || savingRef.current) return; // single flight
     if (dirty && !window.confirm('Discard your draft and load the version saved on the server?')) return;
-    try { if (await load(stageId, key)) setStatus({ kind: 'idle' }); }
-    catch (e) { setStatus((st) => ({ ...st, kind: st.kind === 'conflict' ? 'conflict' : 'error', message: `Could not load the server version (${errText(e)}). Your draft is kept.` })); }
+    const ticket = ++seq.current; reloadTicket.current = ticket; detailsSeq.current++;
+    const k = key; const sid = stageId; const editsAtStart = edits.current; const shown = draft;
+    const current = () => ticket === seq.current && reloadTicket.current === ticket && keyRef.current === k;
+    setReload({ phase: 'reloading' }); setStatus({ kind: 'idle' });
+    try {
+      const r = await loadConfig(sid);
+      if (!current()) return; // stale: another account/room owns the editor now
+      const v = isVersioned(r) ? r : { config: r, revision: null };
+      if (edits.current !== editsAtStart) {
+        // Something edited the draft while the read was in flight: never overwrite it. Keep the draft, the base and the
+        // conflict; just say what the server has.
+        setConflict((c) => ({ ...(c ?? { message: 'Your draft is kept.' }), serverRevision: v.revision, changed: shown ? changedFields(shown, v.config) : undefined,
+          notice: `The server has version ${v.revision ?? '?'}. Your draft was edited while it was loading, so it was not replaced. Reload again to discard your draft and use the server version.` }));
+        setReload({ phase: 'idle' });
+        return;
+      }
+      setBase({ key: k, stageId: sid, revision: v.revision, config: v.config });
+      setDraft(structuredClone(v.config));
+      setConflict(null); setReload({ phase: 'idle' });
+      setStatus({ kind: 'idle', message: `Loaded the server version${v.revision != null ? ` (version ${v.revision})` : ''}.` });
+    } catch (e) {
+      if (!current()) return;
+      // Nothing moves: draft, base (a save still checks against the old version and gets 409) and conflict stay; retry allowed.
+      setReload({ phase: 'failed', message: `Could not load the server version (${errText(e)}). Your draft is kept and nothing was saved. Try again.` });
+    } finally {
+      if (reloadTicket.current === ticket) reloadTicket.current = 0;
+    }
   };
+  // Discard goes back to the last server version this editor loaded or saved. While the base is known to be out of date
+  // (conflict, reload failed or in flight) that would be stale, so the only way to discard is a successful reload.
+  const canDiscard = dirty && !saving && !reloading && conflict == null && reload.phase === 'idle';
+  const discard = () => { if (!canDiscard || !base) return; setDraft(structuredClone(base.config)); setStatus({ kind: 'idle' }); };
 
   return (
     <section className="space-y-5" aria-label="Monitoring authoring">
       <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Stage">
         {stages.map((s) => (
-          <button key={s.id} role="tab" aria-selected={s.id === stageId} type="button" disabled={saving && s.id !== stageId} onClick={() => switchStage(s.id)}
+          <button key={s.id} role="tab" aria-selected={s.id === stageId} type="button" disabled={(saving || reloading) && s.id !== stageId} onClick={() => switchStage(s.id)}
             className={`rounded-md border px-3 py-1.5 text-sm ${s.id === stageId ? 'border-blue-600 bg-blue-50 font-semibold text-blue-800' : 'border-slate-300 text-slate-700'}`}>{s.label}</button>
         ))}
       </div>
@@ -154,7 +212,11 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
           <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
             <p data-testid="editing-label">Editing <strong>{stageLabel}</strong>{base?.revision != null && <> · saved settings version <strong data-testid="editing-version">{base.revision}</strong></>}</p>
             <p data-testid="frozen-note" className="mt-1 text-xs text-slate-600">{FROZEN_AT_CASE_START}</p>
+            <p data-testid="editor-state" data-state={editorState} className="sr-only">Editor state: {editorState}</p>
           </div>
+          {reloading && <p role="status" aria-label="Reloading server version" className="rounded border border-blue-200 bg-blue-50 p-2 text-sm text-blue-900">Reloading server version… The editor is locked until it arrives.</p>}
+          {/* Locked while a reload is in flight: no typing, so nothing can be overwritten when the server version arrives. */}
+          <fieldset disabled={reloading} aria-busy={reloading} className="m-0 min-w-0 space-y-5 border-0 p-0" data-testid="editor-fields">
           <div className="grid gap-4 rounded-md border border-slate-200 p-4 md:grid-cols-2">
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.enabled} onChange={(e) => set({ enabled: e.target.checked })} />Show the Monitoring tab for this stage</label>
             <Field label="Fetal strip starts (FHR and external TOCO)" hint="Maternal pulse and SpO₂ never depend on this. Until the strip starts, learners get no fetal data, no strip and no hint of what is coming.">
@@ -250,24 +312,30 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
             </div>
             <button type="button" className="mt-3 rounded border border-slate-300 px-3 py-1.5 text-sm" onClick={() => set({ gaps: [...draft.gaps, { id: newId(), channel: draft.fetalChannelsEnabled ? 'fhr' : 'maternal', startSec: Math.min(draft.stageDurationSec - 60, 600), durationSec: 30 }] })}>Add signal gap</button>
           </fieldset>
+          </fieldset>
 
           {errors.length > 0 && (
             <ul role="alert" className="list-disc space-y-1 rounded border border-red-200 bg-red-50 p-3 pl-6 text-sm text-red-800">{errors.map((m) => <li key={m}>{m}</li>)}</ul>
           )}
           <div className="flex flex-wrap items-center gap-3">
-            <button type="button" onClick={save} disabled={!dirty || errors.length > 0 || saving} aria-busy={saving} className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">{saving ? 'Saving…' : 'Save stage'}</button>
-            <button type="button" onClick={() => { if (base) { setDraft(structuredClone(base.config)); setStatus({ kind: 'idle' }); } }} disabled={!dirty || saving} className="rounded-md border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">Discard changes</button>
+            <button type="button" onClick={save} disabled={!dirty || errors.length > 0 || saving || reloading} aria-busy={saving} className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">{saving ? 'Saving…' : 'Save stage'}</button>
+            <button type="button" onClick={discard} disabled={!canDiscard} className="rounded-md border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">Discard changes</button>
             {dirty && <span className="text-xs text-slate-500">Unsaved changes</span>}
+            {dirty && (conflict || reload.phase !== 'idle') && <span className="text-xs text-slate-500" data-testid="discard-hint">To discard, reload the server version: your editing version is out of date.</span>}
           </div>
           {status.kind === 'saved' && <p role="status" className="text-sm text-green-700">{status.message}</p>}
+          {status.kind === 'idle' && status.message && <p role="status" className="text-sm text-slate-700">{status.message}</p>}
           {status.kind === 'error' && <p role="alert" className="text-sm text-red-700">{status.message}</p>}
-          {status.kind === 'conflict' && (
+          {conflict && (
             <div role="alert" data-testid="save-conflict" className="space-y-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-              <p>{status.message}</p>
-              {status.serverRevision != null && <p data-testid="conflict-server">The server now has version {status.serverRevision}.{status.changed && status.changed.length > 0 ? ` Settings that differ from your draft: ${status.changed.join(', ')}.` : ''}</p>}
+              <p>{conflict.message}</p>
+              {conflict.serverRevision != null && <p data-testid="conflict-server">The server now has version {conflict.serverRevision}.{conflict.changed && conflict.changed.length > 0 ? ` Settings that differ from your draft: ${conflict.changed.join(', ')}.` : ''}</p>}
+              {conflict.notice && <p data-testid="server-newer-notice" className="font-medium">{conflict.notice}</p>}
+              {reload.phase === 'failed' && <p data-testid="reload-error" className="font-medium text-red-800">{reload.message}</p>}
               <div className="flex flex-wrap gap-2">
-                <button type="button" className="rounded border border-amber-500 px-2 py-1" onClick={reloadServerVersion}>Reload server version (discards your draft)</button>
-                <button type="button" className="rounded border border-amber-500 px-2 py-1" onClick={() => setStatus({ kind: 'idle' })}>Keep editing</button>
+                <button type="button" className="rounded border border-amber-500 px-2 py-1 disabled:opacity-50" onClick={reloadServerVersion} disabled={reloading || saving} aria-busy={reloading}>
+                  {reloading ? 'Reloading server version…' : reload.phase === 'failed' ? 'Retry: reload server version (discards your draft)' : 'Reload server version (discards your draft)'}
+                </button>
               </div>
             </div>
           )}
