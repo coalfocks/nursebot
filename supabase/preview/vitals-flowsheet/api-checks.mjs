@@ -56,6 +56,8 @@ ok('B', 'correction keeps collection timestamp + prior value', corrected && new 
 ok('B', 'original t1 row retained unchanged', (await rawRows()).some((r) => r.id === T1 && Number(r.heart_rate) === 112));
 const conflict = await rpc('emr_vitals_flowsheet_correct', { p_vital_id: T1, p_room_id: 3102, p_base_version: 1, p_values: { heart_rate: 140 } }, SA);
 ok('B', 'stale second correction of t1 -> 409 version_conflict', conflict.status === 409 && /version_conflict/.test(conflict.body?.message ?? ''), `${conflict.status} ${conflict.body?.message}`);
+const wrongBase = await rpc('emr_vitals_flowsheet_correct', { p_vital_id: T3, p_room_id: 3102, p_base_version: 7, p_values: { heart_rate: 140 } }, SA);
+ok('B', 'correction against a base version the row does not have -> 409', wrongBase.status === 409, `${wrongBase.status} ${wrongBase.body?.message}`);
 const early = await rpc('emr_vitals_flowsheet_add', { p_room_id: 3102, p_patient_id: PATIENT, p_collected_at: '2026-12-12T07:00:00Z', p_values: { heart_rate: 100, pain: 0, oxygen_flow_lpm: 0, oxygen_device: 'Room air', oxygen_saturation: 93, temperature: 36.7 } }, SA);
 ok('A', 'add observation at an earlier time allowed', early.status === 200, `${early.status} ${early.body?.message ?? ''}`);
 ok('A', 'earlier observation does not displace latest', selectLatestFlowsheetVitals(await view(ctx.authorB))?.id === T3);
@@ -85,5 +87,13 @@ const legacyFirst = (await legacyRows())[0];
 ok('A', 'BUG REPRODUCED (main path): in-place edit of t2 makes it vitals[0] under main\'s updated_at order', patch.status === 200 && legacyFirst?.id === T2, `legacy[0]=${legacyFirst?.id} ts=${legacyFirst?.timestamp}`);
 ok('A', 'FIX: selector still returns the latest collection time after that edit', selectLatestFlowsheetVitals(await view(ctx.authorB))?.id === late.body?.id);
 await rest(`vital_signs?id=eq.${T2}`, SA, { method: 'PATCH', body: JSON.stringify({ heart_rate: 104 }) }); // restore value
+// D2. stage scope: correcting the stage-A reading in stage A must not leak into stage B (which continues from A)
+const SA_A = '7c000000-0000-4000-8000-0000000000a1';
+const bBefore = hash(await view(ctx.authorB)), nbBefore = hash(await view(ctx.notStartedB));
+const corrA = await rpc('emr_vitals_flowsheet_correct', { p_vital_id: SA_A, p_room_id: 3101, p_base_version: 1, p_values: { heart_rate: 77 } }, SA);
+const aView = await view(ctx.authorA);
+ok('D', 'stage A correction applies in stage A', corrA.status === 200 && aView.some((v) => v.correctsVitalId === SA_A && v.heartRate === 77), `${corrA.status}`);
+const bView = await view(ctx.authorB);
+ok('D', 'stage A correction does not leak into stage B (authoring + not-started attempt, hash)', hash(bView) === bBefore && hash(await view(ctx.notStartedB)) === nbBefore && bView.some((v) => v.id === SA_A && v.heartRate === 88), `${bBefore} -> ${hash(bView)}`);
 fs.writeFileSync(process.env.OUT ?? '/dev/null', JSON.stringify({ before, after, denied, results }, null, 1));
 console.log(`\n${results.filter((r) => r.pass).length}/${results.length} passed`);
