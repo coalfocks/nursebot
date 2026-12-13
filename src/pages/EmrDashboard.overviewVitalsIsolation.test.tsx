@@ -121,6 +121,11 @@ describe('Overview > Edit vitals chart isolation', () => {
     expect(editor()).toBeNull();
 
     selectPatient(PB);
+    // A's in-flight request is aborted when the chart changes (whichever write path was used).
+    const sentSignal = (api.correctFlowsheetVital.mock.calls[0]?.[1] ?? api.addFlowsheetObservation.mock.calls[0]?.[1]) as
+      | { signal?: AbortSignal }
+      | undefined;
+    if (!api.addVitals.mock.calls.length) expect(sentSignal?.signal?.aborted).toBe(true);
     await waitFor(() => expect(spo2()).toBe('98%'));
     openEditor();
     expect(field('O2 Sat').value).toBe('98');
@@ -323,5 +328,61 @@ describe('Overview > Edit vitals chart isolation', () => {
     );
     await waitFor(() => expect(spo2()).toBe('94%'));
     expect(screen.getByRole('button', { name: 'Edit vitals' })).toBeDisabled();
+  });
+
+  it('account change (sign-in as another user) closes the editor and drops a late save for the previous account', async () => {
+    const view = render(
+      <MemoryRouter>
+        <EmrDashboard />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(spo2()).toBe('94%'));
+    const save = deferred<unknown>();
+    api.correctFlowsheetVital.mockImplementation(() => save.promise);
+    openEditor();
+    fireEvent.change(field('O2 Sat'), { target: { value: '96' } });
+    fireEvent.click(within(editor()!).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.correctFlowsheetVital).toHaveBeenCalledTimes(1));
+
+    auth.user = { id: 'sa-2' };
+    auth.profile = { id: 'sa-2', role: 'super_admin' };
+    view.rerender(
+      <MemoryRouter>
+        <EmrDashboard />
+      </MemoryRouter>,
+    );
+    expect(editor()).toBeNull();
+    await waitFor(() => expect(spo2()).toBe('94%'));
+    const listCallsBefore = api.listVitals.mock.calls.length;
+    await act(async () => {
+      applyServerSaveForA();
+      save.resolve(savedResult());
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(screen.queryByTestId('overview-vitals-notice')).toBeNull();
+    expect(editor()).toBeNull();
+    expect(api.listVitals.mock.calls.length).toBe(listCallsBefore);
+  });
+
+  it('Cancel during a save on the same chart: the editor cannot reopen until the save settles, then shows the saved reading', async () => {
+    await renderDashboard();
+    const save = deferred<unknown>();
+    api.correctFlowsheetVital.mockImplementation(() => save.promise);
+    openEditor();
+    fireEvent.change(field('O2 Sat'), { target: { value: '96' } });
+    fireEvent.click(within(editor()!).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.correctFlowsheetVital).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(editor()!).getByRole('button', { name: 'Cancel' }));
+    openEditor();
+    expect(editor()).toBeNull(); // single-flight: no second editor/save while A's save is in flight
+    await act(async () => {
+      applyServerSaveForA();
+      save.resolve(savedResult());
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    await waitFor(() => expect(spo2()).toBe('96%'));
+    openEditor();
+    expect(field('O2 Sat').value).toBe('96');
+    expect(api.correctFlowsheetVital).toHaveBeenCalledTimes(1);
   });
 });
