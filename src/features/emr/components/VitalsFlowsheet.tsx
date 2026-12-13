@@ -1,0 +1,579 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Button } from './ui/Button';
+import { emrApi } from '../lib/api';
+import type { Patient } from '../lib/types';
+import {
+  FLOWSHEET_ROWS,
+  flowsheetCellText,
+  parseFlowsheetCell,
+  selectLatestFlowsheetVitals,
+  type FlowsheetObservation,
+  type FlowsheetRowKey,
+  type FlowsheetValues,
+  formatCollectedAt,
+  flowsheetIsolationKey,
+} from '../lib/vitalFlowsheet';
+import {
+  createPendingVitalWrite,
+  readPendingVitalChart,
+  recheckVitalWrite,
+  saveVitalWithConfirmation,
+  writePendingVital,
+  type PendingVitalWrite,
+  type VitalSaveOutcome,
+} from '../lib/vitalSaveConfirmation';
+import { VitalSaveUnconfirmedNotice, type UnconfirmedSaveState } from './VitalSaveUnconfirmedNotice';
+
+interface VitalsFlowsheetProps {
+  patient: Patient;
+  assignmentId?: string;
+  /** Super Admin authoring view (no learner attempt) for a concrete room. */
+  canEdit: boolean;
+  /** Account identity (auth user id); part of the isolation key, so drafts are cleared when it changes or on sign-out. */
+  accountId?: string | null;
+  onSaved?: () => void;
+}
+
+// Every draft/notice carries the isolation key it was created under; it renders and saves only while that key is current.
+type CellEdit = {
+  key: string;
+  vitalId: string;
+  rowKey: FlowsheetRowKey;
+  baseVersion: number;
+  /** Collection time of the reading being corrected (a correction keeps it exactly). */
+  collectedAt: string;
+  draft: string;
+  error?: string;
+  status: 'editing' | 'saving';
+  /** Sent but not confirmed by a fresh read: draft locked, Recheck (read only) / Retry (same request key). */
+  pending?: PendingVitalWrite;
+  unconfirmed?: UnconfirmedSaveState;
+};
+
+type AddDraft = {
+  key: string;
+  collectedAt: string;
+  values: Partial<Record<FlowsheetRowKey, string>>;
+  error?: string;
+  saving: boolean;
+  pending?: PendingVitalWrite;
+  unconfirmed?: UnconfirmedSaveState;
+};
+
+type Readback = { key: string; kind: 'correction' | 'observation'; vital: FlowsheetObservation };
+type Loaded = { key: string; rows: FlowsheetObservation[] };
+type LoadState = { key: string; status: 'loading' | 'ready' | 'error' | 'start-unavailable'; message?: string };
+
+const isAttemptStartUnavailable = (error: unknown) => (error as { name?: string } | null)?.name === 'AttemptStartUnavailableError';
+
+const cellDraftText = (observation: FlowsheetObservation, key: FlowsheetRowKey): string => {
+  if (key === 'temperatureRaw') {
+    const raw = observation.temperatureRaw ?? observation.temperature;
+    return typeof raw === 'number' ? String(raw) : '';
+  }
+  if (key === 'bloodPressure') {
+    const sys = observation.bloodPressureSystolic;
+    const dia = observation.bloodPressureDiastolic;
+    return typeof sys === 'number' && typeof dia === 'number' ? `${sys}/${dia}` : '';
+  }
+  const text = flowsheetCellText(observation, key);
+  return text ?? '';
+};
+
+export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, onSaved }: VitalsFlowsheetProps) {
+  const roomId = typeof patient.roomId === 'number' ? patient.roomId : null;
+  const editable = canEdit && roomId !== null && !assignmentId;
+  // Chart isolation key: account + patient + room (stage) + attempt.
+  const key = flowsheetIsolationKey({ accountId, patientId: patient.id, roomId, assignmentId });
+  const keyRef = useRef(key);
+  keyRef.current = key; // updated during render so a response arriving before effects run is already stale
+
+  const [data, setData] = useState<Loaded | null>(null);
+  const [loadState, setLoadState] = useState<LoadState>({ key, status: 'loading' });
+  const [editState, setEdit] = useState<CellEdit | null>(null);
+  const [addState, setAddDraft] = useState<AddDraft | null>(null);
+  const [readbackState, setReadback] = useState<Readback | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const loadSeq = useRef(0);
+  const controllerRef = useRef<AbortController | null>(null);
+  const inFlightKey = useRef<string | null>(null);
+
+  // Only state created under the current key is ever rendered or saved.
+  const edit = editState?.key === key ? editState : null;
+  const addDraft = addState?.key === key ? addState : null;
+  const readback = readbackState?.key === key ? readbackState : null;
+  const observations = data?.key === key ? data.rows : [];
+  const status = loadState.key === key ? loadState : { key, status: 'loading' as const };
+
+  const isCurrent = (requestKey: string, signal: AbortSignal) => !signal.aborted && keyRef.current === requestKey;
+
+  const load = useCallback(
+    async (requestKey: string, signal: AbortSignal): Promise<FlowsheetObservation[] | null> => {
+      const seq = ++loadSeq.current;
+      const stale = () => seq !== loadSeq.current || signal.aborted || keyRef.current !== requestKey;
+      try {
+        const rows = await emrApi.listFlowsheetVitals(patient.id, assignmentId, roomId, { signal });
+        if (stale()) return null; // superseded, aborted, or another chart is open now
+        setData({ key: requestKey, rows });
+        setLoadState({ key: requestKey, status: 'ready' });
+        return rows;
+      } catch (error) {
+        if (stale()) return null;
+        if (isAttemptStartUnavailable(error)) {
+          setData(null); // fail closed: no readings without the attempt cutoff
+          setLoadState({ key: requestKey, status: 'start-unavailable' });
+        } else {
+          setLoadState({ key: requestKey, status: 'error', message: error instanceof Error ? error.message : 'Unable to load vitals' });
+        }
+        return null;
+      }
+    },
+    [patient.id, assignmentId, roomId],
+  );
+
+  // Key change (patient, room/stage, attempt, account, sign-out): abort in-flight requests, drop every draft/notice.
+  useEffect(() => {
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    inFlightKey.current = null;
+    setEdit(null);
+    setAddDraft(null);
+    setReadback(null);
+    setExpanded(null);
+    setData(null);
+    setLoadState({ key, status: 'loading' });
+    void load(key, controller.signal);
+    return () => controller.abort();
+  }, [key, load]);
+
+  const retry = () => {
+    const controller = controllerRef.current;
+    if (!controller || controller.signal.aborted) return;
+    setLoadState({ key, status: 'loading' });
+    void load(key, controller.signal);
+  };
+
+  const latest = selectLatestFlowsheetVitals(observations, assignmentId);
+
+  // An unconfirmed save keeps its editor: no other editor may replace it until it is confirmed or explicitly cancelled.
+  const hasUnconfirmed = Boolean(edit?.pending || addDraft?.pending);
+
+  const startEdit = (observation: FlowsheetObservation, rowKey: FlowsheetRowKey) => {
+    if (!editable || inFlightKey.current || hasUnconfirmed) return;
+    setReadback(null);
+    setEdit({
+      key,
+      vitalId: observation.id,
+      rowKey,
+      baseVersion: observation.version ?? 1,
+      collectedAt: observation.timestamp,
+      draft: cellDraftText(observation, rowKey),
+      status: 'editing',
+    });
+  };
+
+  /**
+   * Shared confirm-after-save (lib/vitalSaveConfirmation): 'save' sends exactly one write with the pending request key
+   * (first save or an explicit retry), 'recheck' only re-reads. Success is shown only for a confirmed fresh read.
+   */
+  const confirmWrite = async (
+    requestKey: string,
+    signal: AbortSignal,
+    pending: PendingVitalWrite,
+    op: 'save' | 'recheck',
+  ): Promise<VitalSaveOutcome> => {
+    const deps = {
+      write: writePendingVital,
+      read: (s: AbortSignal) => readPendingVitalChart(pending, s),
+      isCurrent: () => isCurrent(requestKey, signal),
+      signal,
+    };
+    try {
+      return op === 'recheck' ? await recheckVitalWrite(pending, deps) : await saveVitalWithConfirmation(pending, deps);
+    } catch {
+      if (!isCurrent(requestKey, signal)) return { status: 'stale' };
+      return { status: 'unconfirmed', reason: 'The save could not be confirmed.', notRecorded: false, pending };
+    }
+  };
+
+  const showFreshRows = (requestKey: string, rows: FlowsheetObservation[] | undefined) => {
+    if (!rows) return;
+    loadSeq.current += 1; // supersede any older read
+    setData({ key: requestKey, rows });
+    setLoadState({ key: requestKey, status: 'ready' });
+  };
+
+  const runEdit = async (draft: CellEdit, pending: PendingVitalWrite, op: 'save' | 'recheck', signal: AbortSignal) => {
+    const requestKey = draft.key;
+    inFlightKey.current = requestKey;
+    setEdit(
+      draft.unconfirmed
+        ? { ...draft, unconfirmed: { ...draft.unconfirmed, busy: true } }
+        : { ...draft, status: 'saving', error: undefined },
+    );
+    try {
+      const outcome = await confirmWrite(requestKey, signal, pending, op);
+      if (outcome.status === 'stale') return; // late response for another chart: discard
+      if (outcome.status === 'rejected') {
+        setEdit({ ...draft, status: 'editing', pending: undefined, unconfirmed: undefined, error: outcome.message }); // draft kept
+        if (outcome.kind === 'conflict') void load(requestKey, signal);
+        return;
+      }
+      if (outcome.status === 'unconfirmed') {
+        showFreshRows(requestKey, outcome.rows);
+        setEdit({
+          ...draft,
+          status: 'editing',
+          error: undefined,
+          pending: outcome.pending,
+          unconfirmed: { reason: outcome.reason, notRecorded: outcome.notRecorded, busy: false },
+        });
+        return;
+      }
+      showFreshRows(requestKey, outcome.rows);
+      setEdit(null);
+      setReadback({ key: requestKey, kind: 'correction', vital: outcome.row });
+      onSaved?.();
+    } finally {
+      if (inFlightKey.current === requestKey) inFlightKey.current = null;
+    }
+  };
+
+  const saveEdit = async () => {
+    const draft = edit;
+    const signal = controllerRef.current?.signal;
+    if (!draft || roomId === null || inFlightKey.current || !signal) return; // single-flight
+    if (draft.pending) return; // unconfirmed: only Recheck / Retry (same request key)
+    const parsed = parseFlowsheetCell(draft.rowKey, draft.draft);
+    if (parsed.error || !parsed.values) {
+      setEdit({ ...draft, error: parsed.error ?? 'Invalid value' }); // draft kept
+      return;
+    }
+    const pending = createPendingVitalWrite({
+      chartKey: draft.key,
+      patientId: patient.id,
+      roomId,
+      intent: { kind: 'correct', vitalId: draft.vitalId, baseVersion: draft.baseVersion, collectedAt: draft.collectedAt, values: parsed.values },
+    });
+    await runEdit(draft, pending, 'save', signal);
+  };
+
+  const recheckEdit = () => {
+    const draft = edit;
+    const signal = controllerRef.current?.signal;
+    if (!draft?.pending || inFlightKey.current || !signal) return;
+    void runEdit(draft, draft.pending, 'recheck', signal);
+  };
+
+  const retryEdit = () => {
+    const draft = edit;
+    const signal = controllerRef.current?.signal;
+    if (!draft?.pending || !draft.unconfirmed?.notRecorded || inFlightKey.current || !signal) return;
+    void runEdit(draft, draft.pending, 'save', signal); // same pending = same request key: cannot duplicate
+  };
+
+  const openAdd = () => {
+    if (!editable || inFlightKey.current || hasUnconfirmed) return;
+    setReadback(null);
+    setEdit(null);
+    setAddDraft({ key, collectedAt: '', values: {}, saving: false });
+  };
+
+  const saveAdd = async () => {
+    const draft = addDraft;
+    const signal = controllerRef.current?.signal;
+    if (!draft || roomId === null || inFlightKey.current || !signal) return;
+    if (draft.pending) return; // unconfirmed: only Recheck / Retry
+    const collectedMs = new Date(draft.collectedAt).getTime();
+    if (!draft.collectedAt || !Number.isFinite(collectedMs)) {
+      setAddDraft({ ...draft, error: 'Collection time is required (ISO, e.g. 2026-12-13T10:15:00Z).' });
+      return;
+    }
+    const values: FlowsheetValues = {};
+    for (const row of FLOWSHEET_ROWS) {
+      const raw = draft.values[row.key];
+      if (raw === undefined || raw.trim() === '') continue;
+      const parsed = parseFlowsheetCell(row.key, raw);
+      if (parsed.error || !parsed.values) {
+        setAddDraft({ ...draft, error: `${row.label}: ${parsed.error}` });
+        return;
+      }
+      Object.assign(values, parsed.values);
+    }
+    if (!Object.keys(values).length) {
+      setAddDraft({ ...draft, error: 'Enter at least one reading.' });
+      return;
+    }
+    const pending = createPendingVitalWrite({
+      chartKey: draft.key,
+      patientId: patient.id,
+      roomId,
+      intent: { kind: 'add', collectedAt: draft.collectedAt.trim(), values },
+    });
+    await runAdd(draft, pending, 'save', signal);
+  };
+
+  const runAdd = async (draft: AddDraft, pending: PendingVitalWrite, op: 'save' | 'recheck', signal: AbortSignal) => {
+    const requestKey = draft.key;
+    inFlightKey.current = requestKey;
+    setAddDraft(
+      draft.unconfirmed ? { ...draft, unconfirmed: { ...draft.unconfirmed, busy: true } } : { ...draft, saving: true, error: undefined },
+    );
+    try {
+      const outcome = await confirmWrite(requestKey, signal, pending, op);
+      if (outcome.status === 'stale') return; // late response for another chart: discard
+      if (outcome.status === 'rejected') {
+        setAddDraft({ ...draft, saving: false, pending: undefined, unconfirmed: undefined, error: outcome.message });
+        return;
+      }
+      if (outcome.status === 'unconfirmed') {
+        showFreshRows(requestKey, outcome.rows);
+        setAddDraft({
+          ...draft,
+          saving: false,
+          error: undefined,
+          pending: outcome.pending,
+          unconfirmed: { reason: outcome.reason, notRecorded: outcome.notRecorded, busy: false },
+        });
+        return;
+      }
+      showFreshRows(requestKey, outcome.rows);
+      setAddDraft(null);
+      setReadback({ key: requestKey, kind: 'observation', vital: outcome.row });
+      onSaved?.();
+    } finally {
+      if (inFlightKey.current === requestKey) inFlightKey.current = null;
+    }
+  };
+
+  const recheckAdd = () => {
+    const draft = addDraft;
+    const signal = controllerRef.current?.signal;
+    if (!draft?.pending || inFlightKey.current || !signal) return;
+    void runAdd(draft, draft.pending, 'recheck', signal);
+  };
+
+  const retryAdd = () => {
+    const draft = addDraft;
+    const signal = controllerRef.current?.signal;
+    if (!draft?.pending || !draft.unconfirmed?.notRecorded || inFlightKey.current || !signal) return;
+    void runAdd(draft, draft.pending, 'save', signal); // same request key
+  };
+
+  if (status.status === 'loading') return <p className="text-sm text-muted-foreground">Loading flowsheet…</p>;
+
+  if (status.status === 'start-unavailable') {
+    return (
+      <div role="alert" data-testid="flowsheet-start-unavailable" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm">
+        <p className="font-medium">Couldn&apos;t load attempt start time.</p>
+        <p className="text-xs text-muted-foreground">
+          Readings are hidden until it loads, so no edit made after this attempt started can be shown by mistake.
+        </p>
+        <Button size="sm" className="mt-2" onClick={retry} data-testid="flowsheet-retry">
+          Retry
+        </Button>
+      </div>
+    );
+  }
+
+
+  return (
+    <div className="space-y-3" data-testid="vitals-flowsheet">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground">
+          Times are collection times (UTC), oldest → newest. {editable ? 'Click a cell to correct that reading.' : null}
+        </p>
+        {editable && (
+          <Button size="sm" onClick={openAdd} data-testid="flowsheet-add-observation">
+            + Add observation
+          </Button>
+        )}
+      </div>
+      {status.status === 'error' && (
+        <div role="alert" className="flex items-center gap-2 text-sm text-red-600">
+          <span>{status.message ?? 'Unable to load vitals'}</span>
+          <Button size="sm" variant="outline" onClick={retry}>
+            Retry
+          </Button>
+        </div>
+      )}
+      {readback && (
+        <div role="status" data-testid="flowsheet-readback" className="rounded border border-green-300 bg-green-50 p-2 text-sm">
+          <strong>Saved</strong> ({readback.kind === 'correction' ? 'correction' : 'new observation'}) — collected{' '}
+          <span title={readback.vital.timestamp}>{formatCollectedAt(readback.vital.timestamp)}</span> · version {readback.vital.version ?? 1} · edited by{' '}
+          {readback.vital.editedBy ?? 'unknown'} at {readback.vital.effectiveFrom ?? readback.vital.createdAt ?? '—'}
+          <div className="mt-1 text-xs">
+            {FLOWSHEET_ROWS.map((row) => {
+              const text = flowsheetCellText(readback.vital, row.key);
+              return text === null ? null : (
+                <span key={row.key} className="mr-3">
+                  {row.label}: <span data-testid={`readback-${row.key}`}>{text}</span>
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {observations.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No vitals documented.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="min-w-full border text-sm" data-testid="flowsheet-grid">
+            <thead>
+              <tr>
+                <th className="sticky left-0 border bg-gray-50 px-2 py-1 text-left">Vital</th>
+                {observations.map((observation) => (
+                  <th
+                    key={observation.id}
+                    className={`border px-2 py-1 text-left font-medium ${latest?.id === observation.id ? 'bg-blue-50' : 'bg-gray-50'}`}
+                    data-testid="flowsheet-time-column"
+                    data-collected-at={observation.timestamp}
+                    title={observation.timestamp}
+                  >
+                    {formatCollectedAt(observation.timestamp)}
+                    {latest?.id === observation.id && <span className="ml-1 text-xs text-blue-700">(latest)</span>}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {FLOWSHEET_ROWS.map((row) => (
+                <tr key={row.key} data-testid={`flowsheet-row-${row.key}`}>
+                  <th className="sticky left-0 border bg-white px-2 py-1 text-left font-normal">
+                    {row.label}
+                    {row.unit && <span className="ml-1 text-xs text-muted-foreground">{row.unit}</span>}
+                  </th>
+                  {observations.map((observation) => {
+                    const text = flowsheetCellText(observation, row.key);
+                    const isEditing = !!edit && edit.rowKey === row.key && (edit.vitalId === observation.id || observation.previous.some((p) => p.id === edit.vitalId)); // conflict reload: keep draft on the new head
+                    const previous = observation.previous[0];
+                    const previousText = previous ? flowsheetCellText(previous, row.key) : null;
+                    const changed = editable && observation.corrected && previous && previousText !== text;
+                    const cellId = `${observation.id}:${row.key}`;
+                    return (
+                      <td key={observation.id} className="border px-2 py-1 align-top" data-testid={`cell-${row.key}`}>
+                        {isEditing ? (
+                          <div className="space-y-1">
+                            <input
+                              aria-label={`Correct ${row.label}`}
+                              className="w-24 rounded border px-1"
+                              value={edit.draft}
+                              disabled={edit.status === 'saving' || !!edit.pending}
+                              onChange={(event) => setEdit({ ...edit, draft: event.target.value, error: undefined })}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter' && !edit.pending) void saveEdit();
+                                if (event.key === 'Escape') setEdit(null);
+                              }}
+                            />
+                            <div className="flex gap-1">
+                              <Button size="sm" onClick={() => void saveEdit()} disabled={edit.status === 'saving' || !!edit.pending}>
+                                {edit.status === 'saving' ? 'Saving…' : 'Save correction'}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setEdit(null)}
+                                disabled={edit.status === 'saving' || !!edit.unconfirmed?.busy}
+                              >
+                                Cancel
+                              </Button>
+                            </div>
+                            {edit.error && <p role="alert" className="text-xs text-red-600">{edit.error}</p>}
+                            {edit.unconfirmed && (
+                              <VitalSaveUnconfirmedNotice state={edit.unconfirmed} onRecheck={recheckEdit} onRetry={retryEdit} />
+                            )}
+                          </div>
+                        ) : editable ? (
+                          <button
+                            type="button"
+                            className="w-full text-left hover:bg-yellow-50"
+                            onClick={() => startEdit(observation, row.key)}
+                            aria-label={`Correct ${row.label} at ${observation.timestamp}`}
+                          >
+                            <span data-testid="cell-value">{text ?? '—'}</span>
+                            {changed && (
+                              <span
+                                className="ml-1 cursor-help text-xs text-amber-700"
+                                data-testid="correction-marker"
+                                title={`Corrected (v${observation.version}) by ${observation.editedBy ?? 'unknown'} at ${observation.effectiveFrom ?? '—'}. Previous: ${previousText ?? 'not documented'}`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setExpanded(expanded === cellId ? null : cellId);
+                                }}
+                              >
+                                ✎
+                              </span>
+                            )}
+                          </button>
+                        ) : (
+                          <span data-testid="cell-value">{text ?? '—'}</span>
+                        )}
+                        {changed && expanded === cellId && (
+                          <div className="mt-1 text-xs text-muted-foreground" data-testid="correction-history">
+                            Previous: {previousText ?? 'not documented'} · corrected by {observation.editedBy ?? 'unknown'} at{' '}
+                            {observation.effectiveFrom ?? '—'} · v{observation.version ?? 1}
+                          </div>
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {addDraft && (
+        <div role="dialog" aria-label="Add observation" className="rounded border border-blue-300 bg-blue-50 p-3" data-testid="add-observation-dialog">
+          <h4 className="mb-2 font-semibold">Add observation (new collection time)</h4>
+          <p className="mb-2 text-xs text-muted-foreground">
+            Creates a new reading/column. Existing readings are not changed. Applies to attempts started after saving.
+          </p>
+          <label className="mb-2 block text-sm">
+            Collection time (ISO 8601, UTC recommended)
+            <input
+              aria-label="Collection time"
+              className="ml-2 w-64 rounded border px-1"
+              placeholder="2026-12-13T10:15:00Z"
+              value={addDraft.collectedAt}
+              disabled={addDraft.saving || !!addDraft.pending}
+              onChange={(event) => setAddDraft({ ...addDraft, collectedAt: event.target.value, error: undefined })}
+            />
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            {FLOWSHEET_ROWS.map((row) => (
+              <label key={row.key} className="text-sm">
+                {row.label} {row.unit && <span className="text-xs text-muted-foreground">({row.unit})</span>}
+                <input
+                  aria-label={`New ${row.label}`}
+                  className="ml-2 w-28 rounded border px-1"
+                  placeholder={row.key === 'bloodPressure' ? '120/80' : row.key === 'oxygenDevice' ? 'Nasal cannula' : ''}
+                  value={addDraft.values[row.key] ?? ''}
+                  disabled={addDraft.saving || !!addDraft.pending}
+                  onChange={(event) =>
+                    setAddDraft({ ...addDraft, values: { ...addDraft.values, [row.key]: event.target.value }, error: undefined })
+                  }
+                />
+              </label>
+            ))}
+          </div>
+          {addDraft.error && <p role="alert" className="mt-2 text-sm text-red-600">{addDraft.error}</p>}
+          {addDraft.unconfirmed && (
+            <div className="mt-2">
+              <VitalSaveUnconfirmedNotice state={addDraft.unconfirmed} onRecheck={recheckAdd} onRetry={retryAdd} />
+            </div>
+          )}
+          <div className="mt-3 flex gap-2">
+            <Button size="sm" onClick={() => void saveAdd()} disabled={addDraft.saving || !!addDraft.pending}>
+              {addDraft.saving ? 'Saving…' : 'Save new observation'}
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setAddDraft(null)} disabled={addDraft.saving || !!addDraft.unconfirmed?.busy}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

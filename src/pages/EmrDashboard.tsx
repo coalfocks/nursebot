@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, FileText, TestTube, Pill, Calendar, User, Droplets, Plus, Edit } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import type {
@@ -14,6 +14,19 @@ import { PatientSidebar } from '../features/emr/components/PatientSidebar';
 import { ClinicalNotes } from '../features/emr/components/ClinicalNotes';
 import { LabResults } from '../features/emr/components/LabResults';
 import { VitalSignsComponent } from '../features/emr/components/VitalSigns';
+import { formatVitalValue, selectLatestVitals, sortVitalsLatestFirst } from '../features/emr/lib/vitalSelection';
+import {
+  createPendingVitalWrite,
+  readPendingVitalChart,
+  recheckVitalWrite,
+  saveVitalWithConfirmation,
+  writePendingVital,
+  type PendingVitalWrite,
+  type VitalSaveOutcome,
+} from '../features/emr/lib/vitalSaveConfirmation';
+import { VitalSaveUnconfirmedNotice, type UnconfirmedSaveState } from '../features/emr/components/VitalSaveUnconfirmedNotice';
+import { dataTableUpdateToCorrectionValues, flowsheetIsolationKey } from '../features/emr/lib/vitalFlowsheet';
+import { buildVitalUpdate, validateVitalEditValues, vitalToEditValues, type VitalEditValues } from '../features/emr/lib/vitalEdit';
 import { OrdersManagement } from '../features/emr/components/OrdersManagement';
 import { MedicationAdministrationRecord } from '../features/emr/components/MedicationAdministrationRecord';
 import { ImagingStudies } from '../features/emr/components/ImagingStudies';
@@ -37,6 +50,19 @@ import { normalizeTemperatureC } from '../features/emr/lib/temperature';
 import { testUserAssignmentRpcArgs, type AssignmentCreateRow } from '../lib/assignmentCreation';
 import { ageFromDateOfBirth } from '../lib/patientAge';
 
+type OverviewVitalsEditor = {
+  id: number;
+  key: string;
+  /** The reading being corrected (null = none documented yet: saving adds a new observation). */
+  original: VitalSigns | null;
+  values: VitalEditValues;
+  errors: string[];
+  saving: boolean;
+  /** Sent but not confirmed by a fresh read: draft locked, Recheck (read only) / Retry (same request key). */
+  pending?: PendingVitalWrite;
+  unconfirmed?: UnconfirmedSaveState;
+};
+
 type GeneratedRpcResult = { data: unknown; error: { code?: string; message?: string } | null };
 const callGeneratedRpc = (name: string, args: Record<string, unknown>) =>
   (supabase as unknown as { rpc: (rpcName: string, rpcArgs: Record<string, unknown>) => Promise<GeneratedRpcResult> }).rpc(name, args);
@@ -58,9 +84,10 @@ export default function EmrDashboard() {
     {},
   );
   const [modalContent, setModalContent] = useState<{ type: 'image' | 'text'; content: string; title: string } | null>(null);
-  const [overviewVitals, setOverviewVitals] = useState<VitalSigns | null>(null);
-  const [showVitalsModal, setShowVitalsModal] = useState(false);
-  const [vitalsForm, setVitalsForm] = useState<Partial<VitalSigns>>({});
+  // Overview vitals + its editor carry the chart isolation key they were created under (same key as the flowsheet).
+  const [overviewVitalsState, setOverviewVitals] = useState<{ key: string; vital: VitalSigns | null } | null>(null);
+  const [vitalsEditorState, setVitalsEditor] = useState<OverviewVitalsEditor | null>(null);
+  const [vitalsNoticeState, setVitalsNotice] = useState<{ key: string; text: string } | null>(null);
   // The tab the learner clicked (null until they click). What actually shows is resolved below, once Monitoring's availability is known.
   const [userTab, setActiveTab] = useState<string | null>(null);
   const [derivedAssignmentId, setDerivedAssignmentId] = useState<string | undefined>(undefined);
@@ -92,6 +119,25 @@ export default function EmrDashboard() {
     `${selectedPatient?.id ?? 'none'}:${selectedPatient?.roomId ?? 'none'}:${effectiveAssignmentId ?? 'none'}`,
   );
   const { capture: capturePatientRequest, isCurrent: isCurrentPatientRequest } = patientRequest;
+  // Chart isolation key for Overview vitals: account + patient + room (stage) + attempt, shared with the flowsheet.
+  const accountId = user?.id ?? profile?.id ?? null;
+  const vitalsKey = flowsheetIsolationKey({
+    accountId,
+    patientId: selectedPatient?.id ?? '',
+    roomId: selectedPatient?.roomId ?? null,
+    assignmentId: effectiveAssignmentId ?? null,
+  });
+  const vitalsKeyRef = useRef(vitalsKey);
+  vitalsKeyRef.current = vitalsKey; // updated during render so a response arriving before effects run is already stale
+  const vitalsControllerRef = useRef<AbortController | null>(null);
+  const vitalsInFlightKey = useRef<string | null>(null);
+  const vitalsEditorSeq = useRef(0);
+  const overviewVitals = overviewVitalsState?.key === vitalsKey ? overviewVitalsState.vital : null;
+  const vitalsEditor = vitalsEditorState?.key === vitalsKey ? vitalsEditorState : null;
+  const vitalsNotice = vitalsNoticeState?.key === vitalsKey ? vitalsNoticeState.text : null;
+  // Super Admin authoring of one concrete room (no learner attempt); writes go through the audited flowsheet RPCs.
+  const overviewVitalsEditable = isSuperAdmin(profile) && typeof selectedPatient?.roomId === 'number' && !effectiveAssignmentId;
+  const isCurrentVitals = (requestKey: string, signal: AbortSignal) => !signal.aborted && vitalsKeyRef.current === requestKey;
   const [showMedModal, setShowMedModal] = useState(false);
   const [medForm, setMedForm] = useState({
     name: '',
@@ -279,8 +325,6 @@ export default function EmrDashboard() {
     const request = capturePatientRequest();
     setRoomMeta(null);
     setMedicationOrders([]);
-    setOverviewVitals(null);
-    setVitalsForm({});
     setBaselineEditForm({
       firstName: selectedPatient.firstName,
       lastName: selectedPatient.lastName,
@@ -322,25 +366,36 @@ export default function EmrDashboard() {
       if (!isCurrentPatientRequest(request)) return;
       const meds = orders.filter((order) => order.category === 'Medication' && order.status === 'Active');
       setMedicationOrders(meds);
-      const vitals = await emrApi.listVitals(selectedPatient.id, effectiveAssignmentId, selectedPatient.roomId ?? null);
-      if (!isCurrentPatientRequest(request)) return;
-      if (vitals.length) {
-        setOverviewVitals(vitals[0]);
-        setVitalsForm({
-          temperature: vitals[0].temperature,
-          bloodPressureSystolic: vitals[0].bloodPressureSystolic,
-          bloodPressureDiastolic: vitals[0].bloodPressureDiastolic,
-          heartRate: vitals[0].heartRate,
-          respiratoryRate: vitals[0].respiratoryRate,
-          oxygenSaturation: vitals[0].oxygenSaturation,
-          pain: vitals[0].pain,
-        });
-      } else {
-        setOverviewVitals(null);
-        setVitalsForm({});
-      }
     })();
   }, [selectedPatient, effectiveAssignmentId, capturePatientRequest, isCurrentPatientRequest]);
+
+  const selectedPatientId = selectedPatient?.id ?? null;
+  const selectedRoomId = selectedPatient?.roomId ?? null;
+  /** Latest Overview reading for one chart; dropped unless that chart (key) is still the one open. */
+  const loadOverviewVitals = useCallback(
+    async (requestKey: string, signal: AbortSignal): Promise<VitalSigns | null | undefined> => {
+      if (!selectedPatientId) return undefined;
+      const vitals = await emrApi.listVitals(selectedPatientId, effectiveAssignmentId, selectedRoomId);
+      if (signal.aborted || vitalsKeyRef.current !== requestKey) return undefined; // late read for another chart
+      const latest = selectLatestVitals(vitals, effectiveAssignmentId) ?? null;
+      setOverviewVitals({ key: requestKey, vital: latest });
+      return latest;
+    },
+    [selectedPatientId, selectedRoomId, effectiveAssignmentId],
+  );
+
+  // Key change (patient, room/stage, attempt, account, sign-out): abort in-flight vitals requests, close the editor,
+  // drop its draft and any notice, then read the new chart.
+  useEffect(() => {
+    const controller = new AbortController();
+    vitalsControllerRef.current = controller;
+    vitalsInFlightKey.current = null;
+    setVitalsEditor(null);
+    setVitalsNotice(null);
+    setOverviewVitals(null);
+    void loadOverviewVitals(vitalsKey, controller.signal);
+    return () => controller.abort();
+  }, [vitalsKey, loadOverviewVitals]);
 
   useEffect(() => {
     if (!selectedPatient || !user || forceBaseline) {
@@ -527,13 +582,17 @@ export default function EmrDashboard() {
     setCustomSectionErrors({});
     const filtered = normalized.filter((section) => section.title && section.content);
 
-    const updated = await emrApi.updatePatientCustomSections(selectedPatient.id, filtered);
+    const request = capturePatientRequest();
+    const patientId = selectedPatient.id;
+    const updated = await emrApi.updatePatientCustomSections(patientId, filtered);
     if (updated) {
-      setSelectedPatient({ ...selectedPatient, customOverviewSections: updated });
+      // By id: a late save for patient A must not re-select A (or overwrite B) if B is open now.
+      setSelectedPatient((prev) => (prev?.id === patientId ? { ...prev, customOverviewSections: updated } : prev));
       setPatients((prev) =>
-        prev.map((p) => (p.id === selectedPatient.id ? { ...p, customOverviewSections: updated } : p)),
+        prev.map((p) => (p.id === patientId ? { ...p, customOverviewSections: updated } : p)),
       );
     }
+    if (!isCurrentPatientRequest(request)) return;
     setIsEditingCustomSections(false);
   };
 
@@ -555,11 +614,13 @@ export default function EmrDashboard() {
     const extension = file.name.split('.').pop() || 'png';
     const safeExtension = extension.replace(/[^a-zA-Z0-9]/g, '') || 'png';
     const path = `overview/${selectedPatient.id}/${sectionId}-${Date.now()}.${safeExtension}`;
+    const request = capturePatientRequest();
 
     const { error: uploadError } = await supabase
       .storage
       .from('imaging_studies')
       .upload(path, file, { contentType: file.type });
+    if (!isCurrentPatientRequest(request)) return; // late upload for another chart: never into this chart's draft
 
     if (uploadError) {
       console.error('Failed to upload overview image', uploadError);
@@ -584,44 +645,143 @@ export default function EmrDashboard() {
     setImageUploadState((prev) => ({ ...prev, [sectionId]: { uploading: false } }));
   };
 
+  const openVitalsEditor = () => {
+    if (!overviewVitalsEditable || vitalsInFlightKey.current || vitalsEditor?.pending) return;
+    setVitalsNotice(null);
+    vitalsEditorSeq.current += 1;
+    setVitalsEditor({
+      id: vitalsEditorSeq.current,
+      key: vitalsKey,
+      original: overviewVitals,
+      values: overviewVitals ? vitalToEditValues(overviewVitals) : {},
+      errors: [],
+      saving: false,
+    });
+  };
+
+  const setVitalsEditorValue = (field: keyof VitalEditValues, value: string) =>
+    setVitalsEditor((prev) =>
+      prev && prev.key === vitalsKeyRef.current && !prev.pending ? { ...prev, values: { ...prev.values, [field]: value }, errors: [] } : prev,
+    );
+
+  // Cancel closes the editor only; a save already sent may still complete server-side and is then shown on this chart.
+  const cancelVitalsEditor = () => setVitalsEditor(null);
+
+  /**
+   * Overview "Edit vitals" (Super Admin): the same audited, prospective, exact-room path as the flowsheet —
+   * a correction (new version, prior value kept) of the latest reading, or a new observation when none exists —
+   * through the shared confirm-after-save (lib/vitalSaveConfirmation): "saved" only after a fresh read of this chart
+   * shows the returned row/version with exactly the submitted values; otherwise the editor stays open with Recheck.
+   * After every await the response is dropped unless the same chart (account/patient/room/attempt) is still open.
+   */
   const handleSaveVitals = async () => {
-    if (!selectedPatient) return;
-    const roomIdForScope =
-      !forceBaseline && typeof selectedPatient.roomId === 'number' ? selectedPatient.roomId : null;
-    const basePayload: VitalSigns = {
-      id: crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(),
-      patientId: selectedPatient.id,
-      assignmentId: forceBaseline ? null : assignmentId ?? null,
-      roomId: forceBaseline ? null : roomIdForScope,
-      overrideScope: forceBaseline ? 'baseline' : undefined,
-      timestamp: new Date().toISOString(),
-      temperature: vitalsForm.temperature ? Number(vitalsForm.temperature) : undefined,
-      bloodPressureSystolic: vitalsForm.bloodPressureSystolic ? Number(vitalsForm.bloodPressureSystolic) : undefined,
-      bloodPressureDiastolic: vitalsForm.bloodPressureDiastolic ? Number(vitalsForm.bloodPressureDiastolic) : undefined,
-      heartRate: vitalsForm.heartRate ? Number(vitalsForm.heartRate) : undefined,
-      respiratoryRate: vitalsForm.respiratoryRate ? Number(vitalsForm.respiratoryRate) : undefined,
-      oxygenSaturation: vitalsForm.oxygenSaturation ? Number(vitalsForm.oxygenSaturation) : undefined,
-      pain: vitalsForm.pain ? Number(vitalsForm.pain) : undefined,
-    };
-    await emrApi.addVitals([basePayload], forceBaseline ? null : roomIdForScope);
-    // Refresh vitals using the same parameters as initial load
-    const vitals = await emrApi.listVitals(selectedPatient.id, effectiveAssignmentId, selectedPatient.roomId ?? null);
-    if (vitals.length) {
-      setOverviewVitals(vitals[0]);
-      setVitalsForm({
-        temperature: vitals[0].temperature,
-        bloodPressureSystolic: vitals[0].bloodPressureSystolic,
-        bloodPressureDiastolic: vitals[0].bloodPressureDiastolic,
-        heartRate: vitals[0].heartRate,
-        respiratoryRate: vitals[0].respiratoryRate,
-        oxygenSaturation: vitals[0].oxygenSaturation,
-        pain: vitals[0].pain,
-      });
-    } else {
-      setOverviewVitals(null);
-      setVitalsForm({});
+    const draft = vitalsEditor;
+    const signal = vitalsControllerRef.current?.signal;
+    const patientId = selectedPatient?.id;
+    const roomId = selectedPatient?.roomId;
+    if (!draft || !signal || !patientId || typeof roomId !== 'number' || !overviewVitalsEditable) return;
+    if (vitalsInFlightKey.current || draft.saving || draft.pending) return; // single-flight; unconfirmed: Recheck/Retry only
+    const requestKey = draft.key;
+    if (!isCurrentVitals(requestKey, signal)) return;
+    const errors = validateVitalEditValues(draft.values);
+    if (errors.length) {
+      setVitalsEditor({ ...draft, errors }); // draft kept
+      return;
     }
-    setShowVitalsModal(false);
+    const values = dataTableUpdateToCorrectionValues(
+      buildVitalUpdate(draft.original ?? ({ id: '', patientId } as VitalSigns), draft.values),
+    );
+    if (!Object.keys(values).length) {
+      setVitalsEditor({ ...draft, errors: ['No changes to save.'] });
+      return;
+    }
+    const pending = createPendingVitalWrite({
+      chartKey: requestKey,
+      patientId,
+      roomId,
+      intent: draft.original
+        ? { kind: 'correct', vitalId: draft.original.id, baseVersion: draft.original.version ?? 1, collectedAt: draft.original.timestamp, values }
+        : { kind: 'add', collectedAt: new Date().toISOString(), values },
+    });
+    await runVitalsWrite(draft, pending, 'save', signal);
+  };
+
+  const runVitalsWrite = async (draft: OverviewVitalsEditor, pending: PendingVitalWrite, op: 'save' | 'recheck', signal: AbortSignal) => {
+    const requestKey = draft.key;
+    const sameEditor = (prev: OverviewVitalsEditor | null) => !!prev && prev.key === requestKey && prev.id === draft.id;
+    const isCurrent = () => isCurrentVitals(requestKey, signal);
+    vitalsInFlightKey.current = requestKey;
+    setVitalsEditor(
+      draft.unconfirmed ? { ...draft, unconfirmed: { ...draft.unconfirmed, busy: true } } : { ...draft, saving: true, errors: [] },
+    );
+    const showRows = (rows?: VitalSigns[]) => {
+      if (rows) setOverviewVitals({ key: requestKey, vital: selectLatestVitals(sortVitalsLatestFirst(rows), effectiveAssignmentId) ?? null });
+    };
+    try {
+      const deps = { write: writePendingVital, read: (s: AbortSignal) => readPendingVitalChart(pending, s), isCurrent, signal };
+      let outcome: VitalSaveOutcome;
+      try {
+        outcome = op === 'recheck' ? await recheckVitalWrite(pending, deps) : await saveVitalWithConfirmation(pending, deps);
+      } catch {
+        outcome = isCurrent()
+          ? { status: 'unconfirmed', reason: 'The save could not be confirmed.', notRecorded: false, pending }
+          : { status: 'stale' };
+      }
+      if (outcome.status === 'stale') return; // late response for another chart: discard
+      if (outcome.status === 'rejected') {
+        setVitalsEditor((prev) =>
+          sameEditor(prev) ? { ...prev!, saving: false, pending: undefined, unconfirmed: undefined, errors: [outcome.message] } : prev,
+        ); // draft kept
+        if (outcome.kind === 'conflict') {
+          const latest = await loadOverviewVitals(requestKey, signal);
+          if (!isCurrent()) return;
+          // Keep the draft, now based on the reading that is current on the server.
+          if (latest !== undefined) setVitalsEditor((prev) => (sameEditor(prev) ? { ...prev!, original: latest } : prev));
+        }
+        return;
+      }
+      if (outcome.status === 'unconfirmed') {
+        showRows(outcome.rows); // what the server has now (e.g. still the old reading)
+        // Cancelled while saving: reopen with the draft rather than silently losing an unconfirmed write.
+        setVitalsEditor((prev) =>
+          sameEditor(prev) || prev === null
+            ? {
+                ...(prev ?? draft),
+                saving: false,
+                errors: [],
+                pending: outcome.pending,
+                unconfirmed: { reason: outcome.reason, notRecorded: outcome.notRecorded, busy: false },
+              }
+            : prev,
+        );
+        return;
+      }
+      showRows(outcome.rows); // readback from the confirming server read, not local state
+      setVitalsEditor((prev) => (sameEditor(prev) ? null : prev));
+      setVitalsNotice({
+        key: requestKey,
+        text:
+          pending.intent.kind === 'correct'
+            ? `Correction saved (version ${outcome.row.version ?? 1}); applies to attempts started from now on.`
+            : 'Observation added; applies to attempts started from now on.',
+      });
+    } finally {
+      if (vitalsInFlightKey.current === requestKey) vitalsInFlightKey.current = null;
+    }
+  };
+
+  const recheckVitals = () => {
+    const draft = vitalsEditor;
+    const signal = vitalsControllerRef.current?.signal;
+    if (!draft?.pending || vitalsInFlightKey.current || !signal) return;
+    void runVitalsWrite(draft, draft.pending, 'recheck', signal);
+  };
+
+  const retryVitals = () => {
+    const draft = vitalsEditor;
+    const signal = vitalsControllerRef.current?.signal;
+    if (!draft?.pending || !draft.unconfirmed?.notRecorded || vitalsInFlightKey.current || !signal) return;
+    void runVitalsWrite(draft, draft.pending, 'save', signal); // same request key: cannot duplicate
   };
 
   const content = selectedPatient ? (
@@ -761,33 +921,63 @@ export default function EmrDashboard() {
                   </CardHeader>
                   <CardContent>
                     <div className="space-y-2">
+                      <div className="flex justify-between" data-testid="overview-vitals-collected">
+                        <span className="text-sm text-muted-foreground">Collected</span>
+                        <span className="text-sm font-medium" title={overviewVitals?.timestamp ?? undefined}>
+                          {overviewVitals?.timestamp ? new Date(overviewVitals.timestamp).toLocaleString() : '—'}
+                        </span>
+                      </div>
                       <div className="flex justify-between">
                         <span className="text-sm text-muted-foreground">Temperature</span>
-                        <span className="text-sm font-medium">
-                          {overviewVitals?.temperature ? `${normalizeTemperatureC(overviewVitals.temperature)}°C` : '—'}
+                        <span className="text-sm font-medium" data-testid="overview-vitals-temperature">
+                          {typeof overviewVitals?.temperature === 'number' ? `${normalizeTemperatureC(overviewVitals.temperature)}°C` : '—'}
                         </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-sm text-muted-foreground">Blood Pressure</span>
-                        <span className="text-sm font-medium">
-                          {overviewVitals?.bloodPressureSystolic ?? '—'}/{overviewVitals?.bloodPressureDiastolic ?? '—'}
+                        <span className="text-sm font-medium" data-testid="overview-vitals-bp">
+                          {formatVitalValue(overviewVitals?.bloodPressureSystolic)}/{formatVitalValue(overviewVitals?.bloodPressureDiastolic)}
                         </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-sm text-muted-foreground">Heart Rate</span>
-                        <span className="text-sm font-medium">
-                          {overviewVitals?.heartRate ?? '—'} bpm
+                        <span className="text-sm font-medium" data-testid="overview-vitals-hr">
+                          {formatVitalValue(overviewVitals?.heartRate)} bpm
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-sm text-muted-foreground">Resp Rate</span>
+                        <span className="text-sm font-medium" data-testid="overview-vitals-rr">
+                          {formatVitalValue(overviewVitals?.respiratoryRate)} /min
                         </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-sm text-muted-foreground">O2 Sat</span>
-                        <span className="text-sm font-medium">
-                          {overviewVitals?.oxygenSaturation ?? '—'}%
+                        <span className="text-sm font-medium" data-testid="overview-vitals-spo2">
+                          {formatVitalValue(overviewVitals?.oxygenSaturation)}%
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-sm text-muted-foreground">Pain</span>
+                        <span className="text-sm font-medium" data-testid="overview-vitals-pain">
+                          {formatVitalValue(overviewVitals?.pain)}/10
                         </span>
                       </div>
                     </div>
+                    {vitalsNotice && (
+                      <p role="status" data-testid="overview-vitals-notice" className="mt-2 text-xs text-green-700">
+                        {vitalsNotice}
+                      </p>
+                    )}
                     {isSuperAdmin(profile) && (
-                      <Button size="sm" className="mt-3" variant="outline" onClick={() => setShowVitalsModal(true)}>
+                      <Button
+                        size="sm"
+                        className="mt-3"
+                        variant="outline"
+                        onClick={openVitalsEditor}
+                        disabled={!overviewVitalsEditable}
+                        title={overviewVitalsEditable ? undefined : 'Vitals can be edited for a room-linked patient only.'}
+                      >
                         Edit vitals
                       </Button>
                     )}
@@ -984,6 +1174,7 @@ export default function EmrDashboard() {
                           variant="outline"
                           onClick={async () => {
                             if (!selectedPatient) return;
+                            const basePatient = selectedPatient;
                             const updated = await emrApi.updatePatient(selectedPatient.id, {
                               firstName: baselineEditForm.firstName || selectedPatient.firstName,
                               lastName: baselineEditForm.lastName || selectedPatient.lastName,
@@ -994,14 +1185,15 @@ export default function EmrDashboard() {
                               await emrApi.updateRoom(roomMeta.id, { room_number: baselineEditForm.roomNumber });
                             }
                             if (updated) {
-                              setSelectedPatient({
-                                ...selectedPatient,
-                                ...updated,
-                                room: baselineEditForm.roomNumber || selectedPatient.room,
-                              });
+                              // By id: never re-select this patient if another chart was opened meanwhile.
+                              setSelectedPatient((prev) =>
+                                prev?.id === basePatient.id
+                                  ? { ...prev, ...updated, room: baselineEditForm.roomNumber || prev.room }
+                                  : prev,
+                              );
                               setPatients((prev) =>
                                 prev.map((p) =>
-                                  p.id === selectedPatient.id
+                                  p.id === basePatient.id
                                     ? { ...p, ...updated, room: baselineEditForm.roomNumber || p.room }
                                     : p,
                                 ),
@@ -1081,6 +1273,7 @@ export default function EmrDashboard() {
                             disabled={isSavingSandboxLab || !sandboxLabForm.testName.trim()}
                             onClick={async () => {
                               if (!selectedPatient || !sandboxLabForm.testName.trim()) return;
+                              const labRequest = capturePatientRequest();
                               const authoredBaselineTime = datetimeLocalToUtc(baselineLabTimestamp);
                               setIsSavingSandboxLab(true);
                               try {
@@ -1105,7 +1298,7 @@ export default function EmrDashboard() {
                                 ];
                                 await emrApi.addLabResults(labsWithAssignment, selectedPatient.roomId ?? null);
                                 setLabsRefreshToken((t) => t + 1);
-                                setSandboxLabForm({
+                                if (isCurrentPatientRequest(labRequest)) setSandboxLabForm({
                                   testName: '',
                                   value: '',
                                   unit: '',
@@ -1127,6 +1320,7 @@ export default function EmrDashboard() {
                             disabled={isSavingSandboxLab || !sandboxLabForm.testName.trim()}
                             onClick={async () => {
                               if (!selectedPatient || !sandboxLabForm.testName.trim()) return;
+                              const labRequest = capturePatientRequest();
                               const authoredBaselineTime = datetimeLocalToUtc(baselineLabTimestamp);
                               setIsSavingSandboxLab(true);
                               try {
@@ -1209,7 +1403,7 @@ export default function EmrDashboard() {
                                 }));
                                 await emrApi.addLabResults(labsWithAssignment, selectedPatient.roomId ?? null);
                                 setLabsRefreshToken((t) => t + 1);
-                                setSandboxLabForm({
+                                if (isCurrentPatientRequest(labRequest)) setSandboxLabForm({
                                   testName: '',
                                   value: '',
                                   unit: '',
@@ -1457,80 +1651,55 @@ export default function EmrDashboard() {
   const adminShell = (
     <AdminLayout>
       <div className="flex-1">{content}</div>
-      {showVitalsModal && (
+      {vitalsEditor && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
-          <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-md space-y-4">
+          <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-md space-y-4" role="dialog" aria-label="Edit vitals" data-testid="overview-vitals-editor">
             <h3 className="text-lg font-semibold">Edit vitals</h3>
+            <p className="text-xs text-muted-foreground">
+              {vitalsEditor.original
+                ? 'Saves an audited correction of the latest reading (previous value kept); applies to attempts started from now on.'
+                : 'No reading yet: saves a new observation collected now; applies to attempts started from now on.'}
+            </p>
             <div className="grid grid-cols-2 gap-3">
-              <label className="text-sm text-muted-foreground">
-                Temp (°C)
-                <input
-                  type="number"
-                  step="0.1"
-                  className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm"
-                  value={vitalsForm.temperature !== undefined ? normalizeTemperatureC(Number(vitalsForm.temperature)) : ''}
-                  onChange={(e) => {
-                    // Convert Celsius input to Fahrenheit for storage
-                    const celsius = e.target.value ? Number(e.target.value) : undefined;
-                    const fahrenheit = celsius !== undefined ? celsius * 9 / 5 + 32 : undefined;
-                    setVitalsForm((prev) => ({ ...prev, temperature: fahrenheit }));
-                  }}
-                />
-              </label>
-              <label className="text-sm text-muted-foreground">
-                Heart Rate
-                <input
-                  className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm"
-                  value={vitalsForm.heartRate ?? ''}
-                  onChange={(e) => setVitalsForm((prev) => ({ ...prev, heartRate: e.target.value }))}
-                />
-              </label>
-              <label className="text-sm text-muted-foreground">
-                BP Systolic
-                <input
-                  className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm"
-                  value={vitalsForm.bloodPressureSystolic ?? ''}
-                  onChange={(e) => setVitalsForm((prev) => ({ ...prev, bloodPressureSystolic: e.target.value }))}
-                />
-              </label>
-              <label className="text-sm text-muted-foreground">
-                BP Diastolic
-                <input
-                  className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm"
-                  value={vitalsForm.bloodPressureDiastolic ?? ''}
-                  onChange={(e) => setVitalsForm((prev) => ({ ...prev, bloodPressureDiastolic: e.target.value }))}
-                />
-              </label>
-              <label className="text-sm text-muted-foreground">
-                Resp Rate
-                <input
-                  className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm"
-                  value={vitalsForm.respiratoryRate ?? ''}
-                  onChange={(e) => setVitalsForm((prev) => ({ ...prev, respiratoryRate: e.target.value }))}
-                />
-              </label>
-              <label className="text-sm text-muted-foreground">
-                O2 Sat
-                <input
-                  className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm"
-                  value={vitalsForm.oxygenSaturation ?? ''}
-                  onChange={(e) => setVitalsForm((prev) => ({ ...prev, oxygenSaturation: e.target.value }))}
-                />
-              </label>
-              <label className="text-sm text-muted-foreground">
-                Pain
-                <input
-                  className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm"
-                  value={vitalsForm.pain ?? ''}
-                  onChange={(e) => setVitalsForm((prev) => ({ ...prev, pain: e.target.value }))}
-                />
-              </label>
+              {([
+                ['temperature', 'Temp (°C)'],
+                ['heartRate', 'Heart Rate'],
+                ['bloodPressureSystolic', 'BP Systolic'],
+                ['bloodPressureDiastolic', 'BP Diastolic'],
+                ['respiratoryRate', 'Resp Rate'],
+                ['oxygenSaturation', 'O2 Sat'],
+                ['pain', 'Pain'],
+              ] as const).map(([field, label]) => (
+                <label key={field} className="text-sm text-muted-foreground">
+                  {label}
+                  <input
+                    type={field === 'temperature' ? 'number' : undefined}
+                    step={field === 'temperature' ? '0.1' : undefined}
+                    className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm"
+                    value={vitalsEditor.values[field] ?? ''}
+                    disabled={vitalsEditor.saving || !!vitalsEditor.pending}
+                    onChange={(e) => setVitalsEditorValue(field, e.target.value)}
+                  />
+                </label>
+              ))}
             </div>
+            {vitalsEditor.errors.length > 0 && (
+              <div role="alert" className="text-sm text-red-600">
+                {vitalsEditor.errors.map((error) => (
+                  <p key={error}>{error}</p>
+                ))}
+              </div>
+            )}
+            {vitalsEditor.unconfirmed && (
+              <VitalSaveUnconfirmedNotice state={vitalsEditor.unconfirmed} onRecheck={recheckVitals} onRetry={retryVitals} />
+            )}
             <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setShowVitalsModal(false)}>
+              <Button variant="outline" onClick={cancelVitalsEditor} disabled={!!vitalsEditor.unconfirmed?.busy}>
                 Cancel
               </Button>
-              <Button onClick={handleSaveVitals}>Save</Button>
+              <Button onClick={() => void handleSaveVitals()} disabled={vitalsEditor.saving || !!vitalsEditor.pending}>
+                {vitalsEditor.saving ? 'Saving…' : 'Save'}
+              </Button>
             </div>
           </div>
         </div>
@@ -1628,14 +1797,16 @@ export default function EmrDashboard() {
               </Button>
               <Button
                 onClick={async () => {
-                  const updated = await emrApi.updatePatientIntakeOutput(selectedPatient.id, ioForm);
+                  const request = capturePatientRequest();
+                  const patientId = selectedPatient.id;
+                  const updated = await emrApi.updatePatientIntakeOutput(patientId, ioForm);
                   if (updated) {
-                    setSelectedPatient({ ...selectedPatient, intakeOutput: updated });
+                    setSelectedPatient((prev) => (prev?.id === patientId ? { ...prev, intakeOutput: updated } : prev));
                     setPatients((prev) =>
-                      prev.map((p) => (p.id === selectedPatient.id ? { ...p, intakeOutput: updated } : p)),
+                      prev.map((p) => (p.id === patientId ? { ...p, intakeOutput: updated } : p)),
                     );
                   }
-                  setIoModalOpen(false);
+                  if (isCurrentPatientRequest(request)) setIoModalOpen(false);
                 }}
               >
                 Save
@@ -1701,6 +1872,7 @@ export default function EmrDashboard() {
               <Button
                 onClick={async () => {
                   if (!medForm.name.trim()) return;
+                  const request = capturePatientRequest();
                   const newOrder: MedicalOrder = {
                     id: crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(),
                     patientId: selectedPatient.id,
@@ -1718,6 +1890,7 @@ export default function EmrDashboard() {
                     orderTime: new Date().toISOString(),
                   };
                   const savedOrder = await emrApi.addOrder(newOrder, forceBaseline ? null : selectedPatient.roomId ?? null);
+                  if (!isCurrentPatientRequest(request)) return; // late response for another chart: discard
                   if (!savedOrder) {
                     alert('Could not save medication. Please try again.');
                     return;
