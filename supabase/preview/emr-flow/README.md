@@ -14,6 +14,9 @@ Monitoring is enabled for this learner's attempt (the same `/meta` check that sh
 | `front.mjs` | 127.0.0.1:55704 — static build (SPA fallback) + `/api/*` → gateway, same origin |
 | Funnel | `/p85mon` → 127.0.0.1:55704 |
 
+**Real MAR (2026-12-13):** `mar-real/apply.sh` runs after `standins.sql` + `seed.sql` and replaces the MAR stand-ins with the
+repo's real MAR startup, immutable snapshot and reader (see "Real MAR" below). The paragraph that follows describes the original stand-ins.
+
 `standins.sql` replaces the Test Rooms prerequisites (published MAR version, manual MAR readiness, test-user assignment
 creation) with preview-only functions of the same signatures, so the real Test Rooms page creates a real
 `student_room_assignments` row for the test_user. It is NOT the real MAR packet logic. Like the real function it inserts the assignment as `assigned`; Case Start is the
@@ -37,3 +40,24 @@ tailscale funnel --https=443 --set-path=/p85mon off
 kill $(cat ~/p85mon-backend/front.pid) $(cat ~/p85mon-backend/gateway.pid)
 docker rm -f p85mon-rest p85mon-db && docker network rm p85monnet && rm -rf ~/p85mon-backend
 ```
+
+## Real MAR (replaces the MAR stand-ins)
+`DB=postgres supabase/preview/emr-flow/mar-real/apply.sh` (p85mon-db only; take a `pg_dump` first, the fixture part is not re-runnable):
+1. `mar-real/00-drop-standins.sql` drops the stand-in `get_mar_eligible_case_version`, `get_manual_mar_readiness`,
+   `create_test_user_assignment_with_manual_snapshot` and the preview's blanket `student_room_assignments` policies; aligns two
+   generated column types with production (`rooms.available_school_ids` uuid[], `student_room_assignments.effective_date` timestamptz);
+   adds the prod `update_assignments_updated_at` trigger and a minimal `auth.users(id)` (FK target for 20261019100011; no GoTrue here).
+2. `supabase/tests/fixtures/learning-library-practice-schema.sql` (prod-verbatim MAR snapshot tables/trigger, startup functions,
+   `student_room_assignments` policies) and `supabase/tests/fixtures/mar-first-packet-schema.sql` (packet/history tables,
+   `get_manual_mar_packet`, `save_mar_history_atomic`, readiness), filtered by `mar-real/filter-fixture.py` only to skip tables the
+   base schema already has and the fixture's own `student_room_assignments_case_timestamps` (the real 20261120090000 one stays).
+   The fixture files are not edited.
+3. Migrations, unchanged, in order: `20261019100011` (mar_assignment_baseline_versions), `20261029170000` (get_mar_assignment_reader),
+   `20261029173000` (retry hardening), `20261030010848` (history-preserving sandbox attempts), `20261211150000` (case-version protection).
+4. `mar-real/50-seed-mar.sql`: two synthetic PLACEHOLDER packets (`syn-mar-v1`, 4 events each, offsets 1/4/8/12 h and 2/6/10/16 h).
+5. `mar-real/90-post.sql`: restores the preview's PostgREST-compatible `auth.uid()/auth.role()` and reloads the PostgREST schema cache.
+
+Checks: `LD=<test_user SYN-LD05A assignment> supabase/preview/emr-flow/mar-real/checks.sh` (isolation, immutability, retry/concurrency);
+UI: `SHOTS=<dir> node supabase/preview/emr-flow/qa-mar.mjs`. Reset: `reset.sql` then `mar-real/50-seed-mar.sql`.
+Still preview-only (not MAR): `standins.sql`'s profiles/schools policies, `is_super_admin`, learner_program columns and the empty
+walkthrough tables. Content tables (patients, rooms, vital_signs, notes, labs, orders, `manual_mar_packets`, ...) have no RLS here.
