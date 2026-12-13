@@ -78,3 +78,11 @@ UI check (non-destructive, adds attempts): `SHOTS=<dir> node supabase/preview/em
 after completion, in a separate tab and after reload; SYN-NOMON too). Real-code note: TestRooms orders `created_at desc` with
 PostgREST's default NULLS FIRST and no tiebreaker; with production's `DEFAULT now()` and no writer passing `created_at`, NULLs and
 same-transaction ties do not occur on the Test Rooms path, so this is hardening only, not changed here.
+
+## Settings editor: reload after a save conflict (2026-12-13)
+`qa-settings-reload-mocked.mjs` drives the editor's "Reload server version" flow after a 409 (delayed read with typing
+attempts, programmatic edit during the read, 500 / network-abort reload failures, retry, Discard, tab-close guard) against an
+in-memory compare-and-set server for two SCRATCH rooms. The HTML/JS comes from a local build dir; every non-GET outside the
+mock (except the stateless synthetic login) is aborted, so it never writes to p85mon:
+`ACCOUNTS=~/p85mon-backend/accounts.json DIST=<build dir> TEMPLATE=<a config json> node supabase/preview/emr-flow/qa-settings-reload-mocked.mjs <origin>/p85mon`.
+Unit tests: `src/features/emr/monitoring/MonitoringAuthoring.reload.test.tsx`.
