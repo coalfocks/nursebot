@@ -59,7 +59,7 @@ function App() {
 
   return (
     <ErrorBoundary>
-    <Router>
+    <Router basename={import.meta.env.BASE_URL.replace(/\/$/, "") || undefined}>
       <FeedbackProcessor />
       <Routes>
         <Route 
