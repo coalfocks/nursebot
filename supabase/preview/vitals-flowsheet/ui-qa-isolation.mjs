@@ -174,7 +174,8 @@ await lp.route('**/rest/v1/student_room_assignments?*', async (route) => {
   return route.continue();
 });
 await openEmr(lp, 'assignmentId=a7000000-0000-4000-8000-0000000000a1&roomId=3102');
-await openFlowsheet(lp);
+await lp.getByRole('tab', { name: /^Vitals/ }).first().click();
+await lp.getByRole('tab', { name: 'Flowsheet View' }).click();
 const banner = lp.getByTestId('flowsheet-start-unavailable');
 await banner.waitFor();
 check('start-time', 'start time unavailable: clear message shown', /couldn.t load attempt start time/i.test((await banner.textContent()) ?? ''), (await banner.textContent())?.slice(0, 80));
