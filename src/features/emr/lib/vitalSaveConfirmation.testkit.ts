@@ -51,11 +51,11 @@ export const createFakeVitalServer = (seed: VitalSigns[]) => {
   let release: (() => void) | null = null;
   let hold: Promise<void> | null = null;
   const writes: WriteInput[] = [];
-  const mode = { loseResponse: false, omitId: false, omitVersion: false, dropWrite: false, readFails: false };
+  const mode = { loseResponse: false, omitId: false, omitVersion: false, misreportId: false, dropWrite: false, readFails: false };
 
   const respond = (row: VitalSigns) => {
     if (mode.loseResponse) throw new TypeError('Failed to fetch');
-    return { ok: true as const, vital: row, rowId: mode.omitId ? null : row.id, rowVersion: mode.omitVersion ? null : row.version ?? 1 };
+    return { ok: true as const, vital: row, rowId: mode.omitId ? null : mode.misreportId ? `${row.id}-not-stored` : row.id, rowVersion: mode.omitVersion ? null : row.version ?? 1 };
   };
 
   const server = {
@@ -232,6 +232,27 @@ export const defineSaveConfirmationSuite = (makeDriver: () => SaveConfirmationDr
     // Recheck confirms by the request key once the row is visible.
     fireEvent.click(screen.getByTestId('vital-save-recheck'));
     await waitFor(() => expect(d.successShown()).toBe(true));
+    expect(d.server.writes).toHaveLength(1);
+  });
+
+  it('(c2) response names row A but the fresh read only has row B with this key (same version/time/values): warning, editor kept', async () => {
+    const d = makeDriver();
+    await d.mount();
+    d.fill('normal');
+    d.server.mode.misreportId = true;
+    d.clickSave();
+    await waitFor(() => expect(warning()).not.toBeNull());
+    expect(warning()!.textContent).toContain('Couldn’t confirm this was saved — it may or may not have been recorded.');
+    expect(d.successShown()).toBe(false);
+    expect(d.editorOpen()).toBe(true);
+    expect(d.draftKept('normal')).toBe(true);
+    expect(d.server.rowsWithKey(lastKey(d.server))).toHaveLength(1); // row B is there, but it is not the returned row
+    // Recheck still does not confirm a row other than the one the response named, and never writes.
+    fireEvent.click(screen.getByTestId('vital-save-recheck'));
+    await flush();
+    expect(d.successShown()).toBe(false);
+    expect(warning()).not.toBeNull();
+    expect(d.draftKept('normal')).toBe(true);
     expect(d.server.writes).toHaveLength(1);
   });
 

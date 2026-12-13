@@ -70,6 +70,28 @@ describe('response identity must match the fresh read', () => {
     const other = { ...original, id: 'v9', clientRequestId: 'someone-else' };
     expect(checkPendingVitalWrite(p, [head(p), other], { requireResponseIdentity: true }).status).toBe('unconfirmed');
   });
+  it('returned id A, but the only fresh row is B with the same key, version, time and values: unconfirmed (no fallback to the key)', () => {
+    const p = { ...pendingCorrect(), returnedId: 'vA' };
+    const b = head(p, { id: 'vB' });
+    for (const requireResponseIdentity of [true, false]) {
+      const check = checkPendingVitalWrite(p, [b], { requireResponseIdentity });
+      expect(check).toEqual({ status: 'unconfirmed', reason: expect.stringMatching(/returned id/), notRecorded: false });
+    }
+  });
+  it('returned id A on an add, only fresh row B with the same key: unconfirmed', () => {
+    const base = createPendingVitalWrite({ chartKey: 'k', patientId: 'p', roomId: 7, intent: { kind: 'add', collectedAt: original.timestamp, values: { pain: 0 } } });
+    const p = { ...base, returnedId: 'vA', returnedVersion: 1 };
+    const b: FlowsheetObservation = { ...original, id: 'vB', pain: 0, version: 1, clientRequestId: p.requestId };
+    expect(checkPendingVitalWrite(p, [b], { requireResponseIdentity: true }).status).toBe('unconfirmed');
+    expect(checkPendingVitalWrite({ ...p, returnedId: 'vB' }, [b], { requireResponseIdentity: true }).status).toBe('confirmed');
+  });
+  it('lost response (no id received): Recheck confirms fresh row B by the request key', async () => {
+    const p = { ...pendingCorrect(), returnedId: null, returnedVersion: null };
+    const b = head(p, { id: 'vB' });
+    expect(checkPendingVitalWrite(p, [b], { requireResponseIdentity: false })).toMatchObject({ status: 'confirmed', row: { id: 'vB' } });
+    const read = vi.fn().mockResolvedValue([b]);
+    expect(await recheckVitalWrite(p, { read, isCurrent: () => true })).toMatchObject({ status: 'confirmed', row: { id: 'vB' } });
+  });
   it('a success response without id/version never confirms and never reads', async () => {
     const p = { ...pendingCorrect(), returnedId: null, returnedVersion: null };
     const read = vi.fn().mockResolvedValue([head(p)]);
