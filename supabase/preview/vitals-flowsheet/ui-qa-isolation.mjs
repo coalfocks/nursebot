@@ -189,6 +189,103 @@ check('start-time', 'after recovery: in-progress attempt shows no post-start row
 await shot(lp, 'iso-4-recovered');
 await learner.ctx.close();
 
+// ---- 5. Super Admin Overview > Edit vitals: late save / late reload for chart A never lands on chart B
+const ov = await login('superadmin');
+const op = ov.page;
+const spo2 = async () => ((await op.getByTestId('overview-vitals-spo2').textContent()) ?? '').trim();
+const waitSpo2 = async (want, label) => {
+  for (let i = 0; i < 60; i += 1) {
+    if ((await spo2().catch(() => '')) === want) return want;
+    await op.waitForTimeout(250);
+  }
+  throw new Error(`timed out waiting for ${label}: ${await spo2().catch(() => '?')}`);
+};
+const ovEditor = () => op.getByRole('dialog', { name: 'Edit vitals' });
+const ovSnapshot = async () => sha(JSON.stringify(await op.locator('[data-testid^="overview-vitals-"]').evaluateAll((els) => els.map((e) => `${e.dataset.testid}=${e.textContent.trim()}`))));
+await openEmr(op, 'roomId=3201');
+await waitSpo2('95%', 'chart B (room Y) overview');
+await switchChart(op, 'roomId=3102');
+await op.getByTestId('overview-vitals-spo2').waitFor();
+await op.waitForTimeout(1500);
+const xBefore = await spo2();
+// 5a. delayed SAVE
+let releaseOv;
+const heldOv = new Promise((r) => { releaseOv = r; });
+let ovSaveStatus = null;
+await op.route('**/rpc/emr_vitals_flowsheet_*', async (route) => {
+  if (!/emr_vitals_flowsheet_(correct|add)/.test(route.request().url())) return route.continue();
+  await heldOv;
+  const response = await route.fetch().catch(() => null);
+  ovSaveStatus = response?.status() ?? 'aborted';
+  if (response) await route.fulfill({ response }).catch(() => {});
+  else await route.abort().catch(() => {});
+});
+await op.getByRole('button', { name: 'Edit vitals' }).click();
+await ovEditor().getByLabel('O2 Sat').fill('91');
+await ovEditor().getByRole('button', { name: 'Save' }).click();
+await ovEditor().getByRole('button', { name: 'Cancel' }).click();
+check('overview', 'setup: chart A (room X) save sent and held, editor cancelled', (await ovEditor().count()) === 0, `A before=${xBefore}`);
+await switchChart(op, 'roomId=3201');
+await waitSpo2('95%', 'chart B overview');
+await op.getByRole('button', { name: 'Edit vitals' }).click();
+await ovEditor().getByLabel('Heart Rate').fill('77');
+const bBefore = await ovSnapshot();
+releaseOv();
+for (let i = 0; i < 40 && ovSaveStatus === null; i += 1) await op.waitForTimeout(250);
+await op.waitForTimeout(1500);
+check('overview', 'delayed chart-A save completed (or was aborted by the switch)', ovSaveStatus === 200 || ovSaveStatus === 'aborted', String(ovSaveStatus));
+check('overview', 'chart B still shows 95% after the late chart-A save', (await spo2()) === '95%' && (await ovSnapshot()) === bBefore, await spo2());
+check('overview', "chart B's editor stays open with B's values and draft (O2 95, HR 77)", (await ovEditor().count()) === 1 && (await ovEditor().getByLabel('O2 Sat').inputValue()) === '95' && (await ovEditor().getByLabel('Heart Rate').inputValue()) === '77');
+check('overview', 'no saved notice from chart A on chart B', (await op.getByTestId('overview-vitals-notice').count()) === 0);
+await shot(op, 'iso-5a-overview-late-save');
+await ovEditor().getByRole('button', { name: 'Cancel' }).click();
+await op.unroute('**/rpc/emr_vitals_flowsheet_*');
+if (ovSaveStatus === 200) {
+  await switchChart(op, 'roomId=3102');
+  await waitSpo2('91%', 'chart A after its late save');
+  check('overview', 'the late save landed on chart A only (A shows 91%)', (await spo2()) === '91%');
+}
+// 5b. delayed RELOAD (the read after a successful save)
+await switchChart(op, 'roomId=3102');
+await op.getByTestId('overview-vitals-spo2').waitFor();
+await op.waitForTimeout(1000);
+let armed = false;
+let heldReads = 0;
+await op.route('**/rest/v1/vital_signs?*', async (route) => {
+  if (armed && route.request().method() === 'GET' && heldReads === 0) {
+    heldReads += 1;
+    await new Promise((r) => setTimeout(r, 4000)); // chart A's post-save reload is slow
+  }
+  await route.continue().catch(() => {});
+});
+await op.getByRole('button', { name: 'Edit vitals' }).click();
+await ovEditor().getByLabel('O2 Sat').fill('92');
+armed = true;
+await ovEditor().getByRole('button', { name: 'Save' }).click();
+for (let i = 0; i < 40 && heldReads === 0; i += 1) await op.waitForTimeout(100);
+await ovEditor().getByRole('button', { name: 'Cancel' }).click();
+await switchChart(op, 'roomId=3201');
+await waitSpo2('95%', 'chart B overview (reload case)');
+await op.getByRole('button', { name: 'Edit vitals' }).click();
+await ovEditor().getByLabel('Heart Rate').fill('66');
+const b2Before = await ovSnapshot();
+await op.waitForTimeout(5000); // chart A's slow reload lands now
+check('overview', 'slow chart-A reload landing after chart B opened does not replace chart B (95%, hash)', heldReads === 1 && (await spo2()) === '95%' && (await ovSnapshot()) === b2Before, `held=${heldReads} ${await spo2()}`);
+check('overview', "chart B's editor/draft unchanged after the late reload (O2 95, HR 66)", (await ovEditor().count()) === 1 && (await ovEditor().getByLabel('O2 Sat').inputValue()) === '95' && (await ovEditor().getByLabel('Heart Rate').inputValue()) === '66');
+await shot(op, 'iso-5b-overview-late-reload');
+await ovEditor().getByRole('button', { name: 'Cancel' }).click();
+await op.unroute('**/rest/v1/vital_signs?*');
+// 5c. same chart still applies normally
+await switchChart(op, 'roomId=3201');
+await waitSpo2('95%', 'chart B overview (same-chart case)');
+await op.getByRole('button', { name: 'Edit vitals' }).click();
+await ovEditor().getByLabel('O2 Sat').fill('97');
+await ovEditor().getByRole('button', { name: 'Save' }).click();
+await waitSpo2('97%', 'chart B after its own save');
+check('overview', 'same chart: save applies, editor closes, audited correction notice shown', (await ovEditor().count()) === 0 && /Correction saved \(version \d+\)/.test((await op.getByTestId('overview-vitals-notice').textContent()) ?? ''));
+await shot(op, 'iso-5c-overview-same-chart');
+await ov.ctx.close();
+
 await browser.close();
 fs.writeFileSync(path.join(outDir, 'results-isolation.json'), JSON.stringify({ base: BASE, at: new Date().toISOString(), results }, null, 1));
 const failed = results.filter((r) => !r.pass).length;
