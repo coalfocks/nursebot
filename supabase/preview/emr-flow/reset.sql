@@ -9,3 +9,9 @@ alter table public.student_room_assignments disable trigger student_room_assignm
 update public.student_room_assignments set status = 'assigned', completed_at = null, case_started_at = null;
 alter table public.student_room_assignments enable trigger student_room_assignments_case_timestamps;
 update public.student_room_assignments set status = 'in_progress';
+-- Real MAR (mar-real/apply.sh): the test_user's snapshots went with their assignments (FK cascade). Drop any extra synthetic
+-- packet versions a QA run published for SYN-LD05A/SYN-NOMON; then re-run mar-real/50-seed-mar.sql to restore the 4-event packets:
+--   docker exec -i p85mon-db psql -U postgres < supabase/preview/emr-flow/mar-real/50-seed-mar.sql
+delete from public.manual_mar_packets p where p.room_id in (2005, 2006)
+  and p.id not in ('3a000000-0000-4000-8000-000000002005', '3a000000-0000-4000-8000-000000002006')
+  and not exists (select 1 from public.manual_mar_assignment_snapshots s where s.source_packet_id = p.id);
