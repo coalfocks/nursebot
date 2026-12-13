@@ -23,6 +23,11 @@
 --     that room's chart (baseline of the patient, a room row of the room's lineage, or an exact-room row of that room;
 --     never an attempt row, another room, or another stage's exact-room row). Mismatches fail with
 --     patient_room_mismatch / row_not_in_chart (22023, HTTP 400).
+--   * Idempotency: every write may carry a client-generated request key (client_request_id, uuid). A repeated write with
+--     the same key (double-click, retry after a lost response) returns the row the first write created instead of
+--     inserting again; the key is unique, checked before the version CAS, and serialised with an advisory lock. Reusing a
+--     key for a different actor/patient/room/target/values fails with idempotency_key_reused (22023). Super Admin can look
+--     a key up with emr_vitals_flowsheet_by_request(key) (the client confirms by re-reading the chart instead).
 --   * Attempt cutoff (server side): emr_vitals_flowsheet_attempt_rows(attempt, patient, room) returns only the caller's
 --     own attempt (Super Admin: any) and never a flowsheet row effective after that attempt's case_started_at. Unknown /
 --     NULL case start fails closed (no flowsheet-authored rows at all, legacy rows only).
@@ -41,7 +46,8 @@ alter table public.vital_signs
   add column if not exists effective_from timestamptz,
   add column if not exists edited_by uuid references public.profiles (id) on delete set null,
   add column if not exists version integer not null default 1,
-  add column if not exists flowsheet_exact_room boolean not null default false;
+  add column if not exists flowsheet_exact_room boolean not null default false,
+  add column if not exists client_request_id uuid;
 
 do $$
 begin
@@ -58,6 +64,12 @@ create unique index if not exists vital_signs_correction_head_uidx
   on public.vital_signs (corrects_vital_id, room_id)
   where corrects_vital_id is not null and deleted_at is null;
 
+-- Idempotency key of the flowsheet write that created the row: at most one row per key.
+create unique index if not exists vital_signs_client_request_uidx
+  on public.vital_signs (client_request_id)
+  where client_request_id is not null;
+
+comment on column public.vital_signs.client_request_id is 'Flowsheet write idempotency key (client-generated uuid). A repeated write with the same key returns this row instead of inserting again.';
 comment on column public.vital_signs.oxygen_device is 'Oxygen delivery device at collection time (e.g. Room air, Nasal cannula). Free text, stored exactly.';
 comment on column public.vital_signs.oxygen_flow_lpm is 'Oxygen flow L/min at collection time. 0 is a valid reading, distinct from null (not documented).';
 comment on column public.vital_signs.corrects_vital_id is 'Flowsheet correction: the row this one replaces in room_id (prior value retained on that row).';
@@ -141,15 +153,44 @@ as $$
          end;
 $$;
 
+-- Idempotent replay: the row an earlier write with this request key created (null = key unused). Takes a transaction
+-- advisory lock on the key so two concurrent writes with the same key cannot both insert. The earlier row must have been
+-- made by the same actor for the same patient/room/target/collection time and values, else idempotency_key_reused.
+create or replace function public.emr_vitals_flowsheet_replay(p_client_request_id uuid, p_patient_id uuid, p_room_id bigint,
+  p_corrects_vital_id uuid, p_collected_at timestamptz, p_values jsonb)
+returns public.vital_signs
+language plpgsql volatile security definer set search_path = pg_catalog, public
+as $$
+declare prior public.vital_signs;
+begin
+  if p_client_request_id is null then return null; end if;
+  perform pg_advisory_xact_lock(hashtextextended('emr_vitals_flowsheet:' || p_client_request_id::text, 0));
+  select * into prior from public.vital_signs where client_request_id = p_client_request_id;
+  if not found then return null; end if;
+  if prior.edited_by is distinct from auth.uid()
+     or prior.patient_id is distinct from p_patient_id
+     or prior.room_id is distinct from p_room_id
+     or prior.corrects_vital_id is distinct from p_corrects_vital_id
+     or (p_collected_at is not null and prior.timestamp is distinct from p_collected_at)
+     or public.emr_vitals_flowsheet_apply_values(prior, p_values) is distinct from prior then
+    raise exception 'idempotency_key_reused' using errcode = '22023', detail = 'This request key was already used for a different write.';
+  end if;
+  return prior;
+end;
+$$;
+
 -- Correct an existing reading in one exact room. Returns the new (head) row.
 drop function if exists public.emr_vitals_flowsheet_correct(uuid, bigint, integer, jsonb);  -- pre-isolation signature (preview only)
-create or replace function public.emr_vitals_flowsheet_correct(p_vital_id uuid, p_patient_id uuid, p_room_id bigint, p_base_version integer, p_values jsonb)
+drop function if exists public.emr_vitals_flowsheet_correct(uuid, uuid, bigint, integer, jsonb);  -- pre-idempotency signature (preview only)
+create or replace function public.emr_vitals_flowsheet_correct(p_vital_id uuid, p_patient_id uuid, p_room_id bigint, p_base_version integer, p_values jsonb,
+  p_client_request_id uuid default null)
 returns public.vital_signs
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
 declare
   orig public.vital_signs;
   nxt public.vital_signs;
+  prior public.vital_signs;
   actor uuid := auth.uid();
 begin
   if not public.emr_vitals_flowsheet_is_super_admin() then raise exception 'forbidden' using errcode = '42501'; end if;
@@ -157,6 +198,9 @@ begin
   if not public.emr_vitals_flowsheet_patient_in_room(p_patient_id, p_room_id) then
     raise exception 'patient_room_mismatch' using errcode = '22023', detail = 'The patient is not the patient of this room.';
   end if;
+  -- A repeat of an earlier write (same key) returns that row; checked before the version CAS (the base version has moved).
+  prior := public.emr_vitals_flowsheet_replay(p_client_request_id, p_patient_id, p_room_id, p_vital_id, null, p_values);
+  if prior.id is not null then return prior; end if;
   select * into orig from public.vital_signs where id = p_vital_id and deleted_at is null for update;
   if not found then raise exception 'vital_not_found' using errcode = 'P0002'; end if;
   if orig.assignment_id is not null then raise exception 'attempt_rows_are_read_only' using errcode = '42501'; end if;
@@ -178,6 +222,7 @@ begin
   nxt.edited_by := actor;
   nxt.version := orig.version + 1;
   nxt.flowsheet_exact_room := true;
+  nxt.client_request_id := p_client_request_id;  -- never the original's key
   nxt.created_at := clock_timestamp();
   nxt.updated_at := nxt.created_at;
   -- nxt.timestamp is the original collection time, copied verbatim.
@@ -189,12 +234,15 @@ end;
 $$;
 
 -- Add a new observation (new collection time) to one exact room. Returns the new row.
-create or replace function public.emr_vitals_flowsheet_add(p_room_id bigint, p_patient_id uuid, p_collected_at timestamptz, p_values jsonb)
+drop function if exists public.emr_vitals_flowsheet_add(bigint, uuid, timestamptz, jsonb);  -- pre-idempotency signature (preview only)
+create or replace function public.emr_vitals_flowsheet_add(p_room_id bigint, p_patient_id uuid, p_collected_at timestamptz, p_values jsonb,
+  p_client_request_id uuid default null)
 returns public.vital_signs
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
 declare
   nxt public.vital_signs;
+  prior public.vital_signs;
   room_school uuid;
 begin
   if not public.emr_vitals_flowsheet_is_super_admin() then raise exception 'forbidden' using errcode = '42501'; end if;
@@ -205,6 +253,8 @@ begin
   if not public.emr_vitals_flowsheet_patient_in_room(p_patient_id, p_room_id) then
     raise exception 'patient_room_mismatch' using errcode = '22023', detail = 'The patient is not the patient of this room.';
   end if;
+  prior := public.emr_vitals_flowsheet_replay(p_client_request_id, p_patient_id, p_room_id, null, p_collected_at, p_values);
+  if prior.id is not null then return prior; end if;
   nxt.id := gen_random_uuid();
   nxt.patient_id := p_patient_id;
   nxt.school_id := room_school;
@@ -216,10 +266,22 @@ begin
   nxt.edited_by := auth.uid();
   nxt.version := 1;
   nxt.flowsheet_exact_room := true;
+  nxt.client_request_id := p_client_request_id;
   nxt.created_at := clock_timestamp();
   nxt.updated_at := nxt.created_at;
   insert into public.vital_signs select nxt.*;
   return nxt;
+end;
+$$;
+
+-- Super Admin lookup of the row a write key created (empty = not recorded). Read-only; no write is ever re-sent.
+create or replace function public.emr_vitals_flowsheet_by_request(p_client_request_id uuid)
+returns setof public.vital_signs
+language plpgsql stable security definer set search_path = pg_catalog, public
+as $$
+begin
+  if not public.emr_vitals_flowsheet_is_super_admin() then raise exception 'forbidden' using errcode = '42501'; end if;
+  return query select v.* from public.vital_signs v where v.client_request_id = p_client_request_id;
 end;
 $$;
 
@@ -262,7 +324,7 @@ create policy emr_vitals_flowsheet_rows_super_admin_only on public.vital_signs
   as restrictive for all to authenticated
   using (effective_from is null or (select public.emr_vitals_flowsheet_is_super_admin()))
   with check (
-    (effective_from is null and corrects_vital_id is null and not flowsheet_exact_room and edited_by is null)
+    (effective_from is null and corrects_vital_id is null and not flowsheet_exact_room and edited_by is null and client_request_id is null)
     or (select public.emr_vitals_flowsheet_is_super_admin())
   );
 
@@ -273,8 +335,11 @@ revoke all on function public.emr_vitals_flowsheet_attempt_rows(uuid, uuid, bigi
 grant execute on function public.emr_vitals_flowsheet_attempt_rows(uuid, uuid, bigint) to authenticated;
 revoke all on function public.emr_vitals_flowsheet_is_super_admin() from public, anon;
 revoke all on function public.emr_vitals_flowsheet_apply_values(public.vital_signs, jsonb) from public, anon, authenticated;
-revoke all on function public.emr_vitals_flowsheet_correct(uuid, uuid, bigint, integer, jsonb) from public, anon;
-revoke all on function public.emr_vitals_flowsheet_add(bigint, uuid, timestamptz, jsonb) from public, anon;
+revoke all on function public.emr_vitals_flowsheet_replay(uuid, uuid, bigint, uuid, timestamptz, jsonb) from public, anon, authenticated;
+revoke all on function public.emr_vitals_flowsheet_correct(uuid, uuid, bigint, integer, jsonb, uuid) from public, anon;
+revoke all on function public.emr_vitals_flowsheet_add(bigint, uuid, timestamptz, jsonb, uuid) from public, anon;
+revoke all on function public.emr_vitals_flowsheet_by_request(uuid) from public, anon;
 grant execute on function public.emr_vitals_flowsheet_is_super_admin() to authenticated;
-grant execute on function public.emr_vitals_flowsheet_correct(uuid, uuid, bigint, integer, jsonb) to authenticated;
-grant execute on function public.emr_vitals_flowsheet_add(bigint, uuid, timestamptz, jsonb) to authenticated;
+grant execute on function public.emr_vitals_flowsheet_correct(uuid, uuid, bigint, integer, jsonb, uuid) to authenticated;
+grant execute on function public.emr_vitals_flowsheet_add(bigint, uuid, timestamptz, jsonb, uuid) to authenticated;
+grant execute on function public.emr_vitals_flowsheet_by_request(uuid) to authenticated;

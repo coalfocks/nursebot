@@ -134,6 +134,8 @@ export interface VitalSigns {
   version?: number;
   /** Flowsheet row: matches only its own room, never room lineage. */
   flowsheetExactRoom?: boolean;
+  /** Client idempotency key of the flowsheet write that created this row (null for legacy rows). */
+  clientRequestId?: string | null;
   /** Row creation time (stable across corrections); used only as a tie-break after collection time. */
   createdAt?: string;
   updatedAt?: string;
