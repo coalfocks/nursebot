@@ -16,7 +16,10 @@
       components/OpeningNotesView.test.tsx (5: learner read-only, expand, full view, attempt panel), components/
       OpeningNotesAuthoring.test.tsx (5: author+plan -> saved only after readback, readback mismatch -> unconfirmed,
       client validation, school scoping, conflict keeps draft).
-- [ ] 3 API checks + mutation checks
+- [x] 3 api-checks.mjs 95/95 PASS (adds: anon has no EXECUTE on get/save/for_attempt; school admin owning an attempt row -> 403).
+      sql-mutation-checks.sh: 18/18 KILLED (sql-mutation-results.txt). Initially 2 survived (any-role read, anon grant) ->
+      checks added above. client-mutation-checks.py: 9/9 KILLED (client-mutation-results.txt); "save ignores selected
+      school" survived first -> authoring test now saves after a school switch and asserts the s2 scope.
 - [ ] 4 browser flow + bundle audit
 - [ ] 5 rebuild/swap preview, reseed, neighbour stacks
 - [ ] 6 README, cleanup

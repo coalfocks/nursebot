@@ -154,6 +154,17 @@ for (const [who, id, expect] of readMatrix) {
   const r = await forAttempt(id, who ? tok[who] : null);
   ok('R', `${who ?? 'anon'} reads attempt ${id.slice(-2)} -> ${expect}`, r.status === expect, `${r.status} ${r.body?.code ?? ''}`);
 }
+// No EXECUTE for anon at all (PostgREST answers "permission denied for function", not the function's own 'forbidden').
+for (const [name, call] of [['for_attempt', () => forAttempt(ATT.a1, null)], ['save', () => save(SB, [opening('x')], 3, uuid(), null)], ['get', () => get(SB, null)]]) {
+  const r = await call();
+  ok('R', `anon has no EXECUTE on ${name} (permission denied, not function-level forbidden)`, r.status === 401 && /permission denied for function/.test(r.body?.message ?? ''), `${r.status} ${r.body?.message}`);
+}
+// A school admin who owns an attempt row (e.g. trying a case) is still not a learner: denied.
+const ADM_ATT = 'a8800000-0000-4000-8000-0000000000d1';
+psql(`insert into public.student_room_assignments (id, student_id, room_id, school_id, assigned_by, status, is_sandbox, learner_program) values ('${ADM_ATT}', 'b8800000-0000-4000-8000-0000000000d1', ${STAGE_A}, '${S1}', 'b8800000-0000-4000-8000-0000000000e1', 'assigned', false, 'medical')`);
+start(ADM_ATT);
+const admOwn = await forAttempt(ADM_ATT, tok['admin.school1']);
+ok('R', 'school admin reading an attempt row they own -> 403 (learner roles only)', admOwn.status === 403, `${admOwn.status} ${admOwn.body?.code ?? ''}`);
 const unknown = await forAttempt(uuid(), tok['learner.b']);
 ok('R', 'unknown attempt id looks the same as someone else\'s (403)', unknown.status === 403);
 const lrnSave = await save(SB, [opening('Synthetic learner attempt')], 3, uuid(), tok['learner.b']);

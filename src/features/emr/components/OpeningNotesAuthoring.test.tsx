@@ -94,6 +94,12 @@ describe('OpeningNotesAuthoring (Super Admin)', () => {
     await waitFor(() => expect(api.get).toHaveBeenLastCalledWith({ schoolId: 's2', roomId: 4102, patientId: 'p1' }, expect.anything()));
     await waitFor(() => expect(screen.getByTestId('opening-notes-start')).toBeTruthy());
     expect(screen.queryByTestId('opening-entry-editor-earlier')).toBeNull();
+    await authorOpeningPlusPlan();
+    fireEvent.click(screen.getByTestId('opening-notes-save'));
+    await waitFor(() => expect(screen.getByTestId('opening-notes-saved')).toBeTruthy());
+    expect((api.save.mock.calls[0] as [PendingOpeningNotesSave])[0]).toMatchObject({ schoolId: 's2', roomId: 4102, patientId: 'p1' });
+    expect(db.has('s2|4102|p1')).toBe(true);
+    expect(db.has('s1|4102|p1')).toBe(false);
   });
 
   it('keeps the draft on a version conflict and offers to load the saved version', async () => {
