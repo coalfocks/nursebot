@@ -22,4 +22,15 @@ mut not-prospective "nxt.corrects_vital_id := orig.id;
   nxt.effective_from := clock_timestamp();" "nxt.corrects_vital_id := orig.id;
   nxt.effective_from := null;"
 mut not-exact-room "nxt.flowsheet_exact_room := true;" "nxt.flowsheet_exact_room := false;"
+# chart isolation + attempt cutoff guards (2026-12-13 isolation fix)
+mut add-no-patient-room-check "patient_not_found' using errcode = 'P0002'; end if;
+  if not public.emr_vitals_flowsheet_patient_in_room(p_patient_id, p_room_id) then" "patient_not_found' using errcode = 'P0002'; end if;
+  if false then"
+mut correct-no-patient-room-check "if not public.emr_vitals_flowsheet_patient_in_room(p_patient_id, p_room_id) then" "if false then"
+mut correct-no-row-in-chart-check "if not public.emr_vitals_flowsheet_row_in_chart(orig, p_patient_id, p_room_id) then" "if false then"
+mut read-no-cutoff "and (v.effective_from is null or (att.case_started_at is not null and v.effective_from <= att.case_started_at))" "and true"
+mut read-null-start-uses-now "(att.case_started_at is not null and v.effective_from <= att.case_started_at)" "(v.effective_from <= coalesce(att.case_started_at, now()))"
+mut read-no-ownership-check "if not found or (att.student_id is distinct from auth.uid() and not is_sa) then" "if not found then"
+mut read-no-attempt-room-check "if p_room_id is not null and p_room_id is distinct from att.room_id then" "if false then"
+mut no-restrictive-rls "using (effective_from is null or (select public.emr_vitals_flowsheet_is_super_admin()))" "using (true)"
 echo "restored: $(run_checks) fails after restore"

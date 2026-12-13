@@ -1,0 +1,84 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+// Attempt reads go through the server cutoff RPC; an unknown attempt start fails closed (never "show everything").
+const { from, rpc } = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn() }));
+vi.mock('../../../lib/supabase', () => ({ supabase: { from, rpc } }));
+
+import { AttemptStartUnavailableError, emrApi } from './api';
+
+const EDIT_AT = '2026-12-13T03:00:00Z';
+const legacy = { id: 't1', patient_id: 'p', room_id: 7, override_scope: 'room', timestamp: '2026-12-12T08:00:00Z', heart_rate: 112, deleted_at: null };
+const edit = { ...legacy, id: 't1c', heart_rate: 130, corrects_vital_id: 't1', effective_from: EDIT_AT, version: 2, flowsheet_exact_room: true };
+
+type Result = { data: unknown; error: unknown };
+const thenable = (result: Result) => {
+  const q: Record<string, unknown> = {};
+  for (const m of ['select', 'eq', 'is', 'order']) q[m] = vi.fn(() => q);
+  q.maybeSingle = vi.fn(() => q);
+  q.abortSignal = vi.fn(() => q);
+  q.then = (resolve: (r: Result) => unknown, reject?: (e: unknown) => unknown) => Promise.resolve(result).then(resolve, reject);
+  return q;
+};
+
+const setup = ({ start, rows = [legacy, edit] }: { start: Result; rows?: unknown[] }) => {
+  const queries: Record<string, ReturnType<typeof thenable>[]> = {};
+  from.mockImplementation((table: string) => {
+    const q =
+      table === 'rooms'
+        ? thenable({ data: { continues_from: null }, error: null })
+        : table === 'student_room_assignments'
+          ? thenable(start)
+          : thenable({ data: rows, error: null });
+    (queries[table] ??= []).push(q);
+    return q;
+  });
+  const rpcQuery = thenable({ data: rows, error: null });
+  rpc.mockReturnValue(rpcQuery);
+  return { queries, rpcQuery };
+};
+
+beforeEach(() => vi.resetAllMocks());
+
+describe('emrApi.listFlowsheetVitals attempt isolation', () => {
+  it('attempt views read through the server cutoff RPC with attempt + patient + room, and pass the abort signal', async () => {
+    const { rpcQuery, queries } = setup({ start: { data: { case_started_at: '2026-12-13T04:00:00Z' }, error: null } });
+    const controller = new AbortController();
+    const out = await emrApi.listFlowsheetVitals('p', 'att-1', 7, { signal: controller.signal });
+    expect(rpc).toHaveBeenCalledWith('emr_vitals_flowsheet_attempt_rows', { p_assignment_id: 'att-1', p_patient_id: 'p', p_room_id: 7 });
+    expect(rpcQuery.abortSignal).toHaveBeenCalledWith(controller.signal);
+    expect(queries.student_room_assignments[0].abortSignal).toHaveBeenCalledWith(controller.signal);
+    expect(queries.vital_signs).toBeUndefined(); // no direct table read for an attempt
+    expect(out.map((r) => r.id)).toEqual(['t1c']);
+  });
+
+  it('attempt start failed to load -> AttemptStartUnavailableError (never falls back to showing later edits)', async () => {
+    setup({ start: { data: null, error: { message: 'timeout' } } });
+    await expect(emrApi.listFlowsheetVitals('p', 'att-1', 7)).rejects.toBeInstanceOf(AttemptStartUnavailableError);
+    expect(await emrApi.listVitals('p', 'att-1', 7)).toEqual([]); // Overview / Vitals tab: fail closed
+  });
+
+  it('attempt row missing -> AttemptStartUnavailableError', async () => {
+    setup({ start: { data: null, error: null } });
+    await expect(emrApi.listFlowsheetVitals('p', 'att-1', 7)).rejects.toBeInstanceOf(AttemptStartUnavailableError);
+  });
+
+  it('attempt not started (NULL case start) -> only legacy rows even if the server returned an edit', async () => {
+    setup({ start: { data: { case_started_at: null }, error: null } });
+    const out = await emrApi.listFlowsheetVitals('p', 'att-1', 7);
+    expect(out.map((r) => r.id)).toEqual(['t1']);
+  });
+
+  it('attempt started before the edit -> client filter hides the edit even if the server returned it (defence in depth)', async () => {
+    setup({ start: { data: { case_started_at: '2026-12-13T01:00:00Z' }, error: null } });
+    const out = await emrApi.listFlowsheetVitals('p', 'att-1', 7);
+    expect(out.map((r) => r.id)).toEqual(['t1']);
+    expect(out[0].heartRate).toBe(112);
+  });
+
+  it('save calls carry patient and room so the server can reject a mismatch', async () => {
+    rpc.mockReturnValue(thenable({ data: null, error: { code: '22023', message: 'patient_room_mismatch' } }));
+    const result = await emrApi.correctFlowsheetVital({ vitalId: 't1', patientId: 'p', roomId: 7, baseVersion: 1, values: { heart_rate: 1 } });
+    expect(rpc).toHaveBeenCalledWith('emr_vitals_flowsheet_correct', expect.objectContaining({ p_patient_id: 'p', p_room_id: 7, p_vital_id: 't1' }));
+    expect(result).toEqual({ ok: false, kind: 'invalid', message: expect.stringMatching(/does not belong to this patient/) });
+  });
+});
