@@ -128,6 +128,9 @@ export const checkPendingVitalWrite = (
   const byKey = [...all.values()].filter((row) => row.clientRequestId === pending.requestId);
   const byId = pending.returnedId ? all.get(pending.returnedId) : undefined;
   if (!byId && !byKey.length) return unconfirmed('The saved row is not in a fresh read of this chart.', true);
+  // The response named a row: only that row can confirm. A different row carrying the same request key is a mismatch,
+  // never a substitute. Only when no id was received at all (lost response) does the request key alone identify it.
+  if (pending.returnedId && !byId) return unconfirmed('The fresh read does not contain the returned id; another row carries this save’s request key.');
   const row = byId ?? byKey[0];
   if (byKey.length > 1 || (byId && byKey.some((r) => r.id !== byId.id))) return unconfirmed('More than one row carries this save’s request key.');
   if (row.clientRequestId !== pending.requestId) return unconfirmed('The returned row was not created by this save.');
