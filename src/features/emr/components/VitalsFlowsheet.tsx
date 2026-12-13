@@ -324,7 +324,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, onS
                   </th>
                   {observations.map((observation) => {
                     const text = flowsheetCellText(observation, row.key);
-                    const isEditing = edit?.vitalId === observation.id && edit.rowKey === row.key;
+                    const isEditing = !!edit && edit.rowKey === row.key && (edit.vitalId === observation.id || observation.previous.some((p) => p.id === edit.vitalId)); // conflict reload: keep draft on the new head
                     const previous = observation.previous[0];
                     const previousText = previous ? flowsheetCellText(previous, row.key) : null;
                     const changed = editable && observation.corrected && previous && previousText !== text;
