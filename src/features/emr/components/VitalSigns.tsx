@@ -24,6 +24,7 @@ import { isSuperAdmin } from '../../../lib/roles';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { selectLatestVitals } from '../lib/vitalSelection';
 import { VitalsFlowsheet } from './VitalsFlowsheet';
+import { dataTableUpdateToCorrectionValues } from '../lib/vitalFlowsheet';
 import { normalizeTemperatureC, normalizeTemperatureF } from '../lib/temperature';
 import {
   buildVitalUpdate,
@@ -246,8 +247,29 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
       setEditNotice('No changes to save.');
       return;
     }
+    if (isSavingEdit) return; // duplicate-save guard
     setIsSavingEdit(true);
     try {
+      // Super Admin editing a room reading: same audited, prospective, exact-room correction as the flowsheet
+      // (new version, prior value kept) instead of an in-place UPDATE that would rewrite in-progress attempts.
+      if (isAdmin && typeof patient.roomId === 'number' && !editingVital.assignmentId) {
+        const result = await emrApi.correctFlowsheetVital({
+          vitalId: editingVital.id,
+          roomId: patient.roomId,
+          baseVersion: editingVital.version ?? 1,
+          values: dataTableUpdateToCorrectionValues(update),
+        });
+        if (!result.ok) {
+          setEditErrors([result.message]); // draft (editValues) kept
+          if (result.kind === 'conflict') await reloadVitals();
+          return;
+        }
+        await reloadVitals();
+        setEditingVital(null);
+        setEditValues({});
+        setEditNotice(`Correction saved (version ${result.vital.version ?? 1}); applies to attempts started from now on.`);
+        return;
+      }
       const saved = await emrApi.updateVitalRow(editingVital.id, update);
       if (!saved) {
         setEditErrors(['Could not save the vital sign. Try again.']);

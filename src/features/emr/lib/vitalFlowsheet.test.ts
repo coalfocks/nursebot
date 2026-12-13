@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { VitalSigns } from './types';
 import { flowsheetCellText, isEffectiveForAttempt, parseFlowsheetCell, resolveFlowsheetVitals } from './vitalFlowsheet';
+import { dataTableUpdateToCorrectionValues } from './vitalFlowsheet';
 
 const v = (id: string, timestamp: string, extra: Partial<VitalSigns> = {}): VitalSigns => ({ id, patientId: 'p', timestamp, roomId: 2, overrideScope: 'room', ...extra });
 const EDIT_AT = '2026-12-13T03:00:00Z';
@@ -76,5 +77,22 @@ describe('flowsheet cells: exact readings and zeros', () => {
     expect(parseFlowsheetCell('pain', 'abc').error).toBeDefined();
     expect(parseFlowsheetCell('bloodPressure', '80/120').error).toBeDefined();
     expect(parseFlowsheetCell('oxygenFlowLpm', '-1').error).toBeDefined();
+  });
+});
+
+describe('dataTableUpdateToCorrectionValues', () => {
+  it('maps Data Table fields to server columns and keeps 0', () => {
+    expect(dataTableUpdateToCorrectionValues({ heartRate: 110, pain: 0, weight: 70.5, temperature: 98.6 })).toEqual({
+      heart_rate: 110,
+      pain: 0,
+      weight: 70.5,
+      temperature: 98.6,
+    });
+  });
+
+  it('ignores identity/scope/time fields and non-numbers', () => {
+    expect(
+      dataTableUpdateToCorrectionValues({ id: 'x', timestamp: '2026-12-12T08:00:00Z', roomId: 3, heartRate: Number.NaN, respiratoryRate: 0 }),
+    ).toEqual({ respiratory_rate: 0 });
   });
 });

@@ -4,7 +4,7 @@ import { VitalSignsComponent } from './VitalSigns';
 import type { Patient, VitalSigns } from '../lib/types';
 
 const { api, auth } = vi.hoisted(() => ({
-  api: { listVitals: vi.fn(), getRoomContext: vi.fn(), updateVitalRow: vi.fn(), addVitals: vi.fn() },
+  api: { listVitals: vi.fn(), getRoomContext: vi.fn(), updateVitalRow: vi.fn(), addVitals: vi.fn(), correctFlowsheetVital: vi.fn() },
   auth: { profile: { id: 'educator', role: 'super_admin', full_name: 'Synthetic educator' } },
 }));
 vi.mock('../lib/api', () => ({ emrApi: api }));
@@ -30,6 +30,7 @@ beforeEach(() => {
   api.getRoomContext.mockResolvedValue({ data: null, error: null });
   api.listVitals.mockResolvedValue([row()]);
   api.updateVitalRow.mockResolvedValue(row({ respiratoryRate: 18 }));
+  api.correctFlowsheetVital.mockResolvedValue({ ok: true, vital: row({ id: 'vital-2', respiratoryRate: 18, version: 2 }) });
 });
 
 describe('admin vital row editor', () => {
@@ -43,10 +44,43 @@ describe('admin vital row editor', () => {
     fireEvent.change(rr, { target: { value: '18' } });
     api.listVitals.mockResolvedValue([row({ respiratoryRate: 18 })]);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(api.updateVitalRow).toHaveBeenCalledWith('vital-1', { respiratoryRate: 18 }));
+    // Super Admin + room context: audited, prospective correction (new version), never an in-place UPDATE.
+    await waitFor(() =>
+      expect(api.correctFlowsheetVital).toHaveBeenCalledWith({ vitalId: 'vital-1', roomId: 57, baseVersion: 1, values: { respiratory_rate: 18 } }),
+    );
+    expect(api.updateVitalRow).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByText('Edit vital sign')).not.toBeInTheDocument());
+    expect(screen.getByText(/Correction saved \(version 2\)/)).toBeInTheDocument();
     openTable();
     expect(await screen.findAllByText('18')).not.toHaveLength(0);
+  });
+
+  it('keeps the draft and shows the conflict when another editor saved first', async () => {
+    api.correctFlowsheetVital.mockResolvedValue({ ok: false, kind: 'conflict', message: 'Someone else changed this reading. Reload to see the saved value; your draft is kept.' });
+    render(<VitalSignsComponent patient={patient} />);
+    await waitFor(() => expect(screen.getAllByText('110').length).toBeGreaterThan(0));
+    openTable();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const dialog = await screen.findByText('Edit vital sign');
+    const rr = within(dialog.closest('div')!.parentElement as HTMLElement).getByLabelText('Respiratory rate (/min)');
+    fireEvent.change(rr, { target: { value: '20' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/Someone else changed this reading/)).toBeInTheDocument();
+    expect(api.correctFlowsheetVital).toHaveBeenCalledWith(expect.objectContaining({ values: { respiratory_rate: 20 } }));
+    expect((within(dialog.closest('div')!.parentElement as HTMLElement).getByLabelText('Respiratory rate (/min)') as HTMLInputElement).value).toBe('20');
+  });
+
+  it('without a room context falls back to the legacy row update', async () => {
+    render(<VitalSignsComponent patient={{ ...patient, roomId: null }} />);
+    await waitFor(() => expect(screen.getAllByText('110').length).toBeGreaterThan(0));
+    openTable();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const dialog = await screen.findByText('Edit vital sign');
+    const rr = within(dialog.closest('div')!.parentElement as HTMLElement).getByLabelText('Respiratory rate (/min)');
+    fireEvent.change(rr, { target: { value: '18' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.updateVitalRow).toHaveBeenCalledWith('vital-1', { respiratoryRate: 18 }));
+    expect(api.correctFlowsheetVital).not.toHaveBeenCalled();
   });
 
   it('blocks save and shows the validation error for an impossible value', async () => {

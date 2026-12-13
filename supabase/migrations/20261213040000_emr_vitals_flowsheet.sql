@@ -67,7 +67,7 @@ begin
   if p_values is null or jsonb_typeof(p_values) <> 'object' then raise exception 'invalid_values' using errcode = '22023'; end if;
   for k in select jsonb_object_keys(p_values) loop
     if k not in ('temperature','blood_pressure_systolic','blood_pressure_diastolic','heart_rate','respiratory_rate',
-                 'oxygen_saturation','oxygen_device','oxygen_flow_lpm','pain') then
+                 'oxygen_saturation','oxygen_device','oxygen_flow_lpm','pain','weight','height') then
       raise exception 'invalid_field:%', k using errcode = '22023';
     end if;
   end loop;
@@ -80,6 +80,8 @@ begin
   if p_values ? 'oxygen_saturation' then p_row.oxygen_saturation := (p_values->>'oxygen_saturation')::numeric; end if;
   if p_values ? 'oxygen_flow_lpm' then p_row.oxygen_flow_lpm := (p_values->>'oxygen_flow_lpm')::numeric; end if;
   if p_values ? 'pain' then p_row.pain := (p_values->>'pain')::numeric; end if;
+  if p_values ? 'weight' then p_row.weight := (p_values->>'weight')::numeric; end if;
+  if p_values ? 'height' then p_row.height := (p_values->>'height')::numeric; end if;
   if p_values ? 'oxygen_device' then p_row.oxygen_device := nullif(btrim(p_values->>'oxygen_device'), ''); end if;
   return p_row;
 end;

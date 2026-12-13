@@ -176,3 +176,28 @@ export const formatCollectedAt = (iso: string) => {
   if (!Number.isFinite(date.getTime())) return iso;
   return `${date.toISOString().slice(0, 10)} ${date.toISOString().slice(11, 16)} UTC`;
 };
+
+const DATA_TABLE_FIELD_TO_COLUMN = {
+  temperature: 'temperature',
+  bloodPressureSystolic: 'blood_pressure_systolic',
+  bloodPressureDiastolic: 'blood_pressure_diastolic',
+  heartRate: 'heart_rate',
+  respiratoryRate: 'respiratory_rate',
+  oxygenSaturation: 'oxygen_saturation',
+  pain: 'pain',
+  weight: 'weight',
+  height: 'height',
+} as const satisfies Partial<Record<keyof VitalSigns, string>>;
+
+/**
+ * Data Table edits by Super Admin go through the same audited correction as the flowsheet (new version, prior value
+ * kept, prospective, exact room) instead of an in-place UPDATE. Maps the changed fields to server columns; 0 is kept.
+ */
+export const dataTableUpdateToCorrectionValues = (update: Partial<VitalSigns>): FlowsheetValues => {
+  const values: FlowsheetValues = {};
+  for (const [field, column] of Object.entries(DATA_TABLE_FIELD_TO_COLUMN) as [keyof typeof DATA_TABLE_FIELD_TO_COLUMN, string][]) {
+    const value = update[field];
+    if (typeof value === 'number' && Number.isFinite(value)) values[column] = value;
+  }
+  return values;
+};
