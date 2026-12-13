@@ -283,7 +283,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, onS
                               <span
                                 className="ml-1 cursor-help text-xs text-amber-700"
                                 data-testid="correction-marker"
-                                title={`Corrected (v${observation.version}). Previous: ${previousText ?? 'not documented'}`}
+                                title={`Corrected (v${observation.version}) by ${observation.editedBy ?? 'unknown'} at ${observation.effectiveFrom ?? '—'}. Previous: ${previousText ?? 'not documented'}`}
                                 onClick={(event) => {
                                   event.stopPropagation();
                                   setExpanded(expanded === cellId ? null : cellId);
@@ -298,7 +298,8 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, onS
                         )}
                         {changed && expanded === cellId && (
                           <div className="mt-1 text-xs text-muted-foreground" data-testid="correction-history">
-                            Previous: {previousText ?? 'not documented'} · corrected {observation.effectiveFrom ?? ''}
+                            Previous: {previousText ?? 'not documented'} · corrected by {observation.editedBy ?? 'unknown'} at{' '}
+                            {observation.effectiveFrom ?? '—'} · v{observation.version ?? 1}
                           </div>
                         )}
                       </td>
