@@ -14,6 +14,8 @@ import { generateFeedback } from '../../../lib/feedbackService';
 import { isFeedbackEligibleStatus } from '../../../lib/feedbackEligibility';
 import { supabase } from '../../../lib/supabase';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
+import { OpeningNotesAttemptPanel } from './OpeningNotesAttemptPanel';
+import { OpeningNotesAuthoringSection } from './OpeningNotesAuthoring';
 
 interface ClinicalNotesProps {
   patient: Patient;
@@ -324,6 +326,26 @@ export function ClinicalNotes({ patient, assignmentId, forceBaseline, isObgynRoo
           )}
         </div>
       </div>
+
+      {canEdit && typeof patient.roomId === 'number' && !forceBaseline && (
+        <OpeningNotesAuthoringSection
+          accountId={profile?.id ?? null}
+          patientId={patient.id}
+          roomId={patient.roomId}
+          assignmentId={assignmentId ?? null}
+          defaultSchoolId={patient.schoolId ?? null}
+        />
+      )}
+
+      {assignmentId && !forceBaseline && (canEdit || profile?.role === 'student' || profile?.role === 'test_user') && (
+        <OpeningNotesAttemptPanel
+          accountId={profile?.id ?? null}
+          patientId={patient.id}
+          roomId={patient.roomId ?? null}
+          assignmentId={assignmentId}
+          title={canEdit ? 'Opening notes in this attempt (frozen at Case Start)' : 'Opening notes'}
+        />
+      )}
 
       {canEdit && (
         <Card>

@@ -45,7 +45,7 @@ export type VitalSaveOutcome =
 export const UNCONFIRMED_SAVE_MESSAGE = 'Couldn’t confirm this was saved — it may or may not have been recorded.';
 export const SAVE_TIMEOUT_MS = 20_000;
 
-const newRequestId = (): string => {
+export const newRequestId = (): string => {
   const c = (globalThis as { crypto?: Crypto }).crypto;
   if (c && typeof c.randomUUID === 'function') return c.randomUUID();
   const bytes = new Uint8Array(16);
@@ -174,9 +174,9 @@ const linkedController = (signal?: AbortSignal) => {
   return controller;
 };
 
-class SaveTimeoutError extends Error {}
+export class SaveTimeoutError extends Error {}
 
-const withTimeout = async <T,>(work: (signal: AbortSignal) => Promise<T>, signal: AbortSignal | undefined, timeoutMs: number): Promise<T> => {
+export const withTimeout = async <T,>(work: (signal: AbortSignal) => Promise<T>, signal: AbortSignal | undefined, timeoutMs: number): Promise<T> => {
   const controller = linkedController(signal);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
