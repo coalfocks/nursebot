@@ -153,5 +153,18 @@ ok('H', 'learner cannot modify a flowsheet row directly', Array.isArray(tamper.b
 await rest(`student_room_assignments?id=eq.${ATT.notStartedB}`, SA, { method: 'PATCH', body: JSON.stringify({ case_started_at: new Date().toISOString(), status: 'in_progress' }) });
 const started = await attemptRows(ATT.notStartedB, tok['learner.b']);
 ok('C', 'attempt started after the edits picks them up (server read + client view)', started.status === 200 && arr(started.body).some((v) => v.corrects_vital_id === T1) && arr(started.body).some((v) => v.id === late.body?.id) && (await view(ctx.notStartedB)).some((v) => v.id === late.body?.id));
+// [I] Overview > Edit vitals payload (Super Admin, one changed field) goes through the same audited exact-room correction.
+const iBefore = { roomY: hash(await view(ctx.roomY)), authorB: hash(await view(ctx.authorB)), authorA: hash(await view(ctx.authorA)), raw: hash(await rawRows()) };
+const iMismatch = await rpc('emr_vitals_flowsheet_correct', { p_patient_id: PATIENT2, p_vital_id: F1, p_room_id: 3201, p_base_version: 1, p_values: { oxygen_saturation: 96 } }, SA);
+ok('I', 'Overview correction with a patient that is not the room patient -> 400 (no row written)', iMismatch.status === 400 && /patient_room_mismatch/.test(iMismatch.body?.message ?? '') && hash(await rawRows()) === iBefore.raw, `${iMismatch.status} ${iMismatch.body?.message}`);
+const yLatest = selectLatestFlowsheetVitals(await view(ctx.authorY));
+const iCorr = await rpc('emr_vitals_flowsheet_correct', { p_patient_id: PATIENT, p_vital_id: yLatest?.id, p_room_id: 3201, p_base_version: yLatest?.version ?? 1, p_values: { oxygen_saturation: 96 } }, SA);
+const iRow = Array.isArray(iCorr.body) ? iCorr.body[0] : iCorr.body;
+ok('I', 'Overview correction of room Y latest -> new version, collection time + untouched fields kept', iCorr.status === 200 && iRow?.corrects_vital_id === yLatest?.id && iRow?.timestamp && new Date(iRow.timestamp).getTime() === new Date(yLatest.timestamp).getTime() && Number(iRow.oxygen_saturation) === 96 && Number(iRow.heart_rate) === yLatest.heartRate && iRow.version === (yLatest.version ?? 1) + 1, `${iCorr.status} v${iRow?.version}`);
+const iOrig = arr((await rest(`vital_signs?id=eq.${yLatest?.id}`, SA)).body)[0];
+ok('I', 'Overview correction keeps the original reading unchanged (audit, no in-place UPDATE)', Number(iOrig?.oxygen_saturation) === yLatest?.oxygenSaturation && !iOrig?.deleted_at);
+ok('I', 'Overview correction: room Y in-progress attempt unchanged; room X stages unchanged (hash)', hash(await view(ctx.roomY)) === iBefore.roomY && hash(await view(ctx.authorB)) === iBefore.authorB && hash(await view(ctx.authorA)) === iBefore.authorA);
+const iStale = await rpc('emr_vitals_flowsheet_correct', { p_patient_id: PATIENT, p_vital_id: yLatest?.id, p_room_id: 3201, p_base_version: yLatest?.version ?? 1, p_values: { oxygen_saturation: 97 } }, SA);
+ok('I', 'late/duplicate Overview save on the same base version -> 409 (never a second silent write)', iStale.status === 409, `${iStale.status} ${iStale.body?.message}`);
 fs.writeFileSync(process.env.OUT ?? '/dev/null', JSON.stringify({ before, after, denied, matrix, results }, null, 1));
 console.log(`\n${results.filter((r) => r.pass).length}/${results.length} passed`);
