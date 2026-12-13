@@ -77,9 +77,11 @@ for i in 1 2 3 4; do call $M > /tmp/p85mar/conc.$i & done; wait
 echo "   concurrent results: $(cat /tmp/p85mar/conc.* | sort | uniq -c | tr '\n' ' ')"
 check "concurrent: one assignment" 1 "$(q "select count(*) from public.student_room_assignments where id='$M'")"
 check "concurrent: one snapshot" 1 "$(q "select count(*) from public.manual_mar_assignment_snapshots where assignment_id='$M'")"
-# Real 20261029173000 behavior under true concurrency: one creator; the losers fail with 23505 duplicate key (no extra
-# assignment/snapshot); a follow-up retry with the same envelope replays.
-check "concurrent: losers fail with duplicate key" 3 "$(grep -l 'duplicate key\|PL/pgSQL function' /tmp/p85mar/conc.* | wc -l)"
+# With 20261213020000 (advisory lock per assignment UUID) under true concurrency: one creator, the other three wait and
+# take the replay path (no 23505 duplicate key); a follow-up retry with the same envelope replays too.
+# (Before 20261213020000 the three losers failed with 23505 duplicate key.)
+check "concurrent: no duplicate key errors" 0 "$(grep -l 'duplicate key\|ERROR' /tmp/p85mar/conc.* | wc -l)"
+check "concurrent: three replays" 3 "$(grep -c '^true$' /tmp/p85mar/conc.* | awk -F: '{s+=$2} END {print s}')"
 check "concurrent: follow-up retry replays" true "$(call $M)"
 check "concurrent: exactly one creator" 1 "$(grep -c '^false$' /tmp/p85mar/conc.* | awk -F: '{s+=$2} END {print s}')"
 check "retry with different envelope rejected" 'ERR:MAR_TEST_ASSIGNMENT_RETRY_MISMATCH' "$(sqlas $A "select public.create_test_user_assignment_with_manual_snapshot('$N', 2005, 'syn-mar-v1', '2026-12-14T00:00:00Z', '2026-12-13T00:00:00Z', null)")"
