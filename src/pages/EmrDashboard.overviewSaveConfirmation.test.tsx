@@ -1,6 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ReactNode } from 'react';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { Patient, VitalSigns } from '../features/emr/lib/types';
 
@@ -10,7 +9,6 @@ const { api, auth } = vi.hoisted(() => ({
     listPatientsForStudent: vi.fn(),
     listOrders: vi.fn(),
     listVitals: vi.fn(),
-    listFlowsheetVitals: vi.fn(),
     listFlowsheetVitals: vi.fn(),
     addVitals: vi.fn(),
     correctFlowsheetVital: vi.fn(),

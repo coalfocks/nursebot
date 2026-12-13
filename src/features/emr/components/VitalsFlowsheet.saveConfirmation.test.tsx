@@ -1,4 +1,4 @@
-import { beforeEach, describe, vi } from 'vitest';
+import { beforeEach, describe, expect, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { VitalsFlowsheet } from './VitalsFlowsheet';
 import type { Patient, VitalSigns } from '../lib/types';

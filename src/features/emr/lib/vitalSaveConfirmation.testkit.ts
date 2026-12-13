@@ -254,7 +254,7 @@ export const defineSaveConfirmationSuite = (makeDriver: () => SaveConfirmationDr
     d.fill('normal');
     const write = d.server.correct;
     const add = d.server.add;
-    const tamper = async (result: Promise<Awaited<ReturnType<typeof write>>>) => {
+    const tamper = async <R extends Awaited<ReturnType<typeof write>> | Awaited<ReturnType<typeof add>>>(result: Promise<R>): Promise<R> => {
       const r = await result;
       if (r.ok) {
         const stored = d.server.rows().find((row) => row.id === r.vital.id)!;

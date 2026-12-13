@@ -5,7 +5,7 @@ const { from, rpc } = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn() }));
 vi.mock('../../../lib/supabase', () => ({ supabase: { from, rpc } }));
 
 import { emrApi, toFlowsheetWriteResult } from './api';
-import { checkPendingVitalWrite, createPendingVitalWrite, recheckVitalWrite, saveVitalWithConfirmation, type PendingVitalWrite } from './vitalSaveConfirmation';
+import { checkPendingVitalWrite, createPendingVitalWrite, recheckVitalWrite, saveVitalWithConfirmation, type PendingVitalWrite, type VitalSaveDeps } from './vitalSaveConfirmation';
 import type { FlowsheetObservation } from './vitalFlowsheet';
 
 const original: FlowsheetObservation = {
@@ -61,7 +61,8 @@ describe('checkPendingVitalWrite', () => {
 });
 
 describe('saveVitalWithConfirmation / recheckVitalWrite', () => {
-  const deps = (write: ReturnType<typeof vi.fn>, read: ReturnType<typeof vi.fn>) => ({ write, read, isCurrent: () => true });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- loose mocks: tests feed malformed/never-resolving results on purpose
+  const deps = (write: (...args: any[]) => any, read: (...args: any[]) => any): VitalSaveDeps => ({ write, read, isCurrent: () => true });
   it('lost response (throw) and unknown failure (no SQLSTATE) are unconfirmed; a SQLSTATE refusal is rejected', async () => {
     const p = pendingCorrect();
     const read = vi.fn();
@@ -81,7 +82,7 @@ describe('saveVitalWithConfirmation / recheckVitalWrite', () => {
     let current = true;
     const write = vi.fn(async () => {
       current = false;
-      return { ok: true, vital: head(p), rowId: 'v2', rowVersion: 2 };
+      return { ok: true as const, vital: head(p), rowId: 'v2', rowVersion: 2 };
     });
     expect(await saveVitalWithConfirmation(p, { write, read, isCurrent: () => current })).toEqual({ status: 'stale' });
   });
