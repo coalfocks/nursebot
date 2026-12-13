@@ -166,5 +166,57 @@ ok('I', 'Overview correction keeps the original reading unchanged (audit, no in-
 ok('I', 'Overview correction: room Y in-progress attempt unchanged; room X stages unchanged (hash)', hash(await view(ctx.roomY)) === iBefore.roomY && hash(await view(ctx.authorB)) === iBefore.authorB && hash(await view(ctx.authorA)) === iBefore.authorA);
 const iStale = await rpc('emr_vitals_flowsheet_correct', { p_patient_id: PATIENT, p_vital_id: yLatest?.id, p_room_id: 3201, p_base_version: yLatest?.version ?? 1, p_values: { oxygen_saturation: 97 } }, SA);
 ok('I', 'late/duplicate Overview save on the same base version -> 409 (never a second silent write)', iStale.status === 409, `${iStale.status} ${iStale.body?.message}`);
+// [J] Reliable save confirmation: idempotent writes by client request key (no duplicate from retry/double-click/lost response).
+const key = () => crypto.randomUUID();
+const byKey = async (k, token = SA) => rpc('emr_vitals_flowsheet_by_request', { p_client_request_id: k }, token);
+const keyCount = async (k) => arr((await rest(`vital_signs?client_request_id=eq.${k}`, SA)).body).length;
+const yHead = selectLatestFlowsheetVitals(await view(ctx.authorY));
+const K1 = key();
+const jArgs = { p_patient_id: PATIENT, p_vital_id: yHead?.id, p_room_id: 3201, p_base_version: yHead?.version ?? 1, p_values: { pain: 0, oxygen_flow_lpm: 0 }, p_client_request_id: K1 };
+const j1 = await rpc('emr_vitals_flowsheet_correct', jArgs, SA);
+const j1b = await rpc('emr_vitals_flowsheet_correct', jArgs, SA); // retry after a "lost" response: base version has moved
+ok('J', 'correction repeated with the same key returns the same row (no 409, no duplicate)', j1.status === 200 && j1b.status === 200 && j1.body?.id && j1b.body?.id === j1.body?.id && j1b.body?.version === j1.body?.version && (await keyCount(K1)) === 1, `${j1.status}/${j1b.status} ${j1.body?.id === j1b.body?.id}`);
+ok('J', 'keyed correction stores zero pain / zero O2 flow exactly and the key', Number(j1.body?.pain) === 0 && j1.body?.pain !== null && Number(j1.body?.oxygen_flow_lpm) === 0 && j1.body?.oxygen_flow_lpm !== null && j1.body?.client_request_id === K1);
+const jNoKey = await rpc('emr_vitals_flowsheet_correct', { ...jArgs, p_client_request_id: null }, SA);
+ok('J', 'the same correction WITHOUT a key is still a CAS 409 (head moved)', jNoKey.status === 409, `${jNoKey.status}`);
+const K2 = key();
+const addArgs = { p_room_id: 3201, p_patient_id: PATIENT, p_collected_at: '2026-12-12T13:14:15.678Z', p_values: { heart_rate: 81, pain: 0 }, p_client_request_id: K2 };
+const j2 = await Promise.all([1, 2, 3].map(() => rpc('emr_vitals_flowsheet_add', addArgs, SA)));
+ok('J', 'three concurrent adds with one key -> one row, all answers the same id', j2.every((r) => r.status === 200 && r.body?.id === j2[0].body?.id) && (await keyCount(K2)) === 1, j2.map((r) => r.status).join(','));
+const K3 = key();
+const yHead2 = selectLatestFlowsheetVitals(await view(ctx.authorY));
+const j3 = await Promise.all([1, 2, 3].map(() => rpc('emr_vitals_flowsheet_correct', { p_patient_id: PATIENT, p_vital_id: yHead2?.id, p_room_id: 3201, p_base_version: yHead2?.version ?? 1, p_values: { heart_rate: 79 }, p_client_request_id: K3 }, SA)));
+ok('J', 'three concurrent corrections with one key -> one row, all answers the same id', j3.every((r) => r.status === 200 && r.body?.id === j3[0].body?.id) && (await keyCount(K3)) === 1, j3.map((r) => r.status).join(','));
+const jl = await byKey(K1);
+ok('J', 'lookup by key (Super Admin) returns exactly the keyed row', jl.status === 200 && arr(jl.body).length === 1 && arr(jl.body)[0].id === j1.body?.id, `${jl.status} ${arr(jl.body).length}`);
+const jNone = await byKey(key());
+ok('J', 'lookup of an unused key returns nothing (not recorded)', jNone.status === 200 && arr(jNone.body).length === 0);
+for (const who of ['testuser.a', 'learner.b', 'learner.c', 'admin.school1', 'admin.school2', null]) {
+  const l = await byKey(K1, who ? tok[who] : null);
+  const kd = key();
+  const c = await rpc('emr_vitals_flowsheet_correct', { ...jArgs, p_client_request_id: kd }, who ? tok[who] : null);
+  const a = await rpc('emr_vitals_flowsheet_add', { ...addArgs, p_client_request_id: kd }, who ? tok[who] : null);
+  const want = who ? 403 : 401;
+  ok('J', `${who ?? 'anon'}: keyed correct/add/lookup denied (${want}), nothing recorded`, c.status === want && a.status === want && l.status === want && (await keyCount(kd)) === 0, `${c.status}/${a.status}/${l.status}`);
+}
+const reuseVals = await rpc('emr_vitals_flowsheet_add', { ...addArgs, p_values: { heart_rate: 82, pain: 0 } }, SA);
+ok('J', 'reusing a key for different values -> 400 idempotency_key_reused, no row', reuseVals.status === 400 && /idempotency_key_reused/.test(reuseVals.body?.message ?? '') && (await keyCount(K2)) === 1, `${reuseVals.status} ${reuseVals.body?.message}`);
+const reuseTime = await rpc('emr_vitals_flowsheet_add', { ...addArgs, p_collected_at: '2026-12-12T13:14:16Z' }, SA);
+ok('J', 'reusing a key for another collection time -> 400 idempotency_key_reused', reuseTime.status === 400 && /idempotency_key_reused/.test(reuseTime.body?.message ?? ''), `${reuseTime.status}`);
+const reuseTarget = await rpc('emr_vitals_flowsheet_correct', { ...jArgs, p_client_request_id: K2 }, SA);
+ok('J', 'reusing an add key for a correction -> 400 idempotency_key_reused', reuseTarget.status === 400 && /idempotency_key_reused/.test(reuseTarget.body?.message ?? ''), `${reuseTarget.status}`);
+const jMismatch = await rpc('emr_vitals_flowsheet_add', { ...addArgs, p_patient_id: PATIENT2 }, SA);
+ok('J', 'keyed replay cannot cross charts: other patient for the room -> 400 patient_room_mismatch', jMismatch.status === 400 && /patient_room_mismatch/.test(jMismatch.body?.message ?? ''), `${jMismatch.status} ${jMismatch.body?.message}`);
+const jRoom = await rpc('emr_vitals_flowsheet_add', { ...addArgs, p_room_id: 3102 }, SA);
+ok('J', 'keyed replay in another room -> 400 (mismatch or key reused), no row', jRoom.status === 400 && (await keyCount(K2)) === 1, `${jRoom.status} ${jRoom.body?.message}`);
+const yStart = await startOf(ATT.roomY);
+const yRows = arr((await attemptRows(ATT.roomY, SA, 3201)).body);
+ok('J', 'attempt cutoff still applies to keyed rows (attempt started earlier does not see them)', yStart && !yRows.some((v) => [K1, K2, K3].includes(v.client_request_id)), `start ${yStart}`);
+await rest(`student_room_assignments?id=eq.${ATT.roomY}`, SA, { method: 'PATCH', body: JSON.stringify({ case_started_at: null }) });
+const yNull = arr((await attemptRows(ATT.roomY, SA, 3201)).body);
+await rest(`student_room_assignments?id=eq.${ATT.roomY}`, SA, { method: 'PATCH', body: JSON.stringify({ case_started_at: yStart }) });
+ok('J', 'unknown (NULL) attempt start still fails closed: no flowsheet-authored rows', yNull.length > 0 && yNull.every((v) => !v.effective_from), `rows ${yNull.length}`);
+const forgedKey = await rest('vital_signs', tok['learner.b'], { method: 'POST', body: JSON.stringify({ patient_id: PATIENT, room_id: 3102, override_scope: 'room', timestamp: '2026-12-12T12:00:00Z', heart_rate: 1, client_request_id: key() }) });
+ok('J', 'learner cannot squat a request key with a direct insert', forgedKey.status === 403 || forgedKey.status === 401, `${forgedKey.status}`);
 fs.writeFileSync(process.env.OUT ?? '/dev/null', JSON.stringify({ before, after, denied, matrix, results }, null, 1));
 console.log(`\n${results.filter((r) => r.pass).length}/${results.length} passed`);
