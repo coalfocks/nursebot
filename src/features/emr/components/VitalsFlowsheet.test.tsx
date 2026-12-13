@@ -1,0 +1,120 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { VitalsFlowsheet } from './VitalsFlowsheet';
+import type { Patient } from '../lib/types';
+import type { FlowsheetObservation } from '../lib/vitalFlowsheet';
+
+const { api } = vi.hoisted(() => ({
+  api: { listFlowsheetVitals: vi.fn(), correctFlowsheetVital: vi.fn(), addFlowsheetObservation: vi.fn() },
+}));
+vi.mock('../lib/api', () => ({ emrApi: api }));
+
+const patient: Patient = { id: 'p', roomId: 3102, mrn: 'SYN', firstName: 'Syn', lastName: 'Patient', dateOfBirth: '2000-01-01', gender: 'Other', allergies: [] };
+const obs = (id: string, timestamp: string, extra: Partial<FlowsheetObservation> = {}): FlowsheetObservation => ({
+  id, patientId: 'p', roomId: 3102, overrideScope: 'room', timestamp, version: 1, previous: [], corrected: false, ...extra,
+});
+const t1 = obs('t1', '2026-12-12T08:00:00Z', { heartRate: 112, pain: 6, oxygenDevice: 'Nasal cannula', oxygenFlowLpm: 2, temperatureRaw: 98.6 });
+const t3 = obs('t3', '2026-12-12T10:00:00Z', { heartRate: 92, pain: 0, oxygenDevice: 'Room air', oxygenFlowLpm: 0, oxygenSaturation: 96 });
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  api.listFlowsheetVitals.mockResolvedValue([t1, t3]);
+});
+
+const hrRow = () => screen.getByTestId('flowsheet-row-heartRate');
+
+describe('VitalsFlowsheet', () => {
+  it('renders time columns ascending with SpO2, O2 device/flow and zero pain/flow as 0', async () => {
+    render(<VitalsFlowsheet patient={patient} canEdit={false} />);
+    const cols = await screen.findAllByTestId('flowsheet-time-column');
+    expect(cols.map((c) => c.getAttribute('data-collected-at'))).toEqual([t1.timestamp, t3.timestamp]);
+    expect(within(screen.getByTestId('flowsheet-row-pain')).getAllByTestId('cell-value').map((c) => c.textContent)).toEqual(['6', '0']);
+    expect(within(screen.getByTestId('flowsheet-row-oxygenFlowLpm')).getAllByTestId('cell-value').map((c) => c.textContent)).toEqual(['2', '0']);
+    expect(within(screen.getByTestId('flowsheet-row-oxygenDevice')).getAllByTestId('cell-value').map((c) => c.textContent)).toEqual(['Nasal cannula', 'Room air']);
+    expect(within(screen.getByTestId('flowsheet-row-temperatureRaw')).getAllByTestId('cell-value')[0].textContent).toBe('98.6 °F');
+  });
+
+  it('learner view is read-only: no Add observation, no correction buttons, no markers', async () => {
+    api.listFlowsheetVitals.mockResolvedValue([{ ...t1, corrected: true, version: 2, previous: [obs('t0', t1.timestamp, { heartRate: 100 })] }, t3]);
+    render(<VitalsFlowsheet patient={patient} assignmentId="attempt" canEdit />);
+    await screen.findAllByTestId('flowsheet-time-column');
+    expect(screen.queryByTestId('flowsheet-add-observation')).toBeNull();
+    expect(screen.queryAllByRole('button')).toHaveLength(0);
+    expect(screen.queryByTestId('correction-marker')).toBeNull();
+  });
+
+  it('correct vs add are distinct controls calling distinct APIs', async () => {
+    render(<VitalsFlowsheet patient={patient} canEdit />);
+    await screen.findAllByTestId('flowsheet-time-column');
+    fireEvent.click(within(hrRow()).getAllByRole('button')[0]);
+    expect(screen.getByRole('button', { name: 'Save correction' })).toBeInTheDocument();
+    expect(screen.queryByTestId('add-observation-dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByTestId('flowsheet-add-observation'));
+    expect(screen.getByTestId('add-observation-dialog')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save correction' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('Collection time'), { target: { value: '2026-12-12T11:00:00Z' } });
+    fireEvent.change(screen.getByLabelText('New Pain score'), { target: { value: '0' } });
+    const added = obs('new', '2026-12-12T11:00:00Z', { pain: 0, effectiveFrom: '2026-12-13T03:00:00Z', editedBy: 'sa' });
+    api.addFlowsheetObservation.mockResolvedValue({ ok: true, vital: added });
+    api.listFlowsheetVitals.mockResolvedValue([t1, t3, added]);
+    fireEvent.click(screen.getByRole('button', { name: 'Save new observation' }));
+    await waitFor(() => expect(api.addFlowsheetObservation).toHaveBeenCalledWith({ roomId: 3102, patientId: 'p', collectedAt: '2026-12-12T11:00:00Z', values: { pain: 0 } }));
+    expect(api.correctFlowsheetVital).not.toHaveBeenCalled();
+    expect(await screen.findByTestId('flowsheet-readback')).toHaveTextContent('new observation');
+    expect(screen.getByTestId('readback-pain').textContent).toBe('0');
+  });
+
+  it('inline correction: validation error keeps the draft and does not call the API', async () => {
+    render(<VitalsFlowsheet patient={patient} canEdit />);
+    await screen.findAllByTestId('flowsheet-time-column');
+    fireEvent.click(within(hrRow()).getAllByRole('button')[0]);
+    fireEvent.change(screen.getByLabelText('Correct Heart rate'), { target: { value: '9999' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect((screen.getByLabelText('Correct Heart rate') as HTMLInputElement).value).toBe('9999');
+    expect(api.correctFlowsheetVital).not.toHaveBeenCalled();
+  });
+
+  it('inline correction: 409 keeps the draft, shows the conflict and reloads', async () => {
+    api.correctFlowsheetVital.mockResolvedValue({ ok: false, kind: 'conflict', message: 'Someone else changed this reading.' });
+    render(<VitalsFlowsheet patient={patient} canEdit />);
+    await screen.findAllByTestId('flowsheet-time-column');
+    fireEvent.click(within(hrRow()).getAllByRole('button')[0]);
+    fireEvent.change(screen.getByLabelText('Correct Heart rate'), { target: { value: '130' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
+    expect(await screen.findByText('Someone else changed this reading.')).toBeInTheDocument();
+    expect((screen.getByLabelText('Correct Heart rate') as HTMLInputElement).value).toBe('130');
+    expect(api.correctFlowsheetVital).toHaveBeenCalledWith({ vitalId: 't1', roomId: 3102, baseVersion: 1, values: { heart_rate: 130 } });
+    await waitFor(() => expect(api.listFlowsheetVitals).toHaveBeenCalledTimes(2));
+  });
+
+  it('inline correction: single-flight, server readback, marker with previous value', async () => {
+    let resolve!: (v: unknown) => void;
+    api.correctFlowsheetVital.mockReturnValue(new Promise((r) => { resolve = r; }));
+    render(<VitalsFlowsheet patient={patient} canEdit />);
+    await screen.findAllByTestId('flowsheet-time-column');
+    fireEvent.click(within(hrRow()).getAllByRole('button')[0]);
+    fireEvent.change(screen.getByLabelText('Correct Heart rate'), { target: { value: '130' } });
+    fireEvent.keyDown(screen.getByLabelText('Correct Heart rate'), { key: 'Enter' });
+    fireEvent.keyDown(screen.getByLabelText('Correct Heart rate'), { key: 'Enter' });
+    expect(api.correctFlowsheetVital).toHaveBeenCalledTimes(1);
+    const head = obs('t1c', t1.timestamp, { ...t1, id: 't1c', heartRate: 130, version: 2, corrected: true, previous: [t1], editedBy: 'sa', effectiveFrom: '2026-12-13T03:00:00Z' });
+    api.listFlowsheetVitals.mockResolvedValue([head, t3]);
+    resolve({ ok: true, vital: head });
+    const readback = await screen.findByTestId('flowsheet-readback');
+    expect(readback).toHaveTextContent('version 2');
+    expect(screen.getByTestId('readback-heartRate').textContent).toBe('130');
+    const marker = within(hrRow()).getByTestId('correction-marker');
+    expect(marker.getAttribute('title')).toContain('Previous: 112');
+  });
+
+  it('clears drafts when the account changes', async () => {
+    const { rerender } = render(<VitalsFlowsheet patient={patient} canEdit accountId="a" />);
+    await screen.findAllByTestId('flowsheet-time-column');
+    fireEvent.click(screen.getByTestId('flowsheet-add-observation'));
+    expect(screen.getByTestId('add-observation-dialog')).toBeInTheDocument();
+    rerender(<VitalsFlowsheet patient={patient} canEdit accountId="b" />);
+    await waitFor(() => expect(screen.queryByTestId('add-observation-dialog')).toBeNull());
+  });
+});
