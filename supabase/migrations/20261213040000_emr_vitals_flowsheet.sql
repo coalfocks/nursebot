@@ -18,8 +18,21 @@
 --   * Concurrency: a correction carries the base version it was made against; if the target is no longer the head of its
 --     chain for that room (someone corrected it first) or the version moved, it fails with version_conflict (HTTP 409).
 --
--- Access: only Super Admin. Functions are SECURITY DEFINER, check profiles.role = 'super_admin' for auth.uid() and are
--- granted to authenticated only (anon/public revoked). No RLS policy on vital_signs is changed.
+--   * Chart isolation (server side): every write names the patient AND the room; the patient must be the room's patient
+--     (rooms.patient_id, or legacy patients.room_id) and a corrected row must belong to that patient and be visible in
+--     that room's chart (baseline of the patient, a room row of the room's lineage, or an exact-room row of that room;
+--     never an attempt row, another room, or another stage's exact-room row). Mismatches fail with
+--     patient_room_mismatch / row_not_in_chart (22023, HTTP 400).
+--   * Attempt cutoff (server side): emr_vitals_flowsheet_attempt_rows(attempt, patient, room) returns only the caller's
+--     own attempt (Super Admin: any) and never a flowsheet row effective after that attempt's case_started_at. Unknown /
+--     NULL case start fails closed (no flowsheet-authored rows at all, legacy rows only).
+--
+-- Access: writes only Super Admin. Functions are SECURITY DEFINER, check profiles.role = 'super_admin' for auth.uid()
+-- (attempt reads: the attempt's own learner or Super Admin) and are granted to authenticated only (anon/public revoked).
+-- RLS: existing policies on vital_signs are NOT changed. ONE additive RESTRICTIVE policy is added (to authenticated) so a
+-- direct table read/write cannot reach flowsheet-authored rows (effective_from is not null) unless the caller is Super
+-- Admin; learners read them only through the attempt-scoped function above. Legacy rows (effective_from null) are
+-- unaffected. anon is unaffected (the existing permissive policies already return nothing to anon).
 
 alter table public.vital_signs
   add column if not exists oxygen_device text,
@@ -87,8 +100,50 @@ begin
 end;
 $$;
 
+-- The room's patient (rooms.patient_id; legacy rooms without one resolve through patients.room_id, as the client does).
+create or replace function public.emr_vitals_flowsheet_patient_in_room(p_patient_id uuid, p_room_id bigint)
+returns boolean
+language sql stable security definer set search_path = pg_catalog, public
+as $$
+  select p_patient_id is not null and p_room_id is not null and exists (
+    select 1 from public.rooms r
+    where r.id = p_room_id
+      and (r.patient_id = p_patient_id
+           or (r.patient_id is null and exists (select 1 from public.patients pt where pt.id = p_patient_id and pt.room_id = p_room_id)))
+  );
+$$;
+
+-- The room and the stages it continues from (rooms.continues_from chain), same as the client's getRoomLineage.
+create or replace function public.emr_vitals_flowsheet_room_lineage(p_room_id bigint)
+returns setof bigint
+language sql stable security definer set search_path = pg_catalog, public
+as $$
+  with recursive chain(id, continues_from, depth) as (
+    select r.id, r.continues_from, 0 from public.rooms r where r.id = p_room_id
+    union all
+    select r.id, r.continues_from, c.depth + 1 from public.rooms r join chain c on r.id = c.continues_from where c.depth < 50
+  )
+  select distinct id from chain;
+$$;
+
+-- Is this (non-attempt) row part of the given patient's chart in the given room? Mirrors scopeMatchesContext + exact room.
+create or replace function public.emr_vitals_flowsheet_row_in_chart(p_row public.vital_signs, p_patient_id uuid, p_room_id bigint)
+returns boolean
+language sql stable security definer set search_path = pg_catalog, public
+as $$
+  select p_row.patient_id is not distinct from p_patient_id
+     and p_row.assignment_id is null
+     and case
+           when p_row.flowsheet_exact_room then p_row.room_id is not distinct from p_room_id
+           when coalesce(p_row.override_scope, case when p_row.room_id is not null then 'room' else 'baseline' end) = 'baseline' then true
+           when coalesce(p_row.override_scope, 'room') = 'room' then p_row.room_id in (select public.emr_vitals_flowsheet_room_lineage(p_room_id))
+           else false
+         end;
+$$;
+
 -- Correct an existing reading in one exact room. Returns the new (head) row.
-create or replace function public.emr_vitals_flowsheet_correct(p_vital_id uuid, p_room_id bigint, p_base_version integer, p_values jsonb)
+drop function if exists public.emr_vitals_flowsheet_correct(uuid, bigint, integer, jsonb);  -- pre-isolation signature (preview only)
+create or replace function public.emr_vitals_flowsheet_correct(p_vital_id uuid, p_patient_id uuid, p_room_id bigint, p_base_version integer, p_values jsonb)
 returns public.vital_signs
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
@@ -99,10 +154,15 @@ declare
 begin
   if not public.emr_vitals_flowsheet_is_super_admin() then raise exception 'forbidden' using errcode = '42501'; end if;
   if not exists (select 1 from public.rooms where id = p_room_id) then raise exception 'room_not_found' using errcode = 'P0002'; end if;
+  if not public.emr_vitals_flowsheet_patient_in_room(p_patient_id, p_room_id) then
+    raise exception 'patient_room_mismatch' using errcode = '22023', detail = 'The patient is not the patient of this room.';
+  end if;
   select * into orig from public.vital_signs where id = p_vital_id and deleted_at is null for update;
   if not found then raise exception 'vital_not_found' using errcode = 'P0002'; end if;
   if orig.assignment_id is not null then raise exception 'attempt_rows_are_read_only' using errcode = '42501'; end if;
-  if orig.flowsheet_exact_room and orig.room_id is distinct from p_room_id then raise exception 'other_room_row' using errcode = '42501'; end if;
+  if not public.emr_vitals_flowsheet_row_in_chart(orig, p_patient_id, p_room_id) then
+    raise exception 'row_not_in_chart' using errcode = '22023', detail = 'The reading does not belong to this patient/room/stage.';
+  end if;
   if orig.version <> coalesce(p_base_version, -1)
      or exists (select 1 from public.vital_signs c where c.corrects_vital_id = orig.id and c.room_id = p_room_id and c.deleted_at is null) then
     raise exception 'version_conflict' using errcode = 'PT409';
@@ -142,6 +202,9 @@ begin
   select school_id into room_school from public.rooms where id = p_room_id;
   if not found then raise exception 'room_not_found' using errcode = 'P0002'; end if;
   if not exists (select 1 from public.patients where id = p_patient_id) then raise exception 'patient_not_found' using errcode = 'P0002'; end if;
+  if not public.emr_vitals_flowsheet_patient_in_room(p_patient_id, p_room_id) then
+    raise exception 'patient_room_mismatch' using errcode = '22023', detail = 'The patient is not the patient of this room.';
+  end if;
   nxt.id := gen_random_uuid();
   nxt.patient_id := p_patient_id;
   nxt.school_id := room_school;
@@ -160,10 +223,58 @@ begin
 end;
 $$;
 
+-- Attempt-scoped read: the caller's own attempt (Super Admin: any), cutoff-filtered at the attempt's Case Start.
+create or replace function public.emr_vitals_flowsheet_attempt_rows(p_assignment_id uuid, p_patient_id uuid, p_room_id bigint default null)
+returns setof public.vital_signs
+language plpgsql stable security definer set search_path = pg_catalog, public
+as $$
+declare
+  att record;
+  is_sa boolean := public.emr_vitals_flowsheet_is_super_admin();
+begin
+  if auth.uid() is null then raise exception 'forbidden' using errcode = '42501'; end if;
+  select a.id, a.student_id, a.room_id, a.case_started_at into att from public.student_room_assignments a where a.id = p_assignment_id;
+  if not found and is_sa then raise exception 'attempt_not_found' using errcode = 'P0002'; end if;
+  if not found or (att.student_id is distinct from auth.uid() and not is_sa) then
+    raise exception 'forbidden' using errcode = '42501'; -- someone else's attempt (or unknown id) looks the same
+  end if;
+  if p_room_id is not null and p_room_id is distinct from att.room_id then
+    raise exception 'attempt_room_mismatch' using errcode = '22023';
+  end if;
+  if not public.emr_vitals_flowsheet_patient_in_room(p_patient_id, att.room_id) then
+    raise exception 'patient_room_mismatch' using errcode = '22023';
+  end if;
+  return query
+    select v.* from public.vital_signs v
+    where v.patient_id = p_patient_id
+      and v.deleted_at is null
+      and (v.assignment_id is null or v.assignment_id = att.id)            -- never another attempt's rows
+      and (not v.flowsheet_exact_room or v.room_id = att.room_id)          -- exact-room rows only in their room
+      -- prospective cutoff; unknown/NULL case start fails closed (legacy rows only)
+      and (v.effective_from is null or (att.case_started_at is not null and v.effective_from <= att.case_started_at))
+    order by v.timestamp desc, v.created_at desc, v.id desc;
+end;
+$$;
+
+-- Direct table access cannot reach flowsheet-authored rows unless Super Admin (restrictive: ANDed with existing policies).
+drop policy if exists emr_vitals_flowsheet_rows_super_admin_only on public.vital_signs;
+create policy emr_vitals_flowsheet_rows_super_admin_only on public.vital_signs
+  as restrictive for all to authenticated
+  using (effective_from is null or (select public.emr_vitals_flowsheet_is_super_admin()))
+  with check (
+    (effective_from is null and corrects_vital_id is null and not flowsheet_exact_room and edited_by is null)
+    or (select public.emr_vitals_flowsheet_is_super_admin())
+  );
+
+revoke all on function public.emr_vitals_flowsheet_patient_in_room(uuid, bigint) from public, anon, authenticated;
+revoke all on function public.emr_vitals_flowsheet_room_lineage(bigint) from public, anon, authenticated;
+revoke all on function public.emr_vitals_flowsheet_row_in_chart(public.vital_signs, uuid, bigint) from public, anon, authenticated;
+revoke all on function public.emr_vitals_flowsheet_attempt_rows(uuid, uuid, bigint) from public, anon;
+grant execute on function public.emr_vitals_flowsheet_attempt_rows(uuid, uuid, bigint) to authenticated;
 revoke all on function public.emr_vitals_flowsheet_is_super_admin() from public, anon;
 revoke all on function public.emr_vitals_flowsheet_apply_values(public.vital_signs, jsonb) from public, anon, authenticated;
-revoke all on function public.emr_vitals_flowsheet_correct(uuid, bigint, integer, jsonb) from public, anon;
+revoke all on function public.emr_vitals_flowsheet_correct(uuid, uuid, bigint, integer, jsonb) from public, anon;
 revoke all on function public.emr_vitals_flowsheet_add(bigint, uuid, timestamptz, jsonb) from public, anon;
 grant execute on function public.emr_vitals_flowsheet_is_super_admin() to authenticated;
-grant execute on function public.emr_vitals_flowsheet_correct(uuid, bigint, integer, jsonb) to authenticated;
+grant execute on function public.emr_vitals_flowsheet_correct(uuid, uuid, bigint, integer, jsonb) to authenticated;
 grant execute on function public.emr_vitals_flowsheet_add(bigint, uuid, timestamptz, jsonb) to authenticated;

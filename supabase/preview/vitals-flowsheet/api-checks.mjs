@@ -27,6 +27,7 @@ const view = async ({ roomId, assignmentId }) => {
   const resolved = resolveFlowsheetVitals([...scoped, ...rows.filter((v) => !ids.has(v.id))], { roomId, assignmentId, attemptStartedAt }).filter((v) => ids.has(v.id));
   return resolved.map(({ previous, ...v }) => ({ ...v, previous: previous.map((p) => p.id) }));
 };
+const arr = (b) => (Array.isArray(b) ? b : []);
 const hash = (x) => crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex').slice(0, 16);
 const ATT = { completedA: 'a7000000-0000-4000-8000-0000000000a0', inProgressA: 'a7000000-0000-4000-8000-0000000000a1', notStartedB: 'a7000000-0000-4000-8000-0000000000b1', otherSchoolC: 'a7000000-0000-4000-8000-0000000000c1', stageA: 'a7000000-0000-4000-8000-0000000000a2', roomY: 'a7000000-0000-4000-8000-0000000000f1' };
 const ctx = { completedA: { roomId: 3102, assignmentId: ATT.completedA }, inProgressA: { roomId: 3102, assignmentId: ATT.inProgressA }, notStartedB: { roomId: 3102, assignmentId: ATT.notStartedB }, otherSchoolC: { roomId: 3102, assignmentId: ATT.otherSchoolC }, stageA: { roomId: 3101, assignmentId: ATT.stageA }, roomY: { roomId: 3201, assignmentId: ATT.roomY }, authorB: { roomId: 3102 }, authorA: { roomId: 3101 }, authorY: { roomId: 3201 } };
@@ -36,7 +37,7 @@ const T1 = '7c000000-0000-4000-8000-0000000000b1', T3 = '7c000000-0000-4000-8000
 // F. access matrix (before any SA edit so a denied call cannot have changed data)
 const denied = [];
 for (const who of ['testuser.a', 'learner.b', 'learner.c', 'admin.school1', 'admin.school2', null]) {
-  const c = await rpc('emr_vitals_flowsheet_correct', { p_vital_id: T1, p_room_id: 3102, p_base_version: 1, p_values: { heart_rate: 1 } }, who ? tok[who] : null);
+  const c = await rpc('emr_vitals_flowsheet_correct', { p_patient_id: PATIENT, p_vital_id: T1, p_room_id: 3102, p_base_version: 1, p_values: { heart_rate: 1 } }, who ? tok[who] : null);
   const a = await rpc('emr_vitals_flowsheet_add', { p_room_id: 3102, p_patient_id: PATIENT, p_collected_at: '2026-12-13T11:00:00Z', p_values: { heart_rate: 1 } }, who ? tok[who] : null);
   denied.push(`${who ?? 'anon'}:${c.status}/${c.body?.code ?? ''}:${a.status}/${a.body?.code ?? ''}`);
   ok('F', `${who ?? 'anon'} correct+add denied`, c.status >= 400 && a.status >= 400 && ['42501'].includes(c.body?.code) && ['42501'].includes(a.body?.code), `correct ${c.status} ${c.body?.code} ${c.body?.message}; add ${a.status} ${a.body?.code}`);
@@ -46,7 +47,7 @@ ok('F', 'no rows changed by denied calls', hash(await rawRows()) === hash(await 
 // A. reproduce the Overview bug (legacy updated_at order) and the fix
 const sa0 = await view(ctx.authorB);
 ok('A', 'before edits: latest by collection time is t3', selectLatestFlowsheetVitals(sa0)?.id === T3);
-const corr = await rpc('emr_vitals_flowsheet_correct', { p_vital_id: T1, p_room_id: 3102, p_base_version: 1, p_values: { heart_rate: 130, temperature: 98.6 } }, SA);
+const corr = await rpc('emr_vitals_flowsheet_correct', { p_patient_id: PATIENT, p_vital_id: T1, p_room_id: 3102, p_base_version: 1, p_values: { heart_rate: 130, temperature: 98.6 } }, SA);
 ok('A', 'super admin correction of t1 allowed', corr.status === 200, `status ${corr.status}`);
 const sa1 = await view(ctx.authorB);
 const latest1 = selectLatestFlowsheetVitals(sa1);
@@ -54,9 +55,9 @@ ok('A', 'FIX: latest stays t3 after correcting t1 (exact values)', latest1?.id =
 const corrected = sa1.find((v) => v.correctsVitalId === T1);
 ok('B', 'correction keeps collection timestamp + prior value', corrected && new Date(corrected.timestamp).getTime() === new Date('2026-12-12T08:00:00Z').getTime() && corrected.previous[0] === T1 && corrected.version === 2 && corrected.heartRate === 130 && corrected.temperatureRaw === 98.6 && corrected.oxygenDevice === 'Nasal cannula' && corrected.oxygenFlowLpm === 2);
 ok('B', 'original t1 row retained unchanged', (await rawRows()).some((r) => r.id === T1 && Number(r.heart_rate) === 112));
-const conflict = await rpc('emr_vitals_flowsheet_correct', { p_vital_id: T1, p_room_id: 3102, p_base_version: 1, p_values: { heart_rate: 140 } }, SA);
+const conflict = await rpc('emr_vitals_flowsheet_correct', { p_patient_id: PATIENT, p_vital_id: T1, p_room_id: 3102, p_base_version: 1, p_values: { heart_rate: 140 } }, SA);
 ok('B', 'stale second correction of t1 -> 409 version_conflict', conflict.status === 409 && /version_conflict/.test(conflict.body?.message ?? ''), `${conflict.status} ${conflict.body?.message}`);
-const wrongBase = await rpc('emr_vitals_flowsheet_correct', { p_vital_id: T3, p_room_id: 3102, p_base_version: 7, p_values: { heart_rate: 140 } }, SA);
+const wrongBase = await rpc('emr_vitals_flowsheet_correct', { p_patient_id: PATIENT, p_vital_id: T3, p_room_id: 3102, p_base_version: 7, p_values: { heart_rate: 140 } }, SA);
 ok('B', 'correction against a base version the row does not have -> 409', wrongBase.status === 409, `${wrongBase.status} ${wrongBase.body?.message}`);
 const early = await rpc('emr_vitals_flowsheet_add', { p_room_id: 3102, p_patient_id: PATIENT, p_collected_at: '2026-12-12T07:00:00Z', p_values: { heart_rate: 100, pain: 0, oxygen_flow_lpm: 0, oxygen_device: 'Room air', oxygen_saturation: 93, temperature: 36.7 } }, SA);
 ok('A', 'add observation at an earlier time allowed', early.status === 200, `${early.status} ${early.body?.message ?? ''}`);
@@ -75,7 +76,19 @@ ok('C', 'completed earlier attempt unchanged (hash)', before.completedA === afte
 ok('C', 'in-progress attempt (started before edit) unchanged (hash)', before.inProgressA === after.inProgressA, `${before.inProgressA} -> ${after.inProgressA}`);
 ok('C', 'other-school in-progress attempt unchanged (hash)', before.otherSchoolC === after.otherSchoolC);
 const nb = await view(ctx.notStartedB);
-ok('C', 'not-yet-started attempt picks up the edits (prospective)', before.notStartedB !== after.notStartedB && nb.some((v) => v.correctsVitalId === T1) && nb.some((v) => v.id === late.body?.id));
+ok('C', 'not-yet-started attempt (NULL case start) fails closed: no flowsheet edits yet (client logic)', before.notStartedB === after.notStartedB && !nb.some((v) => v.effectiveFrom));
+
+// G. server-side chart isolation on writes (patient/room/stage must match)
+const PATIENT2 = '9b000000-0000-4000-8000-000000000002', F1 = '7c000000-0000-4000-8000-0000000000f1';
+const g0 = hash(await rawRows());
+const mmAdd = await rpc('emr_vitals_flowsheet_add', { p_room_id: 3102, p_patient_id: PATIENT2, p_collected_at: '2026-12-12T12:00:00Z', p_values: { heart_rate: 70 } }, SA);
+ok('G', 'add with a patient that is not the room patient -> 400 patient_room_mismatch', mmAdd.status === 400 && /patient_room_mismatch/.test(mmAdd.body?.message ?? ''), `${mmAdd.status} ${mmAdd.body?.message}`);
+const mmCorr = await rpc('emr_vitals_flowsheet_correct', { p_patient_id: PATIENT2, p_vital_id: T3, p_room_id: 3102, p_base_version: 1, p_values: { heart_rate: 70 } }, SA);
+ok('G', 'correct with mismatched patient/room -> 400 patient_room_mismatch', mmCorr.status === 400 && /patient_room_mismatch/.test(mmCorr.body?.message ?? ''), `${mmCorr.status} ${mmCorr.body?.message}`);
+const otherRoom = await rpc('emr_vitals_flowsheet_correct', { p_patient_id: PATIENT, p_vital_id: F1, p_room_id: 3102, p_base_version: 1, p_values: { heart_rate: 70 } }, SA);
+ok('G', 'correct a room-Y reading from room X (same patient) -> 400 row_not_in_chart', otherRoom.status === 400 && /row_not_in_chart/.test(otherRoom.body?.message ?? ''), `${otherRoom.status} ${otherRoom.body?.message}`);
+ok('G', 'rejected writes changed no rows', hash(await rawRows()) === g0);
+
 ok('D', 'stage A attempt unchanged (hash)', before.stageA === after.stageA);
 ok('D', 'stage A authoring view unchanged (hash)', before.authorA === after.authorA);
 ok('D', 'room Y (same patient) attempt unchanged (hash)', before.roomY === after.roomY);
@@ -90,10 +103,55 @@ await rest(`vital_signs?id=eq.${T2}`, SA, { method: 'PATCH', body: JSON.stringif
 // D2. stage scope: correcting the stage-A reading in stage A must not leak into stage B (which continues from A)
 const SA_A = '7c000000-0000-4000-8000-0000000000a1';
 const bBefore = hash(await view(ctx.authorB)), nbBefore = hash(await view(ctx.notStartedB));
-const corrA = await rpc('emr_vitals_flowsheet_correct', { p_vital_id: SA_A, p_room_id: 3101, p_base_version: 1, p_values: { heart_rate: 77 } }, SA);
+const corrA = await rpc('emr_vitals_flowsheet_correct', { p_patient_id: PATIENT, p_vital_id: SA_A, p_room_id: 3101, p_base_version: 1, p_values: { heart_rate: 77 } }, SA);
 const aView = await view(ctx.authorA);
 ok('D', 'stage A correction applies in stage A', corrA.status === 200 && aView.some((v) => v.correctsVitalId === SA_A && v.heartRate === 77), `${corrA.status}`);
 const bView = await view(ctx.authorB);
 ok('D', 'stage A correction does not leak into stage B (authoring + not-started attempt, hash)', hash(bView) === bBefore && hash(await view(ctx.notStartedB)) === nbBefore && bView.some((v) => v.id === SA_A && v.heartRate === 88), `${bBefore} -> ${hash(bView)}`);
-fs.writeFileSync(process.env.OUT ?? '/dev/null', JSON.stringify({ before, after, denied, results }, null, 1));
+const aExact = arr(await rawRows()).find((r) => r.corrects_vital_id === SA_A && r.room_id === 3101);
+const otherStage = await rpc('emr_vitals_flowsheet_correct', { p_patient_id: PATIENT, p_vital_id: aExact?.id, p_room_id: 3102, p_base_version: 2, p_values: { heart_rate: 70 } }, SA);
+ok('G', "correct stage A's exact-room row from stage B -> 400 row_not_in_chart", otherStage.status === 400 && /row_not_in_chart/.test(otherStage.body?.message ?? ''), `${otherStage.status} ${otherStage.body?.message}`);
+
+// H. server-side attempt cutoff on reads (emr_vitals_flowsheet_attempt_rows) + direct table access
+const STUDENT = { [ATT.inProgressA]: 'testuser.a', [ATT.notStartedB]: 'learner.b' };
+const attemptRows = (att, token, roomId = 3102, patientId = PATIENT) => rpc('emr_vitals_flowsheet_attempt_rows', { p_assignment_id: att, p_patient_id: patientId, p_room_id: roomId }, token);
+const startOf = async (att) => (await rest(`student_room_assignments?id=eq.${att}&select=case_started_at`, SA)).body[0]?.case_started_at ?? null;
+const matrix = [];
+for (const att of [ATT.inProgressA, ATT.notStartedB]) {
+  for (const who of ['testuser.a', 'learner.b', 'learner.c', 'admin.school1', 'admin.school2', null, 'superadmin']) {
+    const r = await attemptRows(att, who ? tok[who] : null);
+    const expected = who === null ? 401 : who === 'superadmin' || who === STUDENT[att] ? 200 : 403;
+    matrix.push(`${att.slice(-2)}:${who ?? 'anon'}:${r.status}`);
+    ok('H', `attempt read ${att.slice(-2)} as ${who ?? 'anon'} -> ${expected}`, r.status === expected, `${r.status} ${r.body?.code ?? ''}`);
+  }
+}
+const allRows = await rawRows();
+ok('H', 'setup: flowsheet rows effective after the attempt starts exist', allRows.filter((r) => r.effective_from).length >= 4, `${allRows.filter((r) => r.effective_from).length}`);
+for (const [name, att, who] of [['in-progress', ATT.inProgressA, 'testuser.a'], ['completed', ATT.completedA, 'testuser.a']]) {
+  const start = new Date(await startOf(att)).getTime();
+  const r = await attemptRows(att, tok[who]);
+  ok('H', `direct attempt read (${name}) returns no row effective after its case start`, r.status === 200 && arr(r.body).length > 0 && arr(r.body).every((v) => !v.effective_from || new Date(v.effective_from).getTime() <= start), `${r.status} rows=${arr(r.body).length} newer=${arr(r.body).filter((v) => v.effective_from && new Date(v.effective_from).getTime() > start).length}`);
+}
+const nsRows = await attemptRows(ATT.notStartedB, tok['learner.b']);
+ok('H', 'NULL case start fails closed: no flowsheet-authored rows returned', nsRows.status === 200 && arr(nsRows.body).length > 0 && arr(nsRows.body).every((v) => !v.effective_from), `${nsRows.status} rows=${nsRows.body?.length}`);
+const ipRows = arr((await attemptRows(ATT.inProgressA, tok['testuser.a'])).body);
+const viaRpc = resolveFlowsheetVitals(ipRows.map(map).filter((v) => scopeMatchesContext(v.overrideScope ?? 'baseline', v.roomId ?? null, LINEAGE[3102], v.assignmentId ?? null, ATT.inProgressA)), { ...ctx.inProgressA, attemptStartedAt: await startOf(ATT.inProgressA) });
+ok('H', 'attempt read + client resolve == client view of the same attempt', JSON.stringify(viaRpc.map((v) => v.id)) === JSON.stringify((await view(ctx.inProgressA)).map((v) => v.id)));
+const wrongPatient = await attemptRows(ATT.notStartedB, tok['learner.b'], 3102, PATIENT2);
+ok('H', 'attempt read with a patient that is not the attempt room patient -> 400', wrongPatient.status === 400 && /patient_room_mismatch/.test(wrongPatient.body?.message ?? ''), `${wrongPatient.status} ${wrongPatient.body?.message}`);
+const wrongRoom = await attemptRows(ATT.notStartedB, tok['learner.b'], 3201);
+ok('H', 'attempt read with another room than the attempt room -> 400', wrongRoom.status === 400 && /attempt_room_mismatch/.test(wrongRoom.body?.message ?? ''), `${wrongRoom.status} ${wrongRoom.body?.message}`);
+const learnerDirect = await rest(`vital_signs?patient_id=eq.${PATIENT}&deleted_at=is.null`, tok['learner.b']);
+ok('H', 'learner direct table read cannot see flowsheet-authored rows (restrictive policy)', learnerDirect.status === 200 && arr(learnerDirect.body).length > 0 && arr(learnerDirect.body).every((v) => !v.effective_from), `${learnerDirect.status} rows=${learnerDirect.body?.length}`);
+const adminDirect = await rest(`vital_signs?patient_id=eq.${PATIENT}&deleted_at=is.null`, tok['admin.school1']);
+ok('H', 'school admin direct table read cannot see flowsheet-authored rows', adminDirect.status === 200 && arr(adminDirect.body).every((v) => !v.effective_from), `${adminDirect.status} rows=${adminDirect.body?.length}`);
+const forged = await rest('vital_signs', tok['learner.b'], { method: 'POST', body: JSON.stringify({ patient_id: PATIENT, room_id: 3102, override_scope: 'room', timestamp: '2026-12-12T12:00:00Z', heart_rate: 1, effective_from: '2000-01-01T00:00:00Z', flowsheet_exact_room: true }) });
+ok('H', 'learner cannot insert a forged flowsheet row directly', forged.status === 403 || forged.status === 401, `${forged.status} ${forged.body?.code ?? ''}`);
+const tamper = await rest(`vital_signs?id=eq.${late.body?.id}`, tok['learner.b'], { method: 'PATCH', body: JSON.stringify({ heart_rate: 1 }), headers: { prefer: 'return=representation' } });
+ok('H', 'learner cannot modify a flowsheet row directly', Array.isArray(tamper.body) ? tamper.body.length === 0 : tamper.status >= 400, `${tamper.status} ${JSON.stringify(tamper.body).slice(0, 60)}`);
+// Case Start after the edits: the attempt now picks them up (prospective), via the server read
+await rest(`student_room_assignments?id=eq.${ATT.notStartedB}`, SA, { method: 'PATCH', body: JSON.stringify({ case_started_at: new Date().toISOString(), status: 'in_progress' }) });
+const started = await attemptRows(ATT.notStartedB, tok['learner.b']);
+ok('C', 'attempt started after the edits picks them up (server read + client view)', started.status === 200 && arr(started.body).some((v) => v.corrects_vital_id === T1) && arr(started.body).some((v) => v.id === late.body?.id) && (await view(ctx.notStartedB)).some((v) => v.id === late.body?.id));
+fs.writeFileSync(process.env.OUT ?? '/dev/null', JSON.stringify({ before, after, denied, matrix, results }, null, 1));
 console.log(`\n${results.filter((r) => r.pass).length}/${results.length} passed`);

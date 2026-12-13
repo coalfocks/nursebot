@@ -24,3 +24,10 @@ alter table public.rooms add column if not exists available_school_ids uuid[];
 create or replace function public.set_updated_at() returns trigger language plpgsql as $$ begin new.updated_at = now(); return new; end; $$;
 drop trigger if exists vital_signs_set_updated_at on public.vital_signs;
 create trigger vital_signs_set_updated_at before update on public.vital_signs for each row execute function public.set_updated_at();
+-- production RLS on vital_signs (verbatim from 20251119220436_create_emr_tables.sql) so the flowsheet migration's
+-- additive restrictive policy is exercised against the same permissive policies as production
+alter table public.vital_signs enable row level security;
+drop policy if exists "allow authenticated read" on public.vital_signs;
+drop policy if exists "allow authenticated write" on public.vital_signs;
+create policy "allow authenticated read" on public.vital_signs for select using (auth.role() = 'authenticated');
+create policy "allow authenticated write" on public.vital_signs for all using (auth.role() = 'authenticated');

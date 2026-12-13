@@ -2,8 +2,15 @@
 -- DATA: flowsheet corrections/added observations are rows in vital_signs; they are deleted first (originals were never
 -- modified, so the pre-flowsheet chart is restored exactly). Export them first if they must be kept:
 --   select * from public.vital_signs where flowsheet_exact_room or corrects_vital_id is not null;
+-- the restrictive policy references the columns and is_super_admin(); drop it first (existing policies are untouched)
+drop policy if exists emr_vitals_flowsheet_rows_super_admin_only on public.vital_signs;
+drop function if exists public.emr_vitals_flowsheet_attempt_rows(uuid, uuid, bigint);
 drop function if exists public.emr_vitals_flowsheet_add(bigint, uuid, timestamptz, jsonb);
-drop function if exists public.emr_vitals_flowsheet_correct(uuid, bigint, integer, jsonb);
+drop function if exists public.emr_vitals_flowsheet_correct(uuid, uuid, bigint, integer, jsonb);
+drop function if exists public.emr_vitals_flowsheet_correct(uuid, bigint, integer, jsonb);  -- pre-isolation signature
+drop function if exists public.emr_vitals_flowsheet_row_in_chart(public.vital_signs, uuid, bigint);
+drop function if exists public.emr_vitals_flowsheet_room_lineage(bigint);
+drop function if exists public.emr_vitals_flowsheet_patient_in_room(uuid, bigint);
 drop function if exists public.emr_vitals_flowsheet_apply_values(public.vital_signs, jsonb);
 drop function if exists public.emr_vitals_flowsheet_is_super_admin();
 -- delete correction chains head-first (FK on corrects_vital_id is restrict)
