@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
 
 const [accountsPath, outDir, baseArg] = process.argv.slice(2);
 const BASE = (baseArg ?? 'https://skribert.tail12cdf0.ts.net/p87vit').replace(/\/$/, '');
@@ -233,12 +234,17 @@ await shot(p, 'sa-flowsheet-after-datatable-edit');
 await sa.ctx.close();
 
 // ---- Prospective + room/stage scope (item 5): learner views after the Super Admin edits
+// notStartedB has no Case Start yet: fails closed (no flowsheet edits) until it starts.
+const nbUnstarted = await learnerSnapshot('notStartedB');
+check('scope', 'notStartedB before Case Start: fails closed, unchanged after edits (hash)', before.notStartedB.hash === nbUnstarted.hash, `${before.notStartedB.hash} -> ${nbUnstarted.hash}`);
+// Case Start after the edits (preview DB only; same column the app sets when the learner starts the case)
+execFileSync('docker', ['exec', 'vit-db', 'psql', '-q', '-U', 'postgres', '-c', "update public.student_room_assignments set case_started_at = now(), status = 'in_progress' where id = 'a7000000-0000-4000-8000-0000000000b1'"]);
 const after = {};
 for (const k of learnerKeys) after[k] = await learnerSnapshot(k);
 for (const k of ['completedA', 'inProgressA', 'otherSchoolC', 'stageA', 'roomY']) {
   check('scope', `${k}: unchanged after edits (hash)`, before[k].hash === after[k].hash, `${before[k].hash} -> ${after[k].hash}`);
 }
-check('scope', 'notStartedB: picks up edits (hash changed)', before.notStartedB.hash !== after.notStartedB.hash, `${before.notStartedB.hash} -> ${after.notStartedB.hash}`);
+check('scope', 'notStartedB started after the edits: picks them up (hash changed)', before.notStartedB.hash !== after.notStartedB.hash, `${before.notStartedB.hash} -> ${after.notStartedB.hash}`);
 check('scope', 'notStartedB: sees t1 HR 110, t2 HR 101, new 07:00 column; latest t3', after.notStartedB.grid.cell('heartRate', T1) === '110' && after.notStartedB.grid.cell('heartRate', T2) === '101' && after.notStartedB.grid.cols.some((c) => c.at.startsWith('2026-12-12T07:00')) && after.notStartedB.grid.latest?.startsWith(T3));
 check('scope', 'inProgressA: keeps pinned t1 HR 112, t3 RR 18 and no 07:00 column', after.inProgressA.grid.cell('heartRate', T1) === '112' && after.inProgressA.grid.cell('respiratoryRate', T3) === '18' && !after.inProgressA.grid.cols.some((c) => c.at.startsWith('2026-12-12T07:00')));
 check('scope', 'notStartedB: sees Data Table edit t3 RR 17; Overview RR 17', after.notStartedB.grid.cell('respiratoryRate', T3) === '17' && after.notStartedB.overview.rr === '17 /min', after.notStartedB.overview.rr);
