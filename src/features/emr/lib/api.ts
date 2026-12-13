@@ -973,8 +973,9 @@ export const emrApi = {
       .select('*')
       .eq('patient_id', patientId)
       .is('deleted_at', null)
-      .order('updated_at', { ascending: false })
-      .order('timestamp', { ascending: false });
+      // Latest = collection time, never edit time (a correction must not reorder history).
+      .order('timestamp', { ascending: false })
+      .order('created_at', { ascending: false });
 
     if (error) {
       console.error('Error fetching vitals', error);
@@ -1000,6 +1001,8 @@ export const emrApi = {
           pain: row.pain ?? undefined,
           weight: row.weight ?? undefined,
           height: row.height ?? undefined,
+          createdAt: row.created_at ?? undefined,
+          updatedAt: row.updated_at ?? undefined,
           deletedAt: row.deleted_at,
         };
       })

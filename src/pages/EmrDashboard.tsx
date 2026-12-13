@@ -14,6 +14,7 @@ import { PatientSidebar } from '../features/emr/components/PatientSidebar';
 import { ClinicalNotes } from '../features/emr/components/ClinicalNotes';
 import { LabResults } from '../features/emr/components/LabResults';
 import { VitalSignsComponent } from '../features/emr/components/VitalSigns';
+import { formatVitalValue, parseVitalInput, selectLatestVitals } from '../features/emr/lib/vitalSelection';
 import { OrdersManagement } from '../features/emr/components/OrdersManagement';
 import { MedicationAdministrationRecord } from '../features/emr/components/MedicationAdministrationRecord';
 import { ImagingStudies } from '../features/emr/components/ImagingStudies';
@@ -324,16 +325,17 @@ export default function EmrDashboard() {
       setMedicationOrders(meds);
       const vitals = await emrApi.listVitals(selectedPatient.id, effectiveAssignmentId, selectedPatient.roomId ?? null);
       if (!isCurrentPatientRequest(request)) return;
-      if (vitals.length) {
-        setOverviewVitals(vitals[0]);
+      const latestVitals = selectLatestVitals(vitals, effectiveAssignmentId);
+      if (latestVitals) {
+        setOverviewVitals(latestVitals);
         setVitalsForm({
-          temperature: vitals[0].temperature,
-          bloodPressureSystolic: vitals[0].bloodPressureSystolic,
-          bloodPressureDiastolic: vitals[0].bloodPressureDiastolic,
-          heartRate: vitals[0].heartRate,
-          respiratoryRate: vitals[0].respiratoryRate,
-          oxygenSaturation: vitals[0].oxygenSaturation,
-          pain: vitals[0].pain,
+          temperature: latestVitals.temperature,
+          bloodPressureSystolic: latestVitals.bloodPressureSystolic,
+          bloodPressureDiastolic: latestVitals.bloodPressureDiastolic,
+          heartRate: latestVitals.heartRate,
+          respiratoryRate: latestVitals.respiratoryRate,
+          oxygenSaturation: latestVitals.oxygenSaturation,
+          pain: latestVitals.pain,
         });
       } else {
         setOverviewVitals(null);
@@ -595,27 +597,28 @@ export default function EmrDashboard() {
       roomId: forceBaseline ? null : roomIdForScope,
       overrideScope: forceBaseline ? 'baseline' : undefined,
       timestamp: new Date().toISOString(),
-      temperature: vitalsForm.temperature ? Number(vitalsForm.temperature) : undefined,
-      bloodPressureSystolic: vitalsForm.bloodPressureSystolic ? Number(vitalsForm.bloodPressureSystolic) : undefined,
-      bloodPressureDiastolic: vitalsForm.bloodPressureDiastolic ? Number(vitalsForm.bloodPressureDiastolic) : undefined,
-      heartRate: vitalsForm.heartRate ? Number(vitalsForm.heartRate) : undefined,
-      respiratoryRate: vitalsForm.respiratoryRate ? Number(vitalsForm.respiratoryRate) : undefined,
-      oxygenSaturation: vitalsForm.oxygenSaturation ? Number(vitalsForm.oxygenSaturation) : undefined,
-      pain: vitalsForm.pain ? Number(vitalsForm.pain) : undefined,
+      temperature: parseVitalInput(vitalsForm.temperature),
+      bloodPressureSystolic: parseVitalInput(vitalsForm.bloodPressureSystolic),
+      bloodPressureDiastolic: parseVitalInput(vitalsForm.bloodPressureDiastolic),
+      heartRate: parseVitalInput(vitalsForm.heartRate),
+      respiratoryRate: parseVitalInput(vitalsForm.respiratoryRate),
+      oxygenSaturation: parseVitalInput(vitalsForm.oxygenSaturation),
+      pain: parseVitalInput(vitalsForm.pain),
     };
     await emrApi.addVitals([basePayload], forceBaseline ? null : roomIdForScope);
     // Refresh vitals using the same parameters as initial load
     const vitals = await emrApi.listVitals(selectedPatient.id, effectiveAssignmentId, selectedPatient.roomId ?? null);
-    if (vitals.length) {
-      setOverviewVitals(vitals[0]);
+    const latestVitals = selectLatestVitals(vitals, effectiveAssignmentId);
+    if (latestVitals) {
+      setOverviewVitals(latestVitals);
       setVitalsForm({
-        temperature: vitals[0].temperature,
-        bloodPressureSystolic: vitals[0].bloodPressureSystolic,
-        bloodPressureDiastolic: vitals[0].bloodPressureDiastolic,
-        heartRate: vitals[0].heartRate,
-        respiratoryRate: vitals[0].respiratoryRate,
-        oxygenSaturation: vitals[0].oxygenSaturation,
-        pain: vitals[0].pain,
+        temperature: latestVitals.temperature,
+        bloodPressureSystolic: latestVitals.bloodPressureSystolic,
+        bloodPressureDiastolic: latestVitals.bloodPressureDiastolic,
+        heartRate: latestVitals.heartRate,
+        respiratoryRate: latestVitals.respiratoryRate,
+        oxygenSaturation: latestVitals.oxygenSaturation,
+        pain: latestVitals.pain,
       });
     } else {
       setOverviewVitals(null);
@@ -761,28 +764,46 @@ export default function EmrDashboard() {
                   </CardHeader>
                   <CardContent>
                     <div className="space-y-2">
+                      <div className="flex justify-between" data-testid="overview-vitals-collected">
+                        <span className="text-sm text-muted-foreground">Collected</span>
+                        <span className="text-sm font-medium" title={overviewVitals?.timestamp ?? undefined}>
+                          {overviewVitals?.timestamp ? new Date(overviewVitals.timestamp).toLocaleString() : '—'}
+                        </span>
+                      </div>
                       <div className="flex justify-between">
                         <span className="text-sm text-muted-foreground">Temperature</span>
-                        <span className="text-sm font-medium">
-                          {overviewVitals?.temperature ? `${normalizeTemperatureC(overviewVitals.temperature)}°C` : '—'}
+                        <span className="text-sm font-medium" data-testid="overview-vitals-temperature">
+                          {typeof overviewVitals?.temperature === 'number' ? `${normalizeTemperatureC(overviewVitals.temperature)}°C` : '—'}
                         </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-sm text-muted-foreground">Blood Pressure</span>
-                        <span className="text-sm font-medium">
-                          {overviewVitals?.bloodPressureSystolic ?? '—'}/{overviewVitals?.bloodPressureDiastolic ?? '—'}
+                        <span className="text-sm font-medium" data-testid="overview-vitals-bp">
+                          {formatVitalValue(overviewVitals?.bloodPressureSystolic)}/{formatVitalValue(overviewVitals?.bloodPressureDiastolic)}
                         </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-sm text-muted-foreground">Heart Rate</span>
-                        <span className="text-sm font-medium">
-                          {overviewVitals?.heartRate ?? '—'} bpm
+                        <span className="text-sm font-medium" data-testid="overview-vitals-hr">
+                          {formatVitalValue(overviewVitals?.heartRate)} bpm
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-sm text-muted-foreground">Resp Rate</span>
+                        <span className="text-sm font-medium" data-testid="overview-vitals-rr">
+                          {formatVitalValue(overviewVitals?.respiratoryRate)} /min
                         </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-sm text-muted-foreground">O2 Sat</span>
-                        <span className="text-sm font-medium">
-                          {overviewVitals?.oxygenSaturation ?? '—'}%
+                        <span className="text-sm font-medium" data-testid="overview-vitals-spo2">
+                          {formatVitalValue(overviewVitals?.oxygenSaturation)}%
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-sm text-muted-foreground">Pain</span>
+                        <span className="text-sm font-medium" data-testid="overview-vitals-pain">
+                          {formatVitalValue(overviewVitals?.pain)}/10
                         </span>
                       </div>
                     </div>

@@ -120,6 +120,9 @@ export interface VitalSigns {
   pain?: number;
   weight?: number;
   height?: number;
+  /** Row creation time (stable across corrections); used only as a tie-break after collection time. */
+  createdAt?: string;
+  updatedAt?: string;
   deletedAt?: string | null;
 }
 
