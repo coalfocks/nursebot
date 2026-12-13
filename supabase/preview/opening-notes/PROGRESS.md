@@ -10,7 +10,12 @@
       visits" section. Fix: room_not_found / attempt_not_found used P0002 (PostgREST -> 500), now PT404 (-> 404).
       api-checks.mjs fixes: compare jsonb entries with sorted keys; same-key race now sends identical entries.
       API checks: 91/91 PASS (BARE reset).
-- [ ] 2 tsc/eslint/vitest + new tests
+- [x] 2 tsc (tsconfig.app.json): 338 errors = main baseline, 0 in touched files. eslint clean on touched + new test files.
+      vitest: 1080 passed (main 1059 + 21 new), 3 failed files = the same Deno-only files as main
+      (chat/nurse-context, consultant-chat/context, consultant-chat/response). New tests: lib/openingNotes.test.ts (11),
+      components/OpeningNotesView.test.tsx (5: learner read-only, expand, full view, attempt panel), components/
+      OpeningNotesAuthoring.test.tsx (5: author+plan -> saved only after readback, readback mismatch -> unconfirmed,
+      client validation, school scoping, conflict keeps draft).
 - [ ] 3 API checks + mutation checks
 - [ ] 4 browser flow + bundle audit
 - [ ] 5 rebuild/swap preview, reseed, neighbour stacks
