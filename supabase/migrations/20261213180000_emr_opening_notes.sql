@@ -130,7 +130,7 @@ begin
     raise exception 'scope_required' using errcode = '22023';
   end if;
   select id, school_id, available_school_ids into r from public.rooms where id = p_room_id;
-  if r.id is null then raise exception 'room_not_found' using errcode = 'P0002'; end if;
+  if r.id is null then raise exception 'room_not_found' using errcode = 'PT404'; end if;
   if public.emr_opening_notes_room_patient(p_room_id) is distinct from p_patient_id then
     raise exception 'patient_room_mismatch' using errcode = '22023', detail = 'The patient is not the patient of this room/stage.';
   end if;
@@ -324,7 +324,7 @@ begin
       raise exception 'forbidden' using errcode = '42501'; -- someone else's attempt (or unknown id) looks the same
     end if;
   elsif a.id is null then
-    raise exception 'attempt_not_found' using errcode = 'P0002';
+    raise exception 'attempt_not_found' using errcode = 'PT404';
   end if;
   select * into att from public.emr_opening_note_attempts where assignment_id = p_assignment_id;
   if att.assignment_id is null then
