@@ -327,7 +327,8 @@ export function ClinicalNotes({ patient, assignmentId, forceBaseline, isObgynRoo
         </div>
       </div>
 
-      {canEdit && typeof patient.roomId === 'number' && !forceBaseline && (
+      {/* Super Admin always has forceBaseline (baseline chart): that is where opening notes are authored. */}
+      {canEdit && typeof patient.roomId === 'number' && (
         <OpeningNotesAuthoringSection
           accountId={profile?.id ?? null}
           patientId={patient.id}
@@ -337,7 +338,7 @@ export function ClinicalNotes({ patient, assignmentId, forceBaseline, isObgynRoo
         />
       )}
 
-      {assignmentId && !forceBaseline && (canEdit || profile?.role === 'student' || profile?.role === 'test_user') && (
+      {assignmentId && (canEdit || profile?.role === 'student' || profile?.role === 'test_user') && (
         <OpeningNotesAttemptPanel
           accountId={profile?.id ?? null}
           patientId={patient.id}
