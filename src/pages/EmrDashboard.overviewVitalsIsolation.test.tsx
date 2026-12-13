@@ -216,7 +216,112 @@ describe('Overview > Edit vitals chart isolation', () => {
     expect(editor()).toBeNull();
     selectPatient(PA);
     await waitFor(() => expect(spo2()).toBe('94%'));
+    expect(editor()).toBeNull(); // A's editor is not restored on return
     openEditor();
     expect(field('O2 Sat').value).toBe('94'); // A's draft (91) was not kept
+  });
+
+  it('A reload lands after B was saved: B keeps its own saved reading and notice', async () => {
+    await renderDashboard();
+    let holdA = true;
+    const reload = deferred<VitalSigns[]>();
+    api.correctFlowsheetVital.mockImplementation(async (input: { patientId: string }) => {
+      if (input.patientId === 'pA') {
+        applyServerSaveForA();
+        return savedResult();
+      }
+      serverRows.pB = [vital('b2', PB, 99, 70, 6)];
+      return { ok: true as const, vital: vital('b2', PB, 99, 70, 6) };
+    });
+    api.listVitals.mockImplementation(async (patientId: string) =>
+      patientId === 'pA' && holdA && serverRows.pA[0].id === 'a2' ? reload.promise : serverRows[patientId] ?? [],
+    );
+
+    openEditor();
+    fireEvent.change(field('O2 Sat'), { target: { value: '96' } });
+    fireEvent.click(within(editor()!).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.correctFlowsheetVital).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(editor()!).getByRole('button', { name: 'Cancel' }));
+    selectPatient(PB);
+    await waitFor(() => expect(spo2()).toBe('98%'));
+    openEditor();
+    fireEvent.change(field('O2 Sat'), { target: { value: '99' } });
+    fireEvent.click(within(editor()!).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(spo2()).toBe('99%'));
+    expect(editor()).toBeNull();
+    expect(screen.getByTestId('overview-vitals-notice').textContent).toMatch(/version 6/);
+
+    holdA = false;
+    await act(async () => {
+      reload.resolve([vital('a2', PA, 96, 80, 2)]);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(spo2()).toBe('99%');
+    expect(screen.getByTestId('overview-vitals-notice').textContent).toMatch(/version 6/);
+  });
+
+  it('writes through the audited exact-room correction, never the baseline in-place update', async () => {
+    await renderDashboard();
+    api.correctFlowsheetVital.mockImplementation(async () => {
+      applyServerSaveForA();
+      return savedResult();
+    });
+    openEditor();
+    fireEvent.change(field('O2 Sat'), { target: { value: '96' } });
+    fireEvent.click(within(editor()!).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(spo2()).toBe('96%'));
+    expect(api.addVitals).not.toHaveBeenCalled();
+    expect(api.correctFlowsheetVital).toHaveBeenCalledWith(
+      { vitalId: 'a1', patientId: 'pA', roomId: 3102, baseVersion: 1, values: { oxygen_saturation: 96 } },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(screen.getByTestId('overview-vitals-notice').textContent).toMatch(/version 2/);
+  });
+
+  it('no reading yet: saves a new observation in the exact room (not an in-place update)', async () => {
+    serverRows.pA = [];
+    render(
+      <MemoryRouter>
+        <EmrDashboard />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(api.listVitals).toHaveBeenCalledWith('pA', undefined, 3102));
+    api.addFlowsheetObservation.mockImplementation(async () => {
+      applyServerSaveForA();
+      return savedResult();
+    });
+    openEditor();
+    fireEvent.change(field('O2 Sat'), { target: { value: '96' } });
+    fireEvent.click(within(editor()!).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(spo2()).toBe('96%'));
+    expect(api.addVitals).not.toHaveBeenCalled();
+    expect(api.correctFlowsheetVital).not.toHaveBeenCalled();
+    expect(api.addFlowsheetObservation).toHaveBeenCalledWith(
+      expect.objectContaining({ roomId: 3102, patientId: 'pA', values: { oxygen_saturation: 96 } }),
+      expect.anything(),
+    );
+  });
+
+  it('a conflict keeps the draft on the same chart', async () => {
+    await renderDashboard();
+    api.correctFlowsheetVital.mockResolvedValue({ ok: false, kind: 'conflict', message: 'Someone else changed this reading.' });
+    openEditor();
+    fireEvent.change(field('O2 Sat'), { target: { value: '96' } });
+    fireEvent.click(within(editor()!).getByRole('button', { name: 'Save' }));
+    await screen.findByText('Someone else changed this reading.');
+    expect(field('O2 Sat').value).toBe('96');
+    expect(spo2()).toBe('94%');
+  });
+
+  it('a patient without a room cannot be edited from Overview', async () => {
+    const noRoom = { ...PA, roomId: undefined } as Patient;
+    api.listPatients.mockResolvedValue([noRoom]);
+    render(
+      <MemoryRouter>
+        <EmrDashboard />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(spo2()).toBe('94%'));
+    expect(screen.getByRole('button', { name: 'Edit vitals' })).toBeDisabled();
   });
 });

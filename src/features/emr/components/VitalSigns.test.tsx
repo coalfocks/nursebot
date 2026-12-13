@@ -129,4 +129,37 @@ describe('VitalSigns chart isolation (Data Table editor)', () => {
     expect(screen.queryByText('Edit vital sign')).not.toBeInTheDocument();
     expect(screen.getAllByText('66').length).toBeGreaterThan(0);
   });
+
+  it('a late conflict or error for the previous patient never lands on the next patient\'s open editor', async () => {
+    for (const late of [
+      { ok: false, kind: 'conflict', message: 'Someone else changed this reading. Reload to see the saved value; your draft is kept.' },
+      { ok: false, kind: 'error', message: 'A-only failure' },
+    ]) {
+      let resolveSave!: (v: unknown) => void;
+      api.correctFlowsheetVital.mockReset();
+      api.correctFlowsheetVital.mockReturnValue(new Promise((r) => { resolveSave = r; }));
+      api.listVitals.mockImplementation(async (pid: string) => (pid === PB.id ? [row({ id: 'vb', patientId: PB.id, heartRate: 66 })] : [row()]));
+      const { rerender, unmount } = render(<VitalSignsComponent patient={patient} />);
+      await waitFor(() => expect(screen.getAllByText('110').length).toBeGreaterThan(0));
+      openTable();
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+      const dialogA = await screen.findByText('Edit vital sign');
+      fireEvent.change(within(dialogA.closest('div')!.parentElement as HTMLElement).getByLabelText('Respiratory rate (/min)'), { target: { value: '18' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      rerender(<VitalSignsComponent patient={PB} />);
+      await waitFor(() => expect(screen.getAllByText('66').length).toBeGreaterThan(0));
+      openTable();
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+      const dialogB = (await screen.findByText('Edit vital sign')).closest('div')!.parentElement as HTMLElement;
+      fireEvent.change(within(dialogB).getByLabelText('Heart rate (bpm)'), { target: { value: '77' } });
+      const before = api.listVitals.mock.calls.length;
+      resolveSave(late);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(screen.queryByText(late.message)).not.toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect((within(dialogB).getByLabelText('Heart rate (bpm)') as HTMLInputElement).value).toBe('77');
+      expect(api.listVitals.mock.calls.slice(before).some(([pid]) => pid === patient.id)).toBe(false);
+      unmount();
+    }
+  });
 });

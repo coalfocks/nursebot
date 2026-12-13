@@ -2,7 +2,7 @@
 # ISOLATED p87vit PREVIEW ONLY. Usage: python3 -I mutation-checks.py <repo root>
 import subprocess, sys, json, os
 ROOT = sys.argv[1]
-T = 'src/features/emr/lib/vitalSelection.test.ts src/features/emr/lib/vitalFlowsheet.test.ts src/features/emr/components/VitalsFlowsheet.test.tsx src/features/emr/components/VitalSigns.test.tsx src/features/emr/components/VitalsFlowsheet.isolation.test.tsx src/features/emr/lib/api.flowsheetIsolation.test.ts'
+T = 'src/features/emr/lib/vitalSelection.test.ts src/features/emr/lib/vitalFlowsheet.test.ts src/features/emr/components/VitalsFlowsheet.test.tsx src/features/emr/components/VitalSigns.test.tsx src/features/emr/components/VitalsFlowsheet.isolation.test.tsx src/features/emr/lib/api.flowsheetIsolation.test.ts src/pages/EmrDashboard.overviewVitalsIsolation.test.tsx'
 M = [
  ('latest-by-updated_at', 'src/features/emr/lib/vitalSelection.ts', "const byCollection = collectionMs(b) - collectionMs(a);", "const byCollection = (new Date(b.updatedAt ?? 0).getTime() - new Date(a.updatedAt ?? 0).getTime()) || (collectionMs(b) - collectionMs(a));"),
  ('latest-ascending', 'src/features/emr/lib/vitalSelection.ts', "const byCollection = collectionMs(b) - collectionMs(a);", "const byCollection = collectionMs(a) - collectionMs(b);"),
@@ -31,6 +31,23 @@ M = [
  ('failclosed-retry-state-off', 'src/features/emr/components/VitalsFlowsheet.tsx', "if (isAttemptStartUnavailable(error)) {", "if (false) {"),
  ('attempt-read-direct-table', 'src/features/emr/lib/api.ts', "      assignmentId\n        ? flowsheetRpc(", "      false\n        ? flowsheetRpc("),
  ('datatable-in-place-update', 'src/features/emr/components/VitalSigns.tsx', "if (isAdmin && typeof patient.roomId === 'number' && !editingVital.assignmentId) {", "if (false) {"),
+ # Overview > Edit vitals late-response isolation (2026-12-13 overview fix)
+ ('ov-postsave-key-check-off', 'src/pages/EmrDashboard.tsx', "if (!isCurrentVitals(requestKey, signal)) return; // late response for another chart: discard", ""),
+ ('ov-postreload-key-check-off', 'src/pages/EmrDashboard.tsx', "      await loadOverviewVitals(requestKey, signal); // readback from the server, not local state\n      if (!isCurrentVitals(requestKey, signal)) return;\n", "      await loadOverviewVitals(requestKey, signal); // readback from the server, not local state\n"),
+ ('ov-conflict-reload-key-check-off', 'src/pages/EmrDashboard.tsx', "          const latest = await loadOverviewVitals(requestKey, signal);\n          if (!isCurrentVitals(requestKey, signal)) return;\n", "          const latest = await loadOverviewVitals(requestKey, signal);\n"),
+ ('ov-catch-key-check-off', 'src/pages/EmrDashboard.tsx', "    } catch (error) {\n      if (!isCurrentVitals(requestKey, signal)) return;\n", "    } catch (error) {\n"),
+ ('ov-all-post-await-checks-off', 'src/pages/EmrDashboard.tsx', "if (!isCurrentVitals(requestKey, signal)) return;", "", 'all'),
+ ('ov-load-key-check-off', 'src/pages/EmrDashboard.tsx', "if (signal.aborted || vitalsKeyRef.current !== requestKey) return undefined; // late read for another chart", ""),
+ ('ov-key-ref-not-updated', 'src/pages/EmrDashboard.tsx', "  vitalsKeyRef.current = vitalsKey; // updated during render", "  // vitalsKeyRef.current = vitalsKey; // updated during render"),
+ ('ov-account-not-in-key', 'src/pages/EmrDashboard.tsx', "    accountId,\n    patientId: selectedPatient?.id ?? '',", "    accountId: null,\n    patientId: selectedPatient?.id ?? '',"),
+ ('ov-clear-on-key-change-off', 'src/pages/EmrDashboard.tsx', "    vitalsInFlightKey.current = null;\n    setVitalsEditor(null);", "    vitalsInFlightKey.current = null;"),
+ ('ov-abort-off', 'src/pages/EmrDashboard.tsx', "    void loadOverviewVitals(vitalsKey, controller.signal);\n    return () => controller.abort();", "    void loadOverviewVitals(vitalsKey, controller.signal);\n    return () => undefined;"),
+ ('ov-overview-unkeyed', 'src/pages/EmrDashboard.tsx', "const overviewVitals = overviewVitalsState?.key === vitalsKey ? overviewVitalsState.vital : null;", "const overviewVitals = overviewVitalsState ? overviewVitalsState.vital : null;"),
+ ('ov-editor-unkeyed', 'src/pages/EmrDashboard.tsx', "const vitalsEditor = vitalsEditorState?.key === vitalsKey ? vitalsEditorState : null;", "const vitalsEditor = vitalsEditorState;"),
+ ('ov-notice-unkeyed', 'src/pages/EmrDashboard.tsx', "const vitalsNotice = vitalsNoticeState?.key === vitalsKey ? vitalsNoticeState.text : null;", "const vitalsNotice = vitalsNoticeState ? vitalsNoticeState.text : null;"),
+ ('ov-signal-not-passed', 'src/pages/EmrDashboard.tsx', "            { signal },\n          )\n        : await emrApi.addFlowsheetObservation", "            {},\n          )\n        : await emrApi.addFlowsheetObservation"),
+ ('ov-single-flight-off', 'src/pages/EmrDashboard.tsx', "if (vitalsInFlightKey.current || draft.saving) return; // single-flight", ""),
+ ('ov-draft-dropped-on-error', 'src/pages/EmrDashboard.tsx', "{ ...prev!, saving: false, errors: [result.message] }", "{ ...prev!, values: {}, saving: false, errors: [result.message] }"),
 ]
 out = []
 ONLY = os.environ.get('ONLY')
