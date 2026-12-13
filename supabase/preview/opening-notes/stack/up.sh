@@ -13,7 +13,16 @@ names = {'testuser.a':'Test User A (School 1)','learner.b':'Learner B (School 1)
 users = [{'id': f'b8800000-0000-4000-8000-0000000000{s}', 'email': f'p88notes.{k}@example.test', 'full_name': names[k], 'password': secrets.token_urlsafe(12)} for k, s in ids.items()]
 json.dump({'jwt_secret': secrets.token_urlsafe(48), 'users': users}, open(sys.argv[1], 'w'), indent=1)
 PY
-chmod 600 "$B"/dbpass "$B"/accounts.json
+[ -f "$B/anon.key" ] || python3 - "$B" <<'PY'
+import json, hmac, hashlib, base64, os, sys
+d = sys.argv[1]; cfg = json.load(open(f'{d}/accounts.json'))
+b = lambda x: base64.urlsafe_b64encode(x).rstrip(b'=').decode()
+h = b(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(',', ':')).encode())
+p = b(json.dumps({"role": "anon", "iss": "p88notes-preview", "iat": 1700000000, "exp": 4102444800}, separators=(',', ':')).encode())
+s = b(hmac.new(cfg['jwt_secret'].encode(), f"{h}.{p}".encode(), hashlib.sha256).digest())
+open(f'{d}/anon.key', 'w').write(f"{h}.{p}.{s}")
+PY
+chmod 600 "$B"/dbpass "$B"/accounts.json "$B"/anon.key
 cp "$P/stack/gateway.mjs" "$P/stack/front.mjs" "$B/"
 docker image inspect postgres:15.3-alpine postgrest/postgrest:v12.2.3 > /dev/null
 docker network inspect p88notesnet > /dev/null 2>&1 || docker network create p88notesnet > /dev/null

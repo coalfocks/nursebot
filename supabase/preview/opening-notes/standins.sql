@@ -29,3 +29,6 @@ create or replace function public.get_assignment_event_manifest(p_assignment_id 
   select jsonb_agg(jsonb_build_array(to_jsonb(v) - 'id' - 'assignment_id' - 'patient_id' - 'room_id' - 'school_id' - 'created_at' - 'updated_at' - 'deleted_at', 1))
   from public.vital_signs v where v.assignment_id = p_assignment_id
 $fn$;
+-- schools columns newer than the generated types (useSchools selects them)
+alter table public.schools add column if not exists display_name text;
+alter table public.schools add column if not exists enabled_programs text[];
