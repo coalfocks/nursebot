@@ -94,6 +94,35 @@ describe('admin vital row editor', () => {
     expect(api.correctFlowsheetVital).not.toHaveBeenCalled();
   });
 
+  const editLegacyRr = async (value: string) => {
+    render(<VitalSignsComponent patient={{ ...patient, roomId: null }} />);
+    await waitFor(() => expect(screen.getAllByText('110').length).toBeGreaterThan(0));
+    openTable();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const dialog = await screen.findByText('Edit vital sign');
+    fireEvent.change(within(dialog.closest('div')!.parentElement as HTMLElement).getByLabelText('Respiratory rate (/min)'), { target: { value } });
+  };
+
+  it('legacy row update reports "updated" only after a fresh read shows the submitted value', async () => {
+    await editLegacyRr('18');
+    api.updateVitalRow.mockImplementation(async () => {
+      api.listVitals.mockResolvedValue([row({ respiratoryRate: 18 })]);
+      return row({ respiratoryRate: 18 });
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Vital sign updated.')).toBeInTheDocument();
+    expect(screen.queryByText('Edit vital sign')).not.toBeInTheDocument();
+  });
+
+  it('legacy row update false success (fresh read still has the old value) keeps the editor and warns', async () => {
+    await editLegacyRr('18');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/Couldn’t confirm this was saved/)).toBeInTheDocument();
+    expect(screen.getByText('Edit vital sign')).toBeInTheDocument();
+    expect(screen.queryByText('Vital sign updated.')).not.toBeInTheDocument();
+    expect(api.updateVitalRow).toHaveBeenCalledTimes(1);
+  });
+
   it('blocks save and shows the validation error for an impossible value', async () => {
     render(<VitalSignsComponent patient={patient} />);
     await waitFor(() => expect(screen.getAllByText('110').length).toBeGreaterThan(0));

@@ -31,6 +31,7 @@ import {
   recheckVitalWrite,
   saveVitalWithConfirmation,
   writePendingVital,
+  UNCONFIRMED_SAVE_MESSAGE,
   type PendingVitalWrite,
   type VitalSaveOutcome,
 } from '../lib/vitalSaveConfirmation';
@@ -311,8 +312,27 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
         setEditErrors(['Could not save the vital sign. Try again.']);
         return;
       }
-      await reloadVitals(request);
+      // Legacy in-place row (attempt-scoped / roomless): "updated" only when a fresh read shows this row with exactly the
+      // submitted values. The UPDATE is idempotent, so the kept editor can simply be saved again.
+      let fresh: VitalSigns[];
+      try {
+        fresh = await emrApi.listVitals(patient.id, assignmentId, patient.roomId ?? null);
+      } catch {
+        fresh = [];
+      }
       if (!requestIdentity.isCurrent(request)) return;
+      if (fresh.length) setVitals(fresh);
+      const stored = fresh.find((row) => row.id === editingVital.id) as Record<string, unknown> | undefined;
+      const matches =
+        !!stored && saved.id === editingVital.id && Object.entries(update).every(([field, value]) =>
+          field === 'temperature' // read value is the °F-normalized form of what was written
+            ? typeof stored[field] === 'number' && typeof value === 'number' && Math.abs((stored[field] as number) - value) < 0.01
+            : stored[field] === value,
+        );
+      if (!matches) {
+        setEditErrors([`${UNCONFIRMED_SAVE_MESSAGE} Your edit is kept; save again to retry.`]); // editor + draft kept
+        return;
+      }
       setEditingVital(null);
       setEditValues({});
       setEditNotice('Vital sign updated.');
