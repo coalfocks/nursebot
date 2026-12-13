@@ -20,6 +20,10 @@ drop function if exists public.emr_vitals_flowsheet_is_super_admin();
 -- delete correction chains head-first (FK on corrects_vital_id is restrict)
 do $$
 begin
+  -- idempotent: nothing to delete once the columns are gone (re-run after a completed rollback)
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'vital_signs' and column_name = 'flowsheet_exact_room') then
+    return;
+  end if;
   loop
     delete from public.vital_signs v
      where (v.flowsheet_exact_room or v.corrects_vital_id is not null)
