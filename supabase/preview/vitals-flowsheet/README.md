@@ -3,7 +3,7 @@
 Disposable, synthetic-data-only stack for reviewing the EMR vitals flowsheet (branch `feat/emr-vitals-flowsheet`).
 Nothing here touches a shared or production database. Nothing in this directory is imported by `src/` or shipped in
 the production bundle (verified: production `vite build` contains no `p87vit`, `tail12cdf0`, `example.test`,
-`ISOLATED`, `ui-qa`, `api-checks`, harness or port strings; the 3 occurrences of "Synthetic" are pre-existing on main).
+`ISOLATED`, `ui-qa`, `api-checks`, `mutation-checks`, harness or port strings, re-checked at the Overview-edit fix).
 
 URL: https://skribert.tail12cdf0.ts.net/p87vit/ (Tailscale Funnel path `/p87vit` → `127.0.0.1:55724`).
 Synthetic sign-ins live outside the repo (`~/p87vit-backend/accounts.json`, mode 600). Never commit them.
@@ -41,19 +41,70 @@ bash $P/build-preview.sh
 
 ## Checks
 ```bash
-# API (31 checks: denial matrix, latest-by-collection-time, CAS 409, prospective + room/stage hashes, stage-A no-leak)
+# API (67 checks: denial matrix, latest-by-collection-time, CAS 409, prospective + room/stage hashes, stage-A no-leak,
+#      attempt-read ownership/cutoff [H], Overview > Edit vitals correction path [I])
 for f in vitalFlowsheet scope; do (cd $R && npx esbuild src/features/emr/lib/$f.ts --bundle --platform=node --format=esm --outfile=$B/lib/$f.js); done
 bash $P/reset.sh && ACCOUNTS=$B/accounts.json LIB=$B/lib BASE=http://127.0.0.1:55723 ANON=$(cat $B/anon.key) node $P/api-checks.mjs
 # Browser (42 checks, headless Chrome through the Funnel URL; screenshots + results.json in OUT)
 bash $P/reset.sh && PW_CORE=~/skriber-fe/node_modules/playwright-core node $P/ui-qa.mjs $B/accounts.json OUT
-# Mutation checks: 26 client mutants (vitest; 2 known survivors, see below) and 13 SQL mutants (api-checks); all must be KILLED
+# Browser chart isolation (23 checks: flowsheet Add/correct switch, late save/read, fail-closed start time,
+# Overview > Edit vitals late save + late reload + same-chart save)
+bash $P/reset.sh && PW_CORE=~/skriber-fe/node_modules/playwright-core node $P/ui-qa-isolation.mjs $B/accounts.json OUT
+# Mutation checks: 41 client mutants (vitest; 34 killed, 7 known redundant-layer survivors, see below) and 13 SQL mutants
+# (api-checks, all killed). ONLY=name1,name2 runs a subset; the harness restores every file after each mutant.
 python3 -I $P/mutation-checks.py $R
 bash $P/sql-mutation-checks.sh $R
 ```
 
-Known client-mutant survivors (pre-existing, no unit test covers them): `iso-draft-key-scope-off` (redundant with the
-key-change effect clearing the add draft) and `iso-datatable-late-save-check-off` (a late Data Table conflict could set
-the edit error on another chart; the success path re-checks before writing). Add a test before trusting that path.
+## Overview > Edit vitals isolation (fix on top of 808fd4a)
+Defect (808fd4a): `EmrDashboard.handleSaveVitals` awaited the save and the reload with no isolation check, then wrote
+`overviewVitals`/`vitalsForm` and closed the modal using whatever chart was open by then. Delay A's save or reload, Cancel,
+select B, open B's editor, let A finish: B's 98% became A's 96% and B's editor was overwritten/closed. It also saved a
+Super Admin edit with `addVitals` (baseline scope), i.e. an in-place UPDATE of the latest baseline row, bypassing the
+audited, prospective, exact-room path.
+
+Fix: Overview vitals, the editor and its notice carry the chart key from `flowsheetIsolationKey` (auth user id + patient
++ room/stage + attempt), read through `vitalsKeyRef` (updated during render). Every await in `handleSaveVitals` (save,
+post-save reload, conflict reload, catch) and the read in `loadOverviewVitals` re-check the key (and AbortSignal) before
+touching state; a stale response is dropped (it may still have completed on the server, and shows on A's next read). A key
+change aborts in-flight requests, closes the editor and drops its draft/notice; account change is part of the key. Cancel
+closes only the editor; Edit vitals cannot reopen on the same chart until the in-flight save settles (single-flight). Writes
+go through `correctFlowsheetVital` (latest reading; base version CAS) or `addFlowsheetObservation` (no reading yet), both
+with room context, so patient-room validation, attempt cutoff, fail-closed start time and audit apply. No room → button
+disabled. Learners never see the button (unchanged).
+
+Async handlers audited (post-await chart check):
+| Handler | Result |
+|---|---|
+| EmrDashboard `handleSaveVitals` (Overview Edit vitals) | FIXED (above) |
+| EmrDashboard Overview vitals load (was inside the patient effect) | FIXED: keyed `loadOverviewVitals` |
+| EmrDashboard `handleSaveCustomSections` | FIXED: by-id functional update (a late save no longer re-selects A); editor closes only on same chart |
+| EmrDashboard `handleImageUpload` | FIXED: late upload not written into another chart's draft |
+| EmrDashboard Save baseline (patient fields/room number) | FIXED: by-id functional update (no snap back to A) |
+| EmrDashboard Add lab (manual) / Generate via AI | FIXED: form reset only on the same chart (refresh token is harmless) |
+| EmrDashboard I/O save | FIXED: by-id update; modal closes only on same chart |
+| EmrDashboard medication order save | FIXED: late order no longer prepended to another chart's list |
+| EmrDashboard patient/room/assignment loaders, room meta, orders | already guarded (`isCurrentPatientRequest`) |
+| VitalSigns Data Table `handleSaveVitalEdit` + `reloadVitals` | already guarded; NEW test covers late conflict/error on B's open editor (kills `iso-datatable-late-save-check-off`) |
+| VitalSigns `handleGenerateVitals` | FIXED: `isGenerating` reset on identity change and only cleared by the same chart |
+| VitalSigns list/room-context loaders, flowsheet `onSaved` reload | already guarded |
+| VitalsFlowsheet `load`, `saveEdit`, `saveAdd`, `retry` | already guarded (key + AbortSignal after each await) |
+
+Tests: `src/pages/EmrDashboard.overviewVitalsIsolation.test.tsx` (11) + 1 Data Table test in `VitalSigns.test.tsx`.
+On 808fd4a source: 10 of the 11 Overview tests fail (only "same chart applies normally" passes, as it should).
+
+Known client-mutant survivors (each is a second layer behind a guard whose own mutant is KILLED; not observable through
+React Testing Library because `act()` flushes the key-change effect before assertions):
+`iso-draft-key-scope-off`, `ov-overview-unkeyed`, `ov-editor-unkeyed`, `ov-notice-unkeyed` (render-time key filter; the
+key-change effect clears the same state), `ov-conflict-reload-key-check-off`, `ov-catch-key-check-off` (the editor
+update is also matched by key + editor id), `ov-single-flight-off` (Save is disabled while saving and the editor cannot
+reopen while a save is in flight). `ov-all-post-await-checks-off`, `ov-postsave-key-check-off`,
+`ov-postreload-key-check-off`, `ov-load-key-check-off`, `ov-key-ref-not-updated`, `ov-account-not-in-key`,
+`ov-clear-on-key-change-off`, `ov-abort-off`, `ov-signal-not-passed`, `ov-draft-dropped-on-error` are KILLED.
+
+Not covered: the browser QA of the Overview scenario ran only against the fixed bundle (no 808fd4a browser run; the
+React test is the before/after proof). Production RLS and the shared environment were not exercised. Non-vitals handlers
+in the audit table were fixed by reading, not by new tests.
 
 ## Teardown
 ```bash
@@ -69,7 +120,7 @@ rows (corrections and added observations), the head index, the two check constra
 (including `oxygen_device` / `oxygen_flow_lpm` values). Verified on vit-db: after rollback 0 functions / 0 added columns;
 re-applying the migration restores 4 functions.
 
-## sha256 (source at the commit that last updated this block; served bundle built from the same source)
+## sha256 (source at the commit that last updated this block; served bundle built from a1ab6a9, src identical to HEAD)
 ```
 3fc2edf34c13a7b1252bd9b250238fa72c1fdc974f5e2230fc0b2e8ae658cc0f  supabase/migrations/20261213040000_emr_vitals_flowsheet.sql
 d06e5dcc3392f2a1cd73e520a10d994c0cd030f119e4b3dc78b75fe7e3ee13a9  supabase/rollbacks/20261213040000_emr_vitals_flowsheet_rollback.sql
@@ -77,9 +128,12 @@ d06e5dcc3392f2a1cd73e520a10d994c0cd030f119e4b3dc78b75fe7e3ee13a9  supabase/rollb
 a1a8010e928f9892078b72fe024d665f6cfd1c43d2aa839fde7eb4a86fc90641  src/features/emr/lib/vitalFlowsheet.ts
 3cbb9560dab224c9d0efade06f713076059506d521b3b4da56e202c43e4c88b1  src/features/emr/lib/api.ts
 bb7d7034c58280c5012291eb2c21d2fb511a6f4594341626406e0da9b53f1614  src/features/emr/components/VitalsFlowsheet.tsx
-91aa959833709d459349ef3dfb44b2abbde678ef01e4f4a7b737fa745a723143  src/features/emr/components/VitalSigns.tsx
-40154d0f4b726b27fe9cbcbac8e1a7695f3f8e242f80cd15454ef5a6324e8b26  src/pages/EmrDashboard.tsx
+a20e453eff94e7f9a9107bfb93ed1b48fda41d6f1ab6a5f71c92d5a3010ea5d3  src/features/emr/components/VitalSigns.tsx
+3e1bff25eef78eb9b70b1db21da286bd80a06b28c9dcadd39124f09ad0fd6908  src/pages/EmrDashboard.tsx
+66a607075aca532633e8f04a60f8a38957b82446144adbb8ca13fa84aa86bfc5  src/pages/EmrDashboard.overviewVitalsIsolation.test.tsx
 cdcc8bb33157dbfd04a59c11c806a77eb39aa33491d41826a14c892751e910f3  src/App.tsx
-485d392603d674368221b06da8fce9d60aff1484275ffbfa166ffc7254ae914d  (served) dist/index.html
-f0a557fe8927123cc775b4cba71e70c658d2172501cd006b60fadad0bc9875cc  (served) dist/assets/index-CO3gU9ec.js
+77b9822d42daf3ca839cb61c09355fb9a18aa3069c31c2eb42635d8e64a5b2c3  (served) dist/index.html
+4fb121e1968d8ba1250448581a55d25377aaf97a98d8212462337cf947a4d0bd  (served) dist/assets/index-Dloj2urg.js
 ```
+Previous bundle (808fd4a, `index-CO3gU9ec.js`) kept as `~/p87vit-backend/dist.bak-20261213T045237Z`. Rollback: swap it
+back into `dist` (same rename-exchange as the deploy).
