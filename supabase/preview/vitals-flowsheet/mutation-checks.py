@@ -25,6 +25,7 @@ M = [
  ('iso-signal-not-passed', 'src/features/emr/components/VitalsFlowsheet.tsx', "await emrApi.listFlowsheetVitals(patient.id, assignmentId, roomId, { signal });", "await emrApi.listFlowsheetVitals(patient.id, assignmentId, roomId, {});"),
  ('iso-datatable-late-save-check-off', 'src/features/emr/components/VitalSigns.tsx', "if (!requestIdentity.isCurrent(request)) return; // late response for another chart: discard", ""),
  ('iso-datatable-clear-on-switch-off', 'src/features/emr/components/VitalSigns.tsx', "  useEffect(() => {\n    setEditingVital(null);", "  useEffect(() => {\n    if (Math.random() > 2) setEditingVital(null);"),
+ ('iso-datatable-all-identity-checks-off', 'src/features/emr/components/VitalSigns.tsx', "if (!requestIdentity.isCurrent(request)) return;", "", 'all'),
  ('failclosed-client-cutoff-off', 'src/features/emr/lib/vitalFlowsheet.ts', "if (!Number.isFinite(cutoff)) return false;", "if (!Number.isFinite(cutoff)) return true;"),
  ('failclosed-start-error-swallowed', 'src/features/emr/lib/api.ts', "    throw new AttemptStartUnavailableError();\n", "    return null;\n"),
  ('failclosed-retry-state-off', 'src/features/emr/components/VitalsFlowsheet.tsx', "if (isAttemptStartUnavailable(error)) {", "if (false) {"),
@@ -32,11 +33,13 @@ M = [
  ('datatable-in-place-update', 'src/features/emr/components/VitalSigns.tsx', "if (isAdmin && typeof patient.roomId === 'number' && !editingVital.assignmentId) {", "if (false) {"),
 ]
 out = []
-for name, f, old, new in M:
+ONLY = os.environ.get('ONLY')
+for name, f, old, new, *mode in M:
+    if ONLY and name not in ONLY.split(','): continue
     p = os.path.join(ROOT, f); src = open(p).read()
     if old not in src:
         out.append((name, 'NOT-APPLIED')); continue
-    open(p, 'w').write(src.replace(old, new, 1))
+    open(p, 'w').write(src.replace(old, new) if mode == ['all'] else src.replace(old, new, 1))
     try:
         r = subprocess.run(f'capped npx vitest run {T}', shell=True, cwd=ROOT, capture_output=True, text=True, timeout=300)
         killed = r.returncode != 0 and ('failed' in r.stdout or 'FAIL' in r.stdout)
