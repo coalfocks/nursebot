@@ -26,9 +26,16 @@ describe('resolveFlowsheetVitals', () => {
     expect(out[0].heartRate).toBe(112);
   });
 
-  it('prospective: attempts started after the edit (or not started yet) get it', () => {
+  it('prospective: attempts started after the edit get it', () => {
     expect(resolveFlowsheetVitals(rows, { roomId: 2, assignmentId: 'a', attemptStartedAt: '2026-12-13T04:00:00Z' }).map((r) => r.id)).toEqual(['t1c', 't3', 'add']);
-    expect(resolveFlowsheetVitals(rows, { roomId: 2, assignmentId: 'a', attemptStartedAt: null, now: '2026-12-13T05:00:00Z' }).map((r) => r.id)).toEqual(['t1c', 't3', 'add']);
+  });
+
+  it('fails closed: unknown/NULL/invalid attempt start shows no flowsheet edits (legacy rows only)', () => {
+    for (const attemptStartedAt of [null, undefined, '', 'not-a-date']) {
+      const out = resolveFlowsheetVitals(rows, { roomId: 2, assignmentId: 'a', attemptStartedAt });
+      expect(out.map((r) => r.id)).toEqual(['t1', 't3']);
+      expect(isEffectiveForAttempt(rows[3], { assignmentId: 'a', attemptStartedAt })).toBe(false);
+    }
   });
 
   it('an edit at exactly Case Start is effective (inclusive boundary)', () => {

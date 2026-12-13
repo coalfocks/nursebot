@@ -49,8 +49,9 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
   const [editErrors, setEditErrors] = useState<string[]>([]);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [editNotice, setEditNotice] = useState<string | null>(null);
-  const { profile } = useAuthStore();
+  const { profile, user } = useAuthStore();
   const isAdmin = isSuperAdmin(profile);
+  const accountId = user?.id ?? profile?.id ?? null;
   const [roomMeta, setRoomMeta] = useState<{
     id?: number | null;
     room_number?: string | null;
@@ -78,7 +79,19 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
     respiratoryRate: { low: '', high: '' },
     oxygenSaturation: { low: '', high: '' },
   });
-  const requestIdentity = useRequestIdentity(`${patient.id}:${patient.roomId ?? 'none'}:${assignmentId ?? 'none'}`);
+  // Chart isolation: account + patient + room (stage) + attempt. Responses captured under another identity are dropped.
+  const requestIdentity = useRequestIdentity(
+    `${accountId ?? 'anon'}:${patient.id}:${patient.roomId ?? 'none'}:${assignmentId ?? 'none'}`,
+  );
+
+  // Identity change closes the Data Table editor and drops its draft/notice (never carried to another chart/account).
+  useEffect(() => {
+    setEditingVital(null);
+    setEditValues({});
+    setEditErrors([]);
+    setEditNotice(null);
+    setIsSavingEdit(false);
+  }, [requestIdentity]);
 
   useEffect(() => {
     const request = requestIdentity.capture();
@@ -120,6 +133,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
   }, [patient.id, patient.roomId, assignmentId, requestIdentity]);
 
   const handleGenerateVitals = async () => {
+    const request = requestIdentity.capture();
     setIsGenerating(true);
     try {
       const [contextVitals, clinicalNotes, labs, orders] = await Promise.all([
@@ -214,7 +228,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
         oxygenSaturation: clampValue(vital.oxygenSaturation, 'oxygenSaturation'),
       }));
 
-      setVitals([...rangedVitals, ...vitals]);
+      if (requestIdentity.isCurrent(request)) setVitals([...rangedVitals, ...vitals]); // never onto another chart
       void emrApi.addVitals(rangedVitals, isAdmin ? null : roomIdForScope);
     } catch (error) {
       console.error('Error generating vitals:', error);
@@ -232,13 +246,16 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
     setEditNotice(null);
   };
 
-  const reloadVitals = async () => {
+  const reloadVitals = async (request = requestIdentity.capture()) => {
+    if (!requestIdentity.isCurrent(request)) return;
     const data = await emrApi.listVitals(patient.id, assignmentId, patient.roomId ?? null);
+    if (!requestIdentity.isCurrent(request)) return; // late read for another chart
     setVitals(data);
   };
 
   const handleSaveVitalEdit = async () => {
     if (!editingVital) return;
+    const request = requestIdentity.capture();
     const errors = validateVitalEditValues(editValues);
     setEditErrors(errors);
     if (errors.length) return;
@@ -255,32 +272,37 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
       if (isAdmin && typeof patient.roomId === 'number' && !editingVital.assignmentId) {
         const result = await emrApi.correctFlowsheetVital({
           vitalId: editingVital.id,
+          patientId: patient.id,
           roomId: patient.roomId,
           baseVersion: editingVital.version ?? 1,
           values: dataTableUpdateToCorrectionValues(update),
         });
+        if (!requestIdentity.isCurrent(request)) return; // late response for another chart: discard
         if (!result.ok) {
           setEditErrors([result.message]); // draft (editValues) kept
-          if (result.kind === 'conflict') await reloadVitals();
+          if (result.kind === 'conflict') await reloadVitals(request);
           return;
         }
-        await reloadVitals();
+        await reloadVitals(request);
+        if (!requestIdentity.isCurrent(request)) return;
         setEditingVital(null);
         setEditValues({});
         setEditNotice(`Correction saved (version ${result.vital.version ?? 1}); applies to attempts started from now on.`);
         return;
       }
       const saved = await emrApi.updateVitalRow(editingVital.id, update);
+      if (!requestIdentity.isCurrent(request)) return;
       if (!saved) {
         setEditErrors(['Could not save the vital sign. Try again.']);
         return;
       }
-      await reloadVitals();
+      await reloadVitals(request);
+      if (!requestIdentity.isCurrent(request)) return;
       setEditingVital(null);
       setEditValues({});
       setEditNotice('Vital sign updated.');
     } finally {
-      setIsSavingEdit(false);
+      if (requestIdentity.isCurrent(request)) setIsSavingEdit(false);
     }
   };
 
@@ -723,7 +745,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
                 patient={patient}
                 assignmentId={assignmentId}
                 canEdit={isAdmin}
-                accountId={profile?.id ?? null}
+                accountId={accountId}
                 onSaved={() => void reloadVitals()}
               />
             </CardContent>

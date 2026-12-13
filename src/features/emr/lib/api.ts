@@ -75,25 +75,49 @@ export const mapVitalRow = (row: VitalRow, fallbackPatientId = ''): VitalSigns =
   deletedAt: row.deleted_at,
 });
 
-const fetchAttemptStartedAt = async (assignmentId: string): Promise<string | null> => {
-  const { data, error } = await supabase
-    .from('student_room_assignments')
-    .select('case_started_at')
-    .eq('id', assignmentId)
-    .maybeSingle();
-  if (error) {
-    console.error('Error fetching attempt start', error);
-    return null;
+/** The attempt's Case Start could not be loaded; callers must not show post-start flowsheet edits (fail closed). */
+export class AttemptStartUnavailableError extends Error {
+  constructor(message = 'Could not load the attempt start time') {
+    super(message);
+    this.name = 'AttemptStartUnavailableError';
   }
-  return (data as { case_started_at?: string | null } | null)?.case_started_at ?? null;
+}
+
+/** Reading one chart's vitals failed (not the same as "no vitals"). */
+export class FlowsheetReadError extends Error {
+  constructor(message = 'Unable to load vitals') {
+    super(message);
+    this.name = 'FlowsheetReadError';
+  }
+}
+
+type RequestOptions = { signal?: AbortSignal };
+type Abortable<T> = T & { abortSignal?: (signal: AbortSignal) => T };
+const withSignal = <T,>(query: T, signal?: AbortSignal): T => {
+  const q = query as Abortable<T>;
+  return signal && typeof q.abortSignal === 'function' ? q.abortSignal(signal) : query;
 };
 
-// database.types.ts predates these functions; keep the call typed at the boundary instead of widening the client.
-const flowsheetRpc = (name: string, args: Record<string, unknown>) =>
-  (supabase.rpc as unknown as (fn: string, params: Record<string, unknown>) => Promise<{ data: unknown; error: { code?: string; message?: string } | null }>)(
-    name,
-    args,
+/** case_started_at of the attempt (null = not started). Throws AttemptStartUnavailableError when it cannot be read. */
+const fetchAttemptStartedAt = async (assignmentId: string, signal?: AbortSignal): Promise<string | null> => {
+  const { data, error } = await withSignal(
+    supabase.from('student_room_assignments').select('case_started_at').eq('id', assignmentId).maybeSingle(),
+    signal,
   );
+  if (error || !data) {
+    console.error('Error fetching attempt start', error ?? 'attempt not found');
+    throw new AttemptStartUnavailableError();
+  }
+  return (data as { case_started_at?: string | null }).case_started_at ?? null;
+};
+
+type RpcResult = { data: unknown; error: { code?: string; message?: string } | null };
+// database.types.ts predates these functions; keep the call typed at the boundary instead of widening the client.
+const flowsheetRpc = (name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<RpcResult> =>
+  withSignal(
+    (supabase.rpc as unknown as (fn: string, params: Record<string, unknown>) => PromiseLike<RpcResult>)(name, args),
+    signal,
+  ) as Promise<RpcResult>;
 
 export type FlowsheetWriteResult =
   | { ok: true; vital: VitalSigns }
@@ -107,6 +131,9 @@ export const toFlowsheetWriteResult = (
     const message = error.message ?? 'Save failed';
     if (error.code === 'PT409' || /version_conflict/.test(message)) {
       return { ok: false, kind: 'conflict', message: 'Someone else changed this reading. Reload to see the saved value; your draft is kept.' };
+    }
+    if (/patient_room_mismatch|row_not_in_chart|other_room_row|attempt_room_mismatch/.test(message)) {
+      return { ok: false, kind: 'invalid', message: 'This reading does not belong to this patient, room or stage. Reload the chart and try again.' };
     }
     if (error.code === '42501' || /forbidden/.test(message)) return { ok: false, kind: 'forbidden', message: 'Only Super Admin can edit the flowsheet.' };
     if (error.code === '22023' || error.code === '23514') return { ok: false, kind: 'invalid', message };
@@ -1056,34 +1083,57 @@ export const emrApi = {
   },
 
   async listVitals(patientId: string, assignmentId?: string, roomId?: number | null): Promise<VitalSigns[]> {
-    const observations = await emrApi.listFlowsheetVitals(patientId, assignmentId, roomId);
-    return sortVitalsLatestFirst(observations);
+    try {
+      const observations = await emrApi.listFlowsheetVitals(patientId, assignmentId, roomId);
+      return sortVitalsLatestFirst(observations);
+    } catch (error) {
+      // Fail closed (no readings) rather than showing rows whose attempt cutoff could not be applied.
+      console.error('Error fetching vitals', error);
+      return [];
+    }
   },
 
   /**
    * Vitals for one view, ascending by collection time: scope (baseline/room lineage/attempt), exact-room flowsheet rows,
    * prospective filter against the attempt's Case Start, and correction heads (with retained previous values).
    */
-  async listFlowsheetVitals(patientId: string, assignmentId?: string, roomId?: number | null): Promise<FlowsheetObservation[]> {
+  async listFlowsheetVitals(
+    patientId: string,
+    assignmentId?: string,
+    roomId?: number | null,
+    options: RequestOptions = {},
+  ): Promise<FlowsheetObservation[]> {
+    const { signal } = options;
     const targetRooms = await getRoomLineage(roomId);
+    // Attempt views read through the server-side attempt cutoff (own attempt only; rows effective after Case Start are
+    // never returned, unknown start fails closed). The client filter below is applied again as defence in depth.
     const [{ data, error }, attemptStartedAt] = await Promise.all([
-      supabase
-        .from('vital_signs')
-        .select('*')
-        .eq('patient_id', patientId)
-        .is('deleted_at', null)
-        // Latest = collection time, never edit time (a correction must not reorder history).
-        .order('timestamp', { ascending: false })
-        .order('created_at', { ascending: false }),
-      assignmentId ? fetchAttemptStartedAt(assignmentId) : Promise.resolve(null),
+      assignmentId
+        ? flowsheetRpc(
+            'emr_vitals_flowsheet_attempt_rows',
+            { p_assignment_id: assignmentId, p_patient_id: patientId, p_room_id: roomId ?? null },
+            signal,
+          )
+        : withSignal(
+            supabase
+              .from('vital_signs')
+              .select('*')
+              .eq('patient_id', patientId)
+              .is('deleted_at', null)
+              // Latest = collection time, never edit time (a correction must not reorder history).
+              .order('timestamp', { ascending: false })
+              .order('created_at', { ascending: false }),
+            signal,
+          ),
+      assignmentId ? fetchAttemptStartedAt(assignmentId, signal) : Promise.resolve(null),
     ]);
 
     if (error) {
       console.error('Error fetching vitals', error);
-      return [];
+      throw new FlowsheetReadError(error.message ?? 'Unable to load vitals');
     }
 
-    const rows = (data ?? []).map((row) => mapVitalRow(row as VitalRow, patientId));
+    const rows = (Array.isArray(data) ? data : []).map((row) => mapVitalRow(row as VitalRow, patientId));
     const scoped = rows.filter((vital) =>
       scopeMatchesContext(
         vital.overrideScope ?? 'baseline',
@@ -1101,24 +1151,39 @@ export const emrApi = {
   },
 
   /** Super Admin: correct one reading in one exact room (audited new version; the original row is kept). */
-  async correctFlowsheetVital(input: { vitalId: string; roomId: number; baseVersion: number; values: FlowsheetValues }): Promise<FlowsheetWriteResult> {
-    const { data, error } = await flowsheetRpc('emr_vitals_flowsheet_correct', {
-      p_vital_id: input.vitalId,
-      p_room_id: input.roomId,
-      p_base_version: input.baseVersion,
-      p_values: input.values,
-    });
+  async correctFlowsheetVital(
+    input: { vitalId: string; patientId: string; roomId: number; baseVersion: number; values: FlowsheetValues },
+    options: RequestOptions = {},
+  ): Promise<FlowsheetWriteResult> {
+    const { data, error } = await flowsheetRpc(
+      'emr_vitals_flowsheet_correct',
+      {
+        p_vital_id: input.vitalId,
+        p_patient_id: input.patientId,
+        p_room_id: input.roomId,
+        p_base_version: input.baseVersion,
+        p_values: input.values,
+      },
+      options.signal,
+    );
     return toFlowsheetWriteResult(data, error);
   },
 
   /** Super Admin: add a new observation (new collection time) to one exact room. Distinct from a correction. */
-  async addFlowsheetObservation(input: { roomId: number; patientId: string; collectedAt: string; values: FlowsheetValues }): Promise<FlowsheetWriteResult> {
-    const { data, error } = await flowsheetRpc('emr_vitals_flowsheet_add', {
-      p_room_id: input.roomId,
-      p_patient_id: input.patientId,
-      p_collected_at: input.collectedAt,
-      p_values: input.values,
-    });
+  async addFlowsheetObservation(
+    input: { roomId: number; patientId: string; collectedAt: string; values: FlowsheetValues },
+    options: RequestOptions = {},
+  ): Promise<FlowsheetWriteResult> {
+    const { data, error } = await flowsheetRpc(
+      'emr_vitals_flowsheet_add',
+      {
+        p_room_id: input.roomId,
+        p_patient_id: input.patientId,
+        p_collected_at: input.collectedAt,
+        p_values: input.values,
+      },
+      options.signal,
+    );
     return toFlowsheetWriteResult(data, error);
   },
 

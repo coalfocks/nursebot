@@ -11,6 +11,7 @@ import {
   type FlowsheetRowKey,
   type FlowsheetValues,
   formatCollectedAt,
+  flowsheetIsolationKey,
 } from '../lib/vitalFlowsheet';
 
 interface VitalsFlowsheetProps {
@@ -18,12 +19,14 @@ interface VitalsFlowsheetProps {
   assignmentId?: string;
   /** Super Admin authoring view (no learner attempt) for a concrete room. */
   canEdit: boolean;
-  /** Account identity; drafts are cleared when it changes. */
+  /** Account identity (auth user id); part of the isolation key, so drafts are cleared when it changes or on sign-out. */
   accountId?: string | null;
   onSaved?: () => void;
 }
 
+// Every draft/notice carries the isolation key it was created under; it renders and saves only while that key is current.
 type CellEdit = {
+  key: string;
   vitalId: string;
   rowKey: FlowsheetRowKey;
   baseVersion: number;
@@ -33,13 +36,18 @@ type CellEdit = {
 };
 
 type AddDraft = {
+  key: string;
   collectedAt: string;
   values: Partial<Record<FlowsheetRowKey, string>>;
   error?: string;
   saving: boolean;
 };
 
-type Readback = { kind: 'correction' | 'observation'; vital: FlowsheetObservation };
+type Readback = { key: string; kind: 'correction' | 'observation'; vital: FlowsheetObservation };
+type Loaded = { key: string; rows: FlowsheetObservation[] };
+type LoadState = { key: string; status: 'loading' | 'ready' | 'error' | 'start-unavailable'; message?: string };
+
+const isAttemptStartUnavailable = (error: unknown) => (error as { name?: string } | null)?.name === 'AttemptStartUnavailableError';
 
 const cellDraftText = (observation: FlowsheetObservation, key: FlowsheetRowKey): string => {
   if (key === 'temperatureRaw') {
@@ -56,129 +64,197 @@ const cellDraftText = (observation: FlowsheetObservation, key: FlowsheetRowKey):
 };
 
 export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, onSaved }: VitalsFlowsheetProps) {
-  const [observations, setObservations] = useState<FlowsheetObservation[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [edit, setEdit] = useState<CellEdit | null>(null);
-  const [addDraft, setAddDraft] = useState<AddDraft | null>(null);
-  const [readback, setReadback] = useState<Readback | null>(null);
-  const [expanded, setExpanded] = useState<string | null>(null);
-  const loadSeq = useRef(0);
-  const inFlight = useRef(false);
   const roomId = typeof patient.roomId === 'number' ? patient.roomId : null;
   const editable = canEdit && roomId !== null && !assignmentId;
+  // Chart isolation key: account + patient + room (stage) + attempt.
+  const key = flowsheetIsolationKey({ accountId, patientId: patient.id, roomId, assignmentId });
+  const keyRef = useRef(key);
+  keyRef.current = key; // updated during render so a response arriving before effects run is already stale
 
-  const reload = useCallback(async (): Promise<FlowsheetObservation[] | null> => {
-    const seq = ++loadSeq.current;
-    try {
-      const rows = await emrApi.listFlowsheetVitals(patient.id, assignmentId, roomId);
-      if (seq !== loadSeq.current) return null; // stale read: a newer load superseded this one
-      setObservations(rows);
-      setLoadError(null);
-      return rows;
-    } catch (error) {
-      if (seq !== loadSeq.current) return null;
-      setLoadError(error instanceof Error ? error.message : 'Unable to load vitals');
-      return null;
-    } finally {
-      if (seq === loadSeq.current) setLoading(false);
-    }
-  }, [patient.id, assignmentId, roomId]);
+  const [data, setData] = useState<Loaded | null>(null);
+  const [loadState, setLoadState] = useState<LoadState>({ key, status: 'loading' });
+  const [editState, setEdit] = useState<CellEdit | null>(null);
+  const [addState, setAddDraft] = useState<AddDraft | null>(null);
+  const [readbackState, setReadback] = useState<Readback | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const loadSeq = useRef(0);
+  const controllerRef = useRef<AbortController | null>(null);
+  const inFlightKey = useRef<string | null>(null);
 
+  // Only state created under the current key is ever rendered or saved.
+  const edit = editState?.key === key ? editState : null;
+  const addDraft = addState?.key === key ? addState : null;
+  const readback = readbackState?.key === key ? readbackState : null;
+  const observations = data?.key === key ? data.rows : [];
+  const status = loadState.key === key ? loadState : { key, status: 'loading' as const };
+
+  const isCurrent = (requestKey: string, signal: AbortSignal) => !signal.aborted && keyRef.current === requestKey;
+
+  const load = useCallback(
+    async (requestKey: string, signal: AbortSignal): Promise<FlowsheetObservation[] | null> => {
+      const seq = ++loadSeq.current;
+      const stale = () => seq !== loadSeq.current || signal.aborted || keyRef.current !== requestKey;
+      try {
+        const rows = await emrApi.listFlowsheetVitals(patient.id, assignmentId, roomId, { signal });
+        if (stale()) return null; // superseded, aborted, or another chart is open now
+        setData({ key: requestKey, rows });
+        setLoadState({ key: requestKey, status: 'ready' });
+        return rows;
+      } catch (error) {
+        if (stale()) return null;
+        if (isAttemptStartUnavailable(error)) {
+          setData(null); // fail closed: no readings without the attempt cutoff
+          setLoadState({ key: requestKey, status: 'start-unavailable' });
+        } else {
+          setLoadState({ key: requestKey, status: 'error', message: error instanceof Error ? error.message : 'Unable to load vitals' });
+        }
+        return null;
+      }
+    },
+    [patient.id, assignmentId, roomId],
+  );
+
+  // Key change (patient, room/stage, attempt, account, sign-out): abort in-flight requests, drop every draft/notice.
   useEffect(() => {
-    setLoading(true);
-    void reload();
-  }, [reload]);
-
-  // Account change: never carry another account's drafts or readback.
-  useEffect(() => {
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    inFlightKey.current = null;
     setEdit(null);
     setAddDraft(null);
     setReadback(null);
-  }, [accountId]);
+    setExpanded(null);
+    setData(null);
+    setLoadState({ key, status: 'loading' });
+    void load(key, controller.signal);
+    return () => controller.abort();
+  }, [key, load]);
+
+  const retry = () => {
+    const controller = controllerRef.current;
+    if (!controller || controller.signal.aborted) return;
+    setLoadState({ key, status: 'loading' });
+    void load(key, controller.signal);
+  };
 
   const latest = selectLatestFlowsheetVitals(observations, assignmentId);
 
   const startEdit = (observation: FlowsheetObservation, rowKey: FlowsheetRowKey) => {
-    if (!editable || inFlight.current) return;
+    if (!editable || inFlightKey.current) return;
     setReadback(null);
-    setEdit({ vitalId: observation.id, rowKey, baseVersion: observation.version ?? 1, draft: cellDraftText(observation, rowKey), status: 'editing' });
+    setEdit({ key, vitalId: observation.id, rowKey, baseVersion: observation.version ?? 1, draft: cellDraftText(observation, rowKey), status: 'editing' });
   };
 
   const saveEdit = async () => {
-    if (!edit || roomId === null || inFlight.current) return; // single-flight
-    const parsed = parseFlowsheetCell(edit.rowKey, edit.draft);
+    const draft = edit;
+    const signal = controllerRef.current?.signal;
+    if (!draft || roomId === null || inFlightKey.current || !signal) return; // single-flight
+    const requestKey = draft.key;
+    const parsed = parseFlowsheetCell(draft.rowKey, draft.draft);
     if (parsed.error || !parsed.values) {
-      setEdit({ ...edit, error: parsed.error ?? 'Invalid value' }); // draft kept
+      setEdit({ ...draft, error: parsed.error ?? 'Invalid value' }); // draft kept
       return;
     }
-    inFlight.current = true;
-    setEdit({ ...edit, status: 'saving', error: undefined });
+    inFlightKey.current = requestKey;
+    setEdit({ ...draft, status: 'saving', error: undefined });
     try {
-      const result = await emrApi.correctFlowsheetVital({ vitalId: edit.vitalId, roomId, baseVersion: edit.baseVersion, values: parsed.values });
+      const result = await emrApi.correctFlowsheetVital(
+        { vitalId: draft.vitalId, patientId: patient.id, roomId, baseVersion: draft.baseVersion, values: parsed.values },
+        { signal },
+      );
+      if (!isCurrent(requestKey, signal)) return; // late response for another chart: discard
       if (!result.ok) {
-        setEdit({ ...edit, status: 'editing', error: result.message }); // draft kept on conflict/error
-        if (result.kind === 'conflict') void reload();
+        setEdit({ ...draft, status: 'editing', error: result.message }); // draft kept on conflict/error
+        if (result.kind === 'conflict') void load(requestKey, signal);
         return;
       }
-      const rows = await reload(); // readback from the server, not local state
+      const rows = await load(requestKey, signal); // readback from the server, not local state
+      if (!isCurrent(requestKey, signal)) return;
       const saved = rows?.find((row) => row.id === result.vital.id);
       setEdit(null);
-      if (saved) setReadback({ kind: 'correction', vital: saved });
+      if (saved) setReadback({ key: requestKey, kind: 'correction', vital: saved });
       onSaved?.();
+    } catch (error) {
+      if (!isCurrent(requestKey, signal)) return;
+      setEdit({ ...draft, status: 'editing', error: error instanceof Error ? error.message : 'Save failed' });
     } finally {
-      inFlight.current = false;
+      if (inFlightKey.current === requestKey) inFlightKey.current = null;
     }
   };
 
   const openAdd = () => {
-    if (!editable || inFlight.current) return;
+    if (!editable || inFlightKey.current) return;
     setReadback(null);
     setEdit(null);
-    setAddDraft({ collectedAt: '', values: {}, saving: false });
+    setAddDraft({ key, collectedAt: '', values: {}, saving: false });
   };
 
   const saveAdd = async () => {
-    if (!addDraft || roomId === null || inFlight.current) return;
-    const collectedMs = new Date(addDraft.collectedAt).getTime();
-    if (!addDraft.collectedAt || !Number.isFinite(collectedMs)) {
-      setAddDraft({ ...addDraft, error: 'Collection time is required (ISO, e.g. 2026-12-13T10:15:00Z).' });
+    const draft = addDraft;
+    const signal = controllerRef.current?.signal;
+    if (!draft || roomId === null || inFlightKey.current || !signal) return;
+    const requestKey = draft.key;
+    const collectedMs = new Date(draft.collectedAt).getTime();
+    if (!draft.collectedAt || !Number.isFinite(collectedMs)) {
+      setAddDraft({ ...draft, error: 'Collection time is required (ISO, e.g. 2026-12-13T10:15:00Z).' });
       return;
     }
     const values: FlowsheetValues = {};
     for (const row of FLOWSHEET_ROWS) {
-      const raw = addDraft.values[row.key];
+      const raw = draft.values[row.key];
       if (raw === undefined || raw.trim() === '') continue;
       const parsed = parseFlowsheetCell(row.key, raw);
       if (parsed.error || !parsed.values) {
-        setAddDraft({ ...addDraft, error: `${row.label}: ${parsed.error}` });
+        setAddDraft({ ...draft, error: `${row.label}: ${parsed.error}` });
         return;
       }
       Object.assign(values, parsed.values);
     }
     if (!Object.keys(values).length) {
-      setAddDraft({ ...addDraft, error: 'Enter at least one reading.' });
+      setAddDraft({ ...draft, error: 'Enter at least one reading.' });
       return;
     }
-    inFlight.current = true;
-    setAddDraft({ ...addDraft, saving: true, error: undefined });
+    inFlightKey.current = requestKey;
+    setAddDraft({ ...draft, saving: true, error: undefined });
     try {
-      const result = await emrApi.addFlowsheetObservation({ roomId, patientId: patient.id, collectedAt: addDraft.collectedAt.trim(), values });
+      const result = await emrApi.addFlowsheetObservation(
+        { roomId, patientId: patient.id, collectedAt: draft.collectedAt.trim(), values },
+        { signal },
+      );
+      if (!isCurrent(requestKey, signal)) return; // late response for another chart: discard
       if (!result.ok) {
-        setAddDraft({ ...addDraft, saving: false, error: result.message });
+        setAddDraft({ ...draft, saving: false, error: result.message });
         return;
       }
-      const rows = await reload();
+      const rows = await load(requestKey, signal);
+      if (!isCurrent(requestKey, signal)) return;
       const saved = rows?.find((row) => row.id === result.vital.id);
       setAddDraft(null);
-      if (saved) setReadback({ kind: 'observation', vital: saved });
+      if (saved) setReadback({ key: requestKey, kind: 'observation', vital: saved });
       onSaved?.();
+    } catch (error) {
+      if (!isCurrent(requestKey, signal)) return;
+      setAddDraft({ ...draft, saving: false, error: error instanceof Error ? error.message : 'Save failed' });
     } finally {
-      inFlight.current = false;
+      if (inFlightKey.current === requestKey) inFlightKey.current = null;
     }
   };
 
-  if (loading) return <p className="text-sm text-muted-foreground">Loading flowsheet…</p>;
+  if (status.status === 'loading') return <p className="text-sm text-muted-foreground">Loading flowsheet…</p>;
+
+  if (status.status === 'start-unavailable') {
+    return (
+      <div role="alert" data-testid="flowsheet-start-unavailable" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm">
+        <p className="font-medium">Couldn&apos;t load attempt start time.</p>
+        <p className="text-xs text-muted-foreground">
+          Readings are hidden until it loads, so no edit made after this attempt started can be shown by mistake.
+        </p>
+        <Button size="sm" className="mt-2" onClick={retry} data-testid="flowsheet-retry">
+          Retry
+        </Button>
+      </div>
+    );
+  }
+
 
   return (
     <div className="space-y-3" data-testid="vitals-flowsheet">
@@ -192,7 +268,14 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, onS
           </Button>
         )}
       </div>
-      {loadError && <p role="alert" className="text-sm text-red-600">{loadError}</p>}
+      {status.status === 'error' && (
+        <div role="alert" className="flex items-center gap-2 text-sm text-red-600">
+          <span>{status.message ?? 'Unable to load vitals'}</span>
+          <Button size="sm" variant="outline" onClick={retry}>
+            Retry
+          </Button>
+        </div>
+      )}
       {readback && (
         <div role="status" data-testid="flowsheet-readback" className="rounded border border-green-300 bg-green-50 p-2 text-sm">
           <strong>Saved</strong> ({readback.kind === 'correction' ? 'correction' : 'new observation'}) — collected{' '}

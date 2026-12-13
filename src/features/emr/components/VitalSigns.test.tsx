@@ -46,7 +46,7 @@ describe('admin vital row editor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     // Super Admin + room context: audited, prospective correction (new version), never an in-place UPDATE.
     await waitFor(() =>
-      expect(api.correctFlowsheetVital).toHaveBeenCalledWith({ vitalId: 'vital-1', roomId: 57, baseVersion: 1, values: { respiratory_rate: 18 } }),
+      expect(api.correctFlowsheetVital).toHaveBeenCalledWith({ vitalId: 'vital-1', patientId: 'synthetic-patient', roomId: 57, baseVersion: 1, values: { respiratory_rate: 18 } }),
     );
     expect(api.updateVitalRow).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByText('Edit vital sign')).not.toBeInTheDocument());
@@ -102,5 +102,31 @@ describe('admin vital row editor', () => {
     await waitFor(() => expect(screen.getAllByText('110').length).toBeGreaterThan(0));
     openTable();
     expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument();
+  });
+});
+
+describe('VitalSigns chart isolation (Data Table editor)', () => {
+  const PB: Patient = { ...patient, id: 'other-patient', roomId: 58 };
+  it('switching patient closes the editor and a late save from the previous patient cannot touch the new chart', async () => {
+    let resolveSave!: (v: unknown) => void;
+    api.correctFlowsheetVital.mockReturnValue(new Promise((r) => { resolveSave = r; }));
+    api.listVitals.mockImplementation(async (pid: string) => (pid === PB.id ? [row({ id: 'vb', patientId: PB.id, heartRate: 66 })] : [row()]));
+    const { rerender } = render(<VitalSignsComponent patient={patient} />);
+    await waitFor(() => expect(screen.getAllByText('110').length).toBeGreaterThan(0));
+    openTable();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const dialog = await screen.findByText('Edit vital sign');
+    fireEvent.change(within(dialog.closest('div')!.parentElement as HTMLElement).getByLabelText('Respiratory rate (/min)'), { target: { value: '18' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    rerender(<VitalSignsComponent patient={PB} />);
+    expect(screen.queryByText('Edit vital sign')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText('66').length).toBeGreaterThan(0));
+    const before = api.listVitals.mock.calls.length;
+    resolveSave({ ok: true, vital: row({ id: 'vital-2', respiratoryRate: 18, version: 2 }) });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(api.listVitals.mock.calls.slice(before).some(([pid]) => pid === patient.id)).toBe(false);
+    expect(screen.queryByText(/Correction saved/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Edit vital sign')).not.toBeInTheDocument();
+    expect(screen.getAllByText('66').length).toBeGreaterThan(0);
   });
 });

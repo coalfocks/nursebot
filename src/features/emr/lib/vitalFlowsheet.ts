@@ -7,19 +7,29 @@ import { compareVitalsLatestFirst, selectLatestVitals } from './vitalSelection';
  * - Exact room: flowsheet rows (`flowsheetExactRoom`) match only their own room, never continuing stages via room
  *   lineage and never other rooms sharing the patient.
  * - Prospective: an attempt sees a flowsheet row only if it became effective at or before the attempt's Case Start
- *   (`attemptStartedAt`); an attempt that has not started yet uses `now`. Super Admin authoring (no attempt) sees the
- *   current heads.
+ *   (`attemptStartedAt`). Fails closed: if the start is unknown (null, not started, failed to load, unparseable) no
+ *   flowsheet-authored row is shown (legacy rows only). The server applies the same cutoff in
+ *   `emr_vitals_flowsheet_attempt_rows`. Super Admin authoring (no attempt) sees the current heads.
  * - Corrections replace their predecessor (hidden, but retained as `previous` for readback/audit).
  */
 export interface FlowsheetContext {
   roomId?: number | null;
   /** Learner attempt being viewed; undefined = Super Admin authoring view. */
   assignmentId?: string;
-  /** student_room_assignments.case_started_at of that attempt (null/undefined = not started yet). */
+  /** student_room_assignments.case_started_at of that attempt (null/undefined = not started or unknown: fail closed). */
   attemptStartedAt?: string | null;
-  /** Clock used for attempts that have not started; injectable for tests. */
-  now?: string;
 }
+
+/**
+ * Isolation key for one chart: account + patient + room (= stage) + attempt. Drafts, dialogs, notices and every async
+ * response are bound to it; anything carrying another key is discarded.
+ */
+export const flowsheetIsolationKey = (parts: {
+  accountId?: string | null;
+  patientId: string;
+  roomId?: number | null;
+  assignmentId?: string | null;
+}): string => JSON.stringify([parts.accountId ?? null, parts.patientId, parts.roomId ?? null, parts.assignmentId ?? null]);
 
 export interface FlowsheetObservation extends VitalSigns {
   /** Predecessors, nearest first (the value(s) this correction replaced). */
@@ -35,7 +45,8 @@ const ms = (iso?: string | null): number => {
 export const isEffectiveForAttempt = (vital: VitalSigns, context: FlowsheetContext): boolean => {
   if (!context.assignmentId) return true; // authoring view: current heads
   if (!vital.effectiveFrom) return true; // legacy rows are always effective
-  const cutoff = Number.isFinite(ms(context.attemptStartedAt)) ? ms(context.attemptStartedAt) : ms(context.now ?? new Date().toISOString());
+  const cutoff = ms(context.attemptStartedAt);
+  if (!Number.isFinite(cutoff)) return false; // unknown attempt start: fail closed, never show post-start edits
   return ms(vital.effectiveFrom) <= cutoff;
 };
 

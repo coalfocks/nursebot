@@ -59,7 +59,7 @@ describe('VitalsFlowsheet', () => {
     api.addFlowsheetObservation.mockResolvedValue({ ok: true, vital: added });
     api.listFlowsheetVitals.mockResolvedValue([t1, t3, added]);
     fireEvent.click(screen.getByRole('button', { name: 'Save new observation' }));
-    await waitFor(() => expect(api.addFlowsheetObservation).toHaveBeenCalledWith({ roomId: 3102, patientId: 'p', collectedAt: '2026-12-12T11:00:00Z', values: { pain: 0 } }));
+    await waitFor(() => expect(api.addFlowsheetObservation).toHaveBeenCalledWith({ roomId: 3102, patientId: 'p', collectedAt: '2026-12-12T11:00:00Z', values: { pain: 0 } }, { signal: expect.any(AbortSignal) }));
     expect(api.correctFlowsheetVital).not.toHaveBeenCalled();
     expect(await screen.findByTestId('flowsheet-readback')).toHaveTextContent('new observation');
     expect(screen.getByTestId('readback-pain').textContent).toBe('0');
@@ -85,7 +85,7 @@ describe('VitalsFlowsheet', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
     expect(await screen.findByText('Someone else changed this reading.')).toBeInTheDocument();
     expect((screen.getByLabelText('Correct Heart rate') as HTMLInputElement).value).toBe('130');
-    expect(api.correctFlowsheetVital).toHaveBeenCalledWith({ vitalId: 't1', roomId: 3102, baseVersion: 1, values: { heart_rate: 130 } });
+    expect(api.correctFlowsheetVital).toHaveBeenCalledWith({ vitalId: 't1', patientId: 'p', roomId: 3102, baseVersion: 1, values: { heart_rate: 130 } }, { signal: expect.any(AbortSignal) });
     await waitFor(() => expect(api.listFlowsheetVitals).toHaveBeenCalledTimes(2));
   });
 
