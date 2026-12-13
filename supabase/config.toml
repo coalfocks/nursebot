@@ -1,3 +1,5 @@
 [functions]
 [functions.chat]
 verify_jwt = false
+[functions.emr-monitoring]
+verify_jwt = true
