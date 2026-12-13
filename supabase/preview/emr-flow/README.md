@@ -23,6 +23,11 @@ window-activation triggers. Monitoring settings are frozen by `20261212230000` i
 Build: `VITE_SUPABASE_URL=<origin>/p85mon/api VITE_SUPABASE_ANON_KEY=<anon> VITE_EMR_MONITORING_API_URL=<origin>/p85mon/api/monitoring/v1 npx vite build --base /p85mon/`
 (`App.tsx` routes under `import.meta.env.BASE_URL`; the default `/` build is unchanged).
 
+`20261213010000_emr_monitoring_read_waits_for_completion.sql` is applied on top (2026-12-13): `/meta` and `/window` take FOR SHARE on the
+learner's own assignment row, so a read that overlaps an uncommitted completion waits and serves the settled trace. Rollback:
+`supabase/rollbacks/20261213010000_emr_monitoring_read_waits_for_completion_rollback.sql`. Overlap tests:
+`supabase/tests/run-emr-monitoring-completion-overlap.sh` (scratch Postgres). UI completion pass: `qa-complete-with-note.mjs`.
+
 QA: `ACCOUNTS=~/p85mon-backend/accounts.json SHOTS=<dir> node supabase/preview/emr-flow/qa.mjs <origin>/p85mon` (resets test state first).
 Reset by hand: `docker exec -i p85mon-db psql -U postgres < supabase/preview/emr-flow/reset.sql`.
 
