@@ -42,6 +42,19 @@ export function functionErrorStatus(error: unknown): number | null {
   return context instanceof Response ? context.status : null;
 }
 
+/** A failed feedback request, with the HTTP status the function answered (null = no response reached the browser). */
+export class FeedbackRequestError extends Error {
+  readonly httpStatus: number | null;
+  constructor(message: string, httpStatus: number | null) {
+    super(message);
+    this.name = 'FeedbackRequestError';
+    this.httpStatus = httpStatus;
+  }
+}
+
+/** The server refused the caller (403): it wrote nothing, so the saved row is unchanged. */
+export const isFeedbackDenied = (error: unknown): boolean => error instanceof FeedbackRequestError && error.httpStatus === 403;
+
 type OwnStatus = 'saved' | 'running' | 'other';
 
 /**
@@ -97,7 +110,7 @@ export async function generateFeedback(assignmentId: string): Promise<void> {
     if (own === 'saved') return;
     // The response was lost but the run is still going: the status fallback (PR #86) picks up the result.
     if (own === 'running' && httpStatus === null) return;
-    throw new Error(httpStatus === null && error ? 'Lost the connection to the feedback service. Check your connection and try again.' : message);
+    throw new FeedbackRequestError(httpStatus === null && error ? 'Lost the connection to the feedback service. Check your connection and try again.' : message, httpStatus);
   } catch (error) {
     console.error('Error generating feedback:', error);
     throw error;

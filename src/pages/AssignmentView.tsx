@@ -10,7 +10,8 @@ import { ConsultantPortal } from '../components/ConsultantPortal';
 import type { Database } from '../lib/database.types';
 import { fetchSpecialtiesForRoom } from '../lib/roomHelpers';
 import { resolveAssignmentRoom } from '../lib/assignmentBaseline';
-import { generateFeedback } from '../lib/feedbackService';
+import { generateFeedback, isFeedbackDenied } from '../lib/feedbackService';
+import { clearDeniedRetry, isDeniedRetryCurrent, recordDeniedRetry } from '../lib/feedbackDisplay';
 import { isWaitingForFeedback, mergeFeedbackRow } from '../lib/feedbackStatusFallback';
 import { useFeedbackStatusFallback, type FeedbackRow } from '../hooks/useFeedbackStatusFallback';
 import { isAssignmentWindowOpen } from '../lib/assignmentWindow';
@@ -149,11 +150,17 @@ export default function AssignmentView() {
   const retryFeedback = async () => {
     if (!assignmentId || retryingFeedback) return;
     setRetryingFeedback(true);
+    // A new attempt supersedes any earlier refusal.
+    if (user?.id) clearDeniedRetry(user.id, assignmentId);
+    const rowAtRetry = assignment;
     try {
       await generateFeedback(assignmentId);
       await fetchAssignment();
     } catch (error) {
       console.error('Feedback retry failed', error);
+      // A refusal (403) writes nothing server-side, so the saved row stays the one we retried from. Keep this browser's
+      // own record of the refusal, tied to that exact row version, so a reload still says why (see feedbackDisplay.ts).
+      if (isFeedbackDenied(error) && user?.id && rowAtRetry?.id === assignmentId) recordDeniedRetry(user.id, rowAtRetry);
       await fetchAssignment();
     } finally {
       setRetryingFeedback(false);
@@ -258,7 +265,6 @@ export default function AssignmentView() {
       ? assignment.room.specialties.map(s => s.name).join(', ')
       : 'General Practice'
   } - ${assignment.room.difficulty_level || 'Standard'} difficulty`;
-  const feedbackReady = assignment.status === 'completed' && (assignment as Assignment & { feedback_status?: string | null }).feedback_status === 'completed';
   const showSidebar = assignment.status === 'completed';
 
   return (
@@ -281,12 +287,8 @@ export default function AssignmentView() {
         className={`mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col gap-3 sm:px-6 sm:py-4 lg:px-8 ${showSidebar ? 'lg:grid lg:grid-cols-3 lg:grid-rows-[minmax(0,1fr)] lg:gap-6' : ''}`}
       >
         <div className="flex min-h-0 flex-1 flex-col gap-3 lg:col-span-2">
-          {feedbackReady && (
-            <div className="mx-2 mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-sky-300 bg-sky-50 p-3 sm:mx-0 sm:mt-0">
-              <p className="text-sm text-sky-950">Your formative feedback is ready.</p>
-              <button type="button" onClick={() => navigate(`/assignment/${assignment.id}/feedback`)} className="rounded-md bg-sky-800 px-3 py-2 text-sm font-medium text-white hover:bg-sky-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-800 focus-visible:ring-offset-2">Review your feedback</button>
-            </div>
-          )}
+          {/* The review entry point lives only in the feedback card (FeedbackSidebar): one button, state-aware
+              (graded / not scored / failed / refused retry). A second banner button here duplicated it. */}
           <div className="min-h-0 flex-1">
             <ChatInterface
               assignmentId={assignment.id}
@@ -303,7 +305,7 @@ export default function AssignmentView() {
         {showSidebar && (
           <aside aria-label="Case feedback" className="max-h-[40%] shrink-0 space-y-4 overflow-y-auto px-2 pb-2 sm:px-0 lg:max-h-none lg:min-h-0">
             {/* Show feedback sidebar when completed */}
-            <FeedbackSidebar assignment={assignment} onRetryFeedback={retryFeedback} retryingFeedback={retryingFeedback} />
+            <FeedbackSidebar assignment={assignment} onRetryFeedback={retryFeedback} retryingFeedback={retryingFeedback} retryDenied={!retryingFeedback && isDeniedRetryCurrent(user?.id, assignment)} />
           </aside>
         )}
       </main>

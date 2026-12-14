@@ -11,6 +11,7 @@ import {
   Printer,
 } from 'lucide-react';
 import type { Database, Json } from '../lib/database.types';
+import { DENIED_RETRY_MESSAGE, DENIED_RETRY_TITLE, UNGRADED_TITLE, ungradedExplanation } from '../lib/feedbackDisplay';
 
 type Assignment = Database['public']['Tables']['student_room_assignments']['Row'] & {
   room?: Database['public']['Tables']['rooms']['Row'];
@@ -20,6 +21,8 @@ interface FeedbackSidebarProps {
   assignment: Assignment;
   onRetryFeedback?: () => void;
   retryingFeedback?: boolean;
+  /** The server refused this learner's last retry (403) and the saved row is still the one it refused. */
+  retryDenied?: boolean;
 }
 
 type BreakdownItem = {
@@ -155,7 +158,7 @@ function BreakdownRow({
   );
 }
 
-export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback }: FeedbackSidebarProps) {
+export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback, retryDenied }: FeedbackSidebarProps) {
   const [expandedSection, setExpandedSection] = useState<'communication' | 'mdm' | null>(null);
 
   // Only show after explicit completion
@@ -190,16 +193,12 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback 
 
   // A finished run can be deliberately unscored (no first page, or no learner actions
   // after it). Say so instead of showing nothing or a generation error.
-  const unscoredRun = assignment as { technical_incomplete?: boolean | null; feedback_debrief?: unknown };
-  if (!hasFeedbackData && assignment.feedback_status === 'completed' && unscoredRun.technical_incomplete) {
+  const unscoredExplanation = ungradedExplanation(assignment as { technical_incomplete?: boolean | null; feedback_debrief?: unknown });
+  if (!hasFeedbackData && assignment.feedback_status === 'completed' && unscoredExplanation) {
     return (
-      <div className="bg-white shadow rounded-lg p-6 space-y-3">
-        <h2 className="text-lg font-semibold text-gray-900">No score assigned</h2>
-        <p className="text-sm text-gray-600">
-          {(unscoredRun.feedback_debrief as { reason?: unknown } | null)?.reason === 'no_learner_activity'
-            ? 'No learner actions were recorded after the first nurse page, so this attempt was not scored.'
-            : 'This attempt could not be scored because the first nurse page was not recorded.'}
-        </p>
+      <div className="bg-white shadow rounded-lg p-6 space-y-3" data-feedback-state="ungraded">
+        <h2 className="text-lg font-semibold text-gray-900">{UNGRADED_TITLE}</h2>
+        <p className="text-sm text-gray-600">{unscoredExplanation}</p>
         <button
           type="button"
           onClick={() => { window.location.href = `/assignment/${assignment.id}/feedback`; }}
@@ -216,9 +215,16 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback 
     // No feedback data yet - show error if failed
     if (assignment.feedback_status === 'failed') {
       return (
-        <div className="bg-white shadow rounded-lg p-6">
+        <div className="bg-white shadow rounded-lg p-6" data-feedback-state={retryDenied ? 'retry-denied' : 'failed'}>
           <div className="text-center">
-            <p className="text-sm text-red-600">Something went wrong generating feedback</p>
+            {retryDenied ? (
+              <div role="alert" className="space-y-1 text-left">
+                <p className="text-sm font-semibold text-red-700">{DENIED_RETRY_TITLE}</p>
+                <p className="text-sm text-gray-700">{DENIED_RETRY_MESSAGE}</p>
+              </div>
+            ) : (
+              <p className="text-sm text-red-600">Something went wrong generating feedback</p>
+            )}
             {onRetryFeedback && (
               <button type="button" onClick={onRetryFeedback} disabled={retryingFeedback} className="mt-4 w-full rounded-md border border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50">
                 {retryingFeedback ? 'Retrying feedback…' : 'Retry feedback generation'}
@@ -234,7 +240,7 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback 
   // The detailed v2 debrief is a dedicated page. Do not render the retired
   // overall-grade/efficiency-deduction contract in the completed-case sidebar.
   return (
-    <div className="bg-white shadow rounded-lg p-6 space-y-3">
+    <div className="bg-white shadow rounded-lg p-6 space-y-3" data-feedback-state="graded">
       <div className="flex items-center gap-2">
         <Award className="h-5 w-5 text-blue-600" />
         <h2 className="text-lg font-semibold text-gray-900">Feedback ready</h2>

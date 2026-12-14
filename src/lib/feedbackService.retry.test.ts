@@ -34,7 +34,7 @@ vi.mock('./supabase', () => ({
   },
 }));
 
-import { generateFeedback } from './feedbackService';
+import { FeedbackRequestError, generateFeedback, isFeedbackDenied } from './feedbackService';
 
 const httpError = (message: string, status: number) => ({ data: null, error: Object.assign(new Error('Edge Function returned a non-2xx status code'), { context: new Response(JSON.stringify({ error: message }), { status }) }) });
 const lostResponse = () => ({ data: null, error: Object.assign(new Error('Failed to send a request to the Edge Function'), { name: 'FunctionsFetchError' }) });
@@ -102,6 +102,24 @@ describe('after a denial: one owner-scoped read-only status check', () => {
     state.invoke = async () => httpError('denied', 403);
     // the eligibility read is not owner-scoped in the mock (RLS does that in production); the status check is
     await expect(generateFeedback('a')).rejects.toThrow('denied');
+  });
+
+  it('a 403 carries its HTTP status so the page can map it to a stable "not allowed" message (also after reload)', async () => {
+    state.invoke = async () => httpError('You are not authorized to generate feedback for this assignment.', 403);
+    const error = await generateFeedback('a').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(FeedbackRequestError);
+    expect((error as FeedbackRequestError).httpStatus).toBe(403);
+    expect(isFeedbackDenied(error)).toBe(true);
+  });
+
+  it('other failures are not reported as a denial', async () => {
+    state.invoke = async () => httpError('boom', 500);
+    const serverError = await generateFeedback('a').catch((e: unknown) => e);
+    expect(isFeedbackDenied(serverError)).toBe(false);
+    state.invoke = async () => lostResponse();
+    const lost = await generateFeedback('a').catch((e: unknown) => e);
+    expect(isFeedbackDenied(lost)).toBe(false);
+    expect((lost as FeedbackRequestError).httpStatus).toBeNull();
   });
 
   it('no session: nothing to check, the denial stands', async () => {
