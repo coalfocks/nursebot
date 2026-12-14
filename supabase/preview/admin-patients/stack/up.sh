@@ -12,7 +12,8 @@ import json, secrets, sys
 users = [
   ('1', 'superadmin', 'Preview Super Admin'), ('2', 'scoped-superadmin', 'Preview Scoped Super Admin'),
   ('3', 'admin.a', 'School Admin A (synthetic)'), ('4', 'admin.b', 'School Admin B (synthetic)'),
-  ('5', 'admin.new', 'New School Admin (synthetic)'), ('6', 'learner', 'Learner (synthetic)')]
+  ('5', 'admin.new', 'New School Admin (synthetic)'), ('6', 'learner', 'Learner (synthetic)'),
+  ('7', 'student.b', 'Student B (synthetic)')]
 out = [{'id': f'b9100000-0000-4000-8000-00000000000{n}', 'email': f'p91adm.{k}@example.test', 'full_name': name,
         'password': secrets.token_urlsafe(12)} for n, k, name in users]
 json.dump({'jwt_secret': secrets.token_urlsafe(48), 'users': out}, open(sys.argv[1], 'w'), indent=1)
@@ -41,7 +42,11 @@ grant anon, authenticated, service_role to authenticator;
 SQL
   for f in "$R/supabase/migrations/20250319000000_room_all_schools_access.sql" \
            "$R/supabase/migrations/20261214213000_admin_list_school_patients.sql" \
-           "$R/supabase/tests/fixtures/admin-patients-seed.sql"; do
+           "$R/supabase/tests/fixtures/admin-patients-seed.sql" \
+           "$R/supabase/preview/admin-patients/rooms-readonly-preview.sql" \
+           "$R/supabase/tests/fixtures/rooms-readonly-schema.sql" \
+           "$R/supabase/preview/admin-patients/rooms-readonly-preview-seed.sql" \
+           "$R/supabase/migrations/20261214230000_rooms_super_admin_only_writes.sql"; do
     run -1 < "$f" > /dev/null
   done
   # Preview reads only what the Admin > Patients screen needs.
