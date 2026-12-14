@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
-import { MonitoringChart, plotStackHeight, gridSeconds, VIEW_WINDOW_SEC } from './MonitoringChart';
+import { MonitoringChart, VIEW_WINDOW_SEC } from './MonitoringChart';
+import { gridSeconds, plotStackHeight } from './chartLayout';
 import EmrMonitoringTab from './EmrMonitoringTab';
 import { FIXTURE_VIEW, fixtureConfig, fixtureWindow } from './chartSeriesFixture';
 import { createLocalLearnerSource } from './engine';
