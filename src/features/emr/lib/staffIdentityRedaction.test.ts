@@ -109,3 +109,15 @@ describe('known staff names with title and credentials', () => {
     expect(r('Seen by Dr. Torvin Pelsing MD today.', ['Torvin Pelsing'])).toBe(`Seen by ${S} today.`);
   });
 });
+
+describe('documented limits (conservative by design)', () => {
+  it('does not mask a bare name with no title, credential, label, signature verb or structured source', () => {
+    expect(r('Discussed plan with Torvin Pelsing at 04:10.')).toBe('Discussed plan with Torvin Pelsing at 04:10.');
+    // The same name is masked once a structured field (author / attending) supplies it.
+    expect(r('Discussed plan with Torvin Pelsing at 04:10.', ['Torvin Pelsing, MD'])).toBe(`Discussed plan with ${S} at 04:10.`);
+  });
+  it('does not mask ALL-CAPS names or lowercase signature values', () => {
+    expect(r('Signed by JANE DOE')).toBe('Signed by JANE DOE');
+    expect(r('signed by jane doe')).toBe('signed by jane doe');
+  });
+});

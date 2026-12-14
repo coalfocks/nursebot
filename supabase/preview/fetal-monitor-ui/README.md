@@ -27,6 +27,16 @@ scrolls away at viewport height <= 524 CSS px (the monitor small-stack threshold
 covers the tab strip or the Full screen button. ui-qa.mjs checks this with real mouse clicks (page.mouse.click at the element
 centre plus elementFromPoint) after scrolling and after Exit full screen, at 731x411, 1280x720 and 512x288.
 
+Learner chart staff identity (display only): for the learner and sandbox/test-user chart (any profile that is not
+super_admin/school_admin) `src/features/emr/lib/staffIdentityRedaction.ts` masks staff names/emails as `[staff]` in note
+titles and bodies and the Overview Delivery Note, and hides note author bylines (the system labels "Student" and
+"Prior stage N (authored case)" stay). Stored notes, edit forms, audit fields and admin views are unchanged. The learner
+Overview "Recent Vitals" card omits the Collected row (admin keeps it; the Vitals tab keeps every collection time).
+seed.sql gives room 8901 an OB/GYN specialty, a delivery note and three notes with SYNTHETIC staff names
+(Synthea Staffwell, Morrow Vantly, Torvin Pelsing, Quill Ashgrove, Kestrel Dunmore, *@example.test). `chart-qa.mjs`
+checks learner A + test user B (redacted, no Collected row) and Super Admin + School 1 Admin (unchanged).
+`qa/staff-redaction-mutations.py` checks that removing each guard fails a test.
+
 ## Preview
 - URL: https://skribert.tail12cdf0.ts.net/p89fm/
 - Sign-ins: `~/p89fm-backend/accounts.json` (mode 600; passwords are never printed or committed). Accounts:

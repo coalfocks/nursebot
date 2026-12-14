@@ -11,14 +11,14 @@ insert into public.profiles (id, email, full_name, role, school_id, is_admin, le
   ('b8900000-0000-4000-8000-0000000000b1', 'p89fm.testuser.b@example.test', 'Test User B (School 1)', 'test_user', '5c890000-0000-4000-8000-000000000001', false, 'medical'),
   ('b8900000-0000-4000-8000-0000000000c1', 'p89fm.learner.c@example.test', 'Learner C (School 1)', 'student', '5c890000-0000-4000-8000-000000000001', false, 'medical');
 insert into public.patients (id, first_name, last_name, mrn, gender, date_of_birth, admission_date, weight_kg, code_status, service, attending_physician) values
-  ('9b890000-0000-4000-8000-000000000001', 'PLACEHOLDER', 'Synthetic Fetal Monitor Patient', 'SYN-FM-001', 'Female', '1994-01-01', '2026-12-14', 72, 'Full code', 'PLACEHOLDER L&D', 'PLACEHOLDER Attending'),
+  ('9b890000-0000-4000-8000-000000000001', 'PLACEHOLDER', 'Synthetic Fetal Monitor Patient', 'SYN-FM-001', 'Female', '1994-01-01', '2026-12-14', 72, 'Full code', 'PLACEHOLDER L&D', 'Torvin Pelsing, MD'),
   ('9b890000-0000-4000-8000-000000000002', 'PLACEHOLDER', 'Synthetic Postpartum Patient', 'SYN-FM-002', 'Female', '1992-01-01', '2026-12-14', 70, 'Full code', 'PLACEHOLDER postpartum', 'PLACEHOLDER Attending');
 insert into public.rooms (id, room_number, patient_id, school_id, is_active, learner_program, objective, case_goals, available_school_ids) overriding system value values
   (8901, 'SYN-FM-STRIP', '9b890000-0000-4000-8000-000000000001', '5c890000-0000-4000-8000-000000000001', true, 'medical', 'PLACEHOLDER fetal strip layout QA', 'PLACEHOLDER', array['5c890000-0000-4000-8000-000000000001'::uuid]),
   (8902, 'SYN-FM-POSTPARTUM', '9b890000-0000-4000-8000-000000000002', '5c890000-0000-4000-8000-000000000001', true, 'medical', 'PLACEHOLDER postpartum (fetal off)', 'PLACEHOLDER', array['5c890000-0000-4000-8000-000000000001'::uuid]);
 -- Synthetic staff identities for the learner staff-redaction QA (all invented; example.test emails). Room 8901 is OB so the
 -- Overview Delivery Note card and delivery-titled notes show. Learners/test users must see none of these names; admins see all.
-insert into public.specialties (id, name, school_id) values ('5e890000-0000-4000-8000-000000000001', 'Obstetrics', '5c890000-0000-4000-8000-000000000001');
+insert into public.specialties (id, name, school_id) values ('5e890000-0000-4000-8000-000000000001', 'OB/GYN', '5c890000-0000-4000-8000-000000000001');
 update public.rooms set specialty_id = '5e890000-0000-4000-8000-000000000001',
   emr_context = json_build_object('delivery_note', concat_ws(E'\n',
     'Synthetic Fetal Monitor Patient delivered a viable female infant at 04:12, Apgars 8/9. EBL 300 mL.',
