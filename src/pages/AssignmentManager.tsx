@@ -108,7 +108,13 @@ export default function AssignmentManager() {
   const [evidenceLoading, setEvidenceLoading] = useState(false);
   const [evidenceError, setEvidenceError] = useState<string | null>(null);
   const evidenceCloseButtonRef = useRef<HTMLButtonElement>(null);
-  const [assignmentsWithPersistedChat, setAssignmentsWithPersistedChat] = useState<Set<string>>(new Set());
+  // Chat evidence is secondary: a failed lookup must never hide assignments or read as "no chat".
+  // 'loaded' = lookup confirmed which assignments have persisted chat; 'unavailable' = lookup failed (unknown).
+  const [chatEvidence, setChatEvidence] = useState<{ status: 'loading' | 'loaded' | 'unavailable'; ids: Set<string> }>({ status: 'loaded', ids: new Set() });
+  // Monotonic list-load token: responses from an older load (e.g. before a school switch) are discarded.
+  const listLoadSeqRef = useRef(0);
+  const chatEvidenceSeqRef = useRef(0);
+  const [reloadToken, setReloadToken] = useState(0);
   const [rerunningAssessments, setRerunningAssessments] = useState<Set<string>>(new Set());
   const assignableStudents = students.filter((student) => isAssignableStudentProfile(student));
   const assignableStudentCutoff = getAssignableStudentCutoffDate();
@@ -184,6 +190,28 @@ export default function AssignmentManager() {
     return result;
   };
 
+  // Secondary lookup. Never throws and never clears the assignment rows; on failure the evidence is 'unavailable'.
+  const loadChatEvidence = async (assignmentIds: string[], listSeq: number) => {
+    const chatSeq = ++chatEvidenceSeqRef.current;
+    const current = () => listSeq === listLoadSeqRef.current && chatSeq === chatEvidenceSeqRef.current;
+    if (assignmentIds.length === 0) {
+      setChatEvidence({ status: 'loaded', ids: new Set() });
+      return;
+    }
+    setChatEvidence({ status: 'loading', ids: new Set() });
+    try {
+      const ids = await fetchPersistedChatAssignmentIds(assignmentIds);
+      if (current()) setChatEvidence({ status: 'loaded', ids });
+    } catch (error) {
+      console.error('Chat evidence lookup failed; assignments remain listed:', error);
+      if (current()) setChatEvidence({ status: 'unavailable', ids: new Set() });
+    }
+  };
+
+  const retryChatEvidence = () => {
+    void loadChatEvidence(assignments.map((assignment) => assignment.id), listLoadSeqRef.current);
+  };
+
   const getOverallScore = (feedback: Database['public']['Tables']['student_room_assignments']['Row']['nurse_feedback']) => {
     if (feedback && typeof feedback === 'object' && !Array.isArray(feedback) && 'overall_score' in feedback) {
       return feedback.overall_score;
@@ -193,10 +221,19 @@ export default function AssignmentManager() {
 
   useEffect(() => {
     if (!hasAdmin) return;
+    const seq = ++listLoadSeqRef.current;
+    const isCurrent = () => seq === listLoadSeqRef.current;
     const loadData = async () => {
       setLoading(true);
       setLoadError(null);
+      // Never show rows from a previous school scope while the new scope loads (or if it fails).
+      setAssignments([]);
+      setChatEvidence({ status: 'loaded', ids: new Set() });
       try {
+        // Scope check: a school admin must be bound to a school; never fall back to an unscoped list.
+        if (!isSuperAdmin(profile) && !scopedSchoolId) {
+          throw new Error('Your account is not linked to a school, so no assignments can be shown.');
+        }
         const assignmentsQuery = buildAssignmentListQuery(supabase, scopedSchoolId);
 
         let studentsQuery = supabase
@@ -241,23 +278,30 @@ export default function AssignmentManager() {
         if (specialtiesResult.error) throw specialtiesResult.error;
         if (schoolsResult.error) throw schoolsResult.error;
 
+        if (!isCurrent()) return;
         const loadedAssignments = ((assignmentsResult.data ?? []) as Assignment[]).filter(a => a.room !== null);
         setAssignments(loadedAssignments);
-        setAssignmentsWithPersistedChat(await fetchPersistedChatAssignmentIds(loadedAssignments.map((assignment) => assignment.id)));
         setStudents(studentsResult.data || []);
         setRooms(roomsResult.data || []);
         setSpecialties(specialtiesResult.data || []);
         setSchools(schoolsResult.data || []);
+        setLoading(false);
+        // Chat evidence loads after the rows are shown; its failure cannot fail the list.
+        void loadChatEvidence(loadedAssignments.map((assignment) => assignment.id), seq);
       } catch (error) {
+        if (!isCurrent()) return;
         console.error('Error fetching data:', error);
+        // Fail closed: primary assignment or scope failures show no rows at all.
+        setAssignments([]);
         setLoadError(error instanceof Error ? error.message : 'Unable to load case assignments.');
-      } finally {
         setLoading(false);
       }
     };
 
     void loadData();
-  }, [hasAdmin, scopedSchoolId]);
+    // profile is read only through isSuperAdmin/scopedSchoolId; reloadToken drives the explicit retry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasAdmin, scopedSchoolId, reloadToken]);
 
   useEffect(() => {
     if (loading || !requestedStudentId || showAssignModal || pendingAssignmentCreate) return;
@@ -315,14 +359,17 @@ export default function AssignmentManager() {
   };
 
   const fetchAssignments = async () => {
+    const seq = listLoadSeqRef.current;
     const query = buildAssignmentListQuery(supabase, scopedSchoolId);
 
     const { data, error } = await query;
 
     if (error) throw error;
+    // A school switch started a newer load: drop this (older-scope) response.
+    if (seq !== listLoadSeqRef.current) return;
     const loadedAssignments = ((data ?? []) as Assignment[]).filter(a => a.room !== null);
     setAssignments(loadedAssignments);
-    setAssignmentsWithPersistedChat(await fetchPersistedChatAssignmentIds(loadedAssignments.map((assignment) => assignment.id)));
+    void loadChatEvidence(loadedAssignments.map((assignment) => assignment.id), seq);
   };
 
   const validateRoomOrdersConfig = (room: Room): boolean => {
@@ -965,6 +1012,16 @@ export default function AssignmentManager() {
     ? convertToUTC(editingAssignment.window_end, selectedTimezone)?.toISOString() ?? ''
     : '';
 
+  // Only a successful lookup may say "no chat"; a failed or pending lookup says so instead.
+  const chatEvidenceLabel = (assignmentId: string, as: 'div' | 'span') => {
+    const Tag = as;
+    const block = as === 'span' ? 'block ' : '';
+    if (chatEvidence.status === 'unavailable') return <Tag className={`${block}text-xs text-gray-500`}>Chat evidence unavailable</Tag>;
+    if (chatEvidence.status === 'loading') return <Tag className={`${block}text-xs text-gray-400`}>Checking chat evidence…</Tag>;
+    if (!chatEvidence.ids.has(assignmentId)) return <Tag className={`${block}text-xs text-amber-700`}>No persisted chat evidence</Tag>;
+    return null;
+  };
+
   if (!hasAdmin) {
     return <AdminLayout><div className="flex h-full items-center justify-center py-24"><Loader2 className="w-8 h-8 animate-spin text-blue-600" /></div></AdminLayout>;
   }
@@ -987,6 +1044,13 @@ export default function AssignmentManager() {
             <h2 className="font-semibold">Case Assignments could not be loaded</h2>
             <p className="mt-2">{loadError}</p>
             <p className="mt-2 text-red-700">Check the selected school scope and try again. No assignment data was changed.</p>
+            <button
+              type="button"
+              onClick={() => setReloadToken((token) => token + 1)}
+              className="mt-4 inline-flex items-center rounded-md border border-red-300 bg-white px-3 py-1.5 text-sm font-medium text-red-800 hover:bg-red-100"
+            >
+              Try again
+            </button>
           </div>
         </div>
       </AdminLayout>
@@ -1159,6 +1223,19 @@ export default function AssignmentManager() {
           </div>
         </div>
 
+        {chatEvidence.status === 'unavailable' && assignments.length > 0 && (
+          <div role="status" className="mb-4 flex flex-col gap-2 rounded-md border border-gray-300 bg-gray-50 p-3 text-sm text-gray-700 sm:flex-row sm:items-center sm:justify-between">
+            <span>Chat evidence is unavailable right now. Assignments are still listed; chat status is unknown, not missing.</span>
+            <button
+              type="button"
+              onClick={retryChatEvidence}
+              className="inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-800 hover:bg-gray-100"
+            >
+              Retry chat evidence
+            </button>
+          </div>
+        )}
+
         {/* Assignments List */}
         <div className="bg-white shadow rounded-lg">
           <div className="overflow-x-auto">
@@ -1239,16 +1316,12 @@ export default function AssignmentManager() {
                           <div className="text-gray-500">
                             Feedback provided
                           </div>
-                          {!assignmentsWithPersistedChat.has(assignment.id) && (
-                            <div className="text-xs text-amber-700">No persisted chat evidence</div>
-                          )}
+                          {chatEvidenceLabel(assignment.id, 'div')}
                         </div>
                       ) : (
                         <span className="text-sm text-gray-500">
                           No feedback yet
-                          {!assignmentsWithPersistedChat.has(assignment.id) && (
-                            <span className="block text-xs text-amber-700">No persisted chat evidence</span>
-                          )}
+                          {chatEvidenceLabel(assignment.id, 'span')}
                         </span>
                       )}
                     </td>
