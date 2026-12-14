@@ -893,7 +893,8 @@ export default function RoomEditor({ room, onSave, onCancel, onRoomPatch }: Room
           const mrn = `ROOM-${inserted.room_number}-${Date.now()}`;
 
           // New simulated patient: Full Code unless the saved room's case text explicitly says otherwise (then left for review).
-          const codeStatusDecision = resolveNewPatientCodeStatus({ caseTexts: roomCaseTexts(inserted) });
+          // The authored nurse text is scanned as typed too, so a merge problem can never hide a DNR/DNI behind a default.
+          const codeStatusDecision = resolveNewPatientCodeStatus({ caseTexts: [...roomCaseTexts(inserted), nurseContext] });
           const patientPayload = {
             room_id: inserted.id,
             school_id: inserted.school_id ?? finalSchoolId,
