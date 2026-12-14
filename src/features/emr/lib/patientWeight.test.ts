@@ -7,6 +7,9 @@ import {
   formatWeightKg,
   latestChartedWeight,
   resolvePatientWeight,
+  resolveWeightFromRead,
+  WEIGHT_UNAVAILABLE_LABEL,
+  type ResolvedWeight,
 } from './patientWeight';
 
 const vital = (over: Partial<VitalSigns> & Pick<VitalSigns, 'id' | 'timestamp'>): VitalSigns => ({
@@ -112,5 +115,30 @@ describe('Case Start cutoff and historical attempts are preserved', () => {
     resolvePatientWeight({ patientWeightKg: 16.2, vitals: room402Rows });
     latestChartedWeight(room402Rows);
     expect(JSON.stringify(room402Rows)).toBe(frozen);
+  });
+});
+
+describe('resolveWeightFromRead: failed read vs confirmed empty read', () => {
+  it('a FAILED vitals read is Unavailable, never the (possibly stale) patient record weight', () => {
+    const weight = resolveWeightFromRead(16.2, { status: 'error', message: 'Unable to load vitals' });
+    expect(weight).toEqual({ status: 'unavailable' });
+    expect(formatResolvedWeight(weight as ResolvedWeight)).toBe(WEIGHT_UNAVAILABLE_LABEL);
+    expect(formatResolvedWeight(weight as ResolvedWeight)).not.toContain('16.2');
+    expect(describeWeightSource(weight as ResolvedWeight)).toBe('Vitals could not be loaded');
+  });
+
+  it('a SUCCESSFUL read with no rows (confirmed empty) falls back to the patient record, else Not recorded', () => {
+    expect(resolveWeightFromRead(16.2, { status: 'ok', rows: [] })).toEqual({ status: 'known', kg: 16.2, source: 'patient' });
+    expect(resolveWeightFromRead(null, { status: 'ok', rows: [] })).toEqual({ status: 'unknown' });
+    // Rows without a usable weight are also a confirmed "no weight charted".
+    expect(resolveWeightFromRead(16.2, { status: 'ok', rows: [baseline0545, baseline0615] })).toEqual({ status: 'known', kg: 16.2, source: 'patient' });
+  });
+
+  it('charted rows win over the record by the existing precedence', () => {
+    expect(resolveWeightFromRead(16.2, { status: 'ok', rows: [correction12kg, baseline0545] })).toMatchObject({ status: 'known', kg: 12, source: 'vitals' });
+  });
+
+  it('loading stays loading (no record flash)', () => {
+    expect(resolveWeightFromRead(16.2, { status: 'loading' })).toBe('loading');
   });
 });
