@@ -2,6 +2,7 @@
 // Usage: HOST_MAP=<public-ip> node ui-qa.mjs <app-url>   (prints PASS/FAIL lines only; never prints credentials)
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 const require = createRequire('/home/skribert/skriber-fe/package.json');
 const { chromium } = require('playwright-core');
 const [APP] = process.argv.slice(2);
@@ -13,12 +14,25 @@ const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome'
 const results = [];
 const check = (name, ok, detail = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` [${detail}]` : ''}`);
 const writes = [];
+const patches = [];
+// Direct preview-DB access (isolated adm-db container, synthetic rows only).
+const sql = (q) => execFileSync('docker', ['exec', 'adm-db', 'psql', '-X', '-qAt', '-U', 'postgres', '-c', q], { encoding: 'utf8' }).trim();
+const TARGET = 'SYN-OWN-A1';
+const ENC = `room_id::text||'|'||admission_date::text||'|'||service||'|'||attending_physician||'|'||date_of_birth::text`;
+// Give the owned synthetic chart encounter data + the Phoenix-sensitive DOB before the flows run.
+sql(`update public.patients set room_id = 58, admission_date = '2026-12-01', service = 'Med-Surg (synthetic)', attending_physician = 'Dr Synthetic', date_of_birth = '1990-01-01' where mrn = '${TARGET}'`);
+const before = sql(`select ${ENC} from public.patients where mrn = '${TARGET}'`);
+const PHX = { timezoneId: 'America/Phoenix', locale: 'en-US' };
 
-async function flow(name, user, fn) {
-  const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
+async function flow(name, user, fn, opts = {}) {
+  const { allowPatientEdit, ...ctxOpts } = opts;
+  const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 }, ...ctxOpts });
   const page = await ctx.newPage();
   page.on('request', (r) => {
-    if (!['GET', 'HEAD', 'OPTIONS'].includes(r.method()) && /\/rest\/v1\/(?!rpc\/admin_list_school_patients)/.test(r.url())) writes.push(`${name} ${r.method()} ${new URL(r.url()).pathname}`);
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(r.method()) && /\/rest\/v1\/(?!rpc\/admin_list_school_patients)/.test(r.url())) {
+      if (allowPatientEdit && r.method() === 'PATCH' && /\/rest\/v1\/patients$/.test(new URL(r.url()).pathname)) patches.push(r.postDataJSON());
+      else writes.push(`${name} ${r.method()} ${new URL(r.url()).pathname}`);
+    }
   });
   try {
     await page.goto(APP + '/login');
@@ -82,7 +96,31 @@ await flow('school admin A', 'admin.a', async (page) => {
   check('school A: L&D 05 (owned) one row, labels grouped', (await page.locator('[data-testid=admin-patient-row][data-access=owned]', { hasText: 'L&D 05 A/B/C' }).count()) === 1);
   check('school A: listed-school room shows Shared room badge', c.sharedRoomBadge === 1 && (await has(page, 'SYN-R-LISTED')));
   check('school A: primary-only room of R not leaking', !(await has(page, 'SYN-R-PRIMARY')));
-});
+  check('school admin A: Read-only label on every shared row, none on owned', c.sharedReadOnly === 56 && (await page.locator('[data-testid=admin-patient-row][data-access=owned]', { hasText: 'Read-only' }).count()) === 0, `${c.sharedReadOnly}`);
+  check('school admin A: shared rows have no actions', c.sharedWithEdit === 0 && (await page.locator('[data-testid=admin-patient-row][data-access=shared] button').count()) === 0);
+  const dob = await page.locator('[data-testid=admin-patient-row]', { hasText: TARGET }).locator('td').nth(2).textContent();
+  check('school admin A (Phoenix tz): DOB 1990-01-01 shows 1/1/1990', dob?.trim() === '1/1/1990', dob ?? '');
+}, PHX);
+
+await flow('edit preserve (Phoenix)', 'scoped-superadmin', async (page) => {
+  await page.goto(APP + '/admin/patients'); await settle(page);
+  await selectSchool(page, S('a')); await settle(page, 60);
+  const row = page.locator('[data-testid=admin-patient-row][data-access=owned]', { hasText: TARGET });
+  check('edit flow (Phoenix): list DOB 1/1/1990', (await row.locator('td').nth(2).textContent())?.trim() === '1/1/1990');
+  await row.getByRole('button', { name: /Edit/ }).click();
+  const dobInput = page.locator('input[type=date]');
+  check('edit flow (Phoenix): form DOB default 1990-01-01', (await dobInput.inputValue()) === '1990-01-01', await dobInput.inputValue());
+  await page.locator('label', { hasText: 'Allergies' }).locator('xpath=following-sibling::input').fill('latex, synthetic-qa');
+  await page.getByRole('button', { name: 'Update patient' }).click();
+  await page.getByRole('heading', { name: 'Create Patient' }).waitFor({ timeout: 15000 });
+  await settle(page, 60);
+  const body = patches[patches.length - 1] ?? {};
+  check('edit flow: PATCH body is exactly the six form fields', patches.length === 1 && Object.keys(body).sort().join(',') === 'allergies,date_of_birth,first_name,gender,last_name,mrn', Object.keys(body).sort().join(','));
+  const after = sql(`select ${ENC} from public.patients where mrn = '${TARGET}'`);
+  check('edit flow: DB read-back room/admission/service/attending/DOB unchanged', after === before && /\|1990-01-01$/.test(after));
+  check('edit flow: allergies change persisted', sql(`select array_to_string(allergies, ',') from public.patients where mrn = '${TARGET}'`) === 'latex,synthetic-qa');
+  check('edit flow (Phoenix): list DOB still 1/1/1990 after save', (await row.locator('td').nth(2).textContent())?.trim() === '1/1/1990');
+}, { ...PHX, allowPatientEdit: true });
 
 await flow('school admin B', 'admin.b', async (page) => {
   await page.goto(APP + '/admin/patients'); await settle(page, 60);
