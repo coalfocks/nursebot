@@ -105,3 +105,41 @@ describe('createRequestSequencer', () => {
     expect(seq.isCurrent(second)).toBe(false);
   });
 });
+
+describe('demographics payloads and calendar dates', async () => {
+  const lib = await import('./adminPatients');
+  const form = { firstName: ' Ada ', lastName: 'Synth ', mrn: ' MRN-1 ', dob: '1990-01-01', gender: 'Female', allergies: 'latex, , nuts' };
+
+  it('update payload carries exactly the six form columns, never null encounter fields', () => {
+    const body = lib.buildPatientUpdatePayload(form);
+    expect(Object.keys(body).sort()).toEqual([...lib.PATIENT_FORM_COLUMNS].sort());
+    expect(body).toEqual({ first_name: 'Ada', last_name: 'Synth', mrn: 'MRN-1', date_of_birth: '1990-01-01', gender: 'Female', allergies: ['latex', 'nuts'] });
+  });
+
+  it('create payload keeps the unlinked defaults and the scoped school', () => {
+    expect(lib.buildPatientCreatePayload(form, 'school-a')).toMatchObject({
+      school_id: 'school-a', room_id: null, admission_date: null, service: null, attending_physician: null, date_of_birth: '1990-01-01',
+    });
+  });
+
+  it.each(['America/Phoenix', 'UTC', 'Pacific/Auckland', 'Pacific/Kiritimati', 'Pacific/Pago_Pago'])('formats DOB as a calendar date (TZ=%s)', (tz) => {
+    const prev = process.env.TZ;
+    process.env.TZ = tz;
+    try {
+      expect(lib.formatCalendarDate('1990-01-01', 'en-US')).toBe('1/1/1990');
+      expect(lib.formatCalendarDate('2000-02-29', 'en-US')).toBe('2/29/2000');
+      expect(lib.formatCalendarDate('1989-12-31', 'en-US')).toBe('12/31/1989');
+      expect(lib.formatCalendarDate('1990-01-01T00:00:00+00:00', 'en-US')).toBe('1/1/1990');
+    } finally {
+      process.env.TZ = prev;
+    }
+  });
+
+  it('rejects missing or impossible dates and normalises date-input values', () => {
+    expect(lib.formatCalendarDate(null)).toBe('—');
+    expect(lib.formatCalendarDate('1990-02-30')).toBe('—');
+    expect(lib.formatCalendarDate('garbage')).toBe('—');
+    expect(lib.toDateInputValue('1990-01-01T07:00:00Z')).toBe('1990-01-01');
+    expect(lib.toDateInputValue(null)).toBe('');
+  });
+});

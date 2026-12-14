@@ -1,0 +1,210 @@
+import '@testing-library/jest-dom/vitest';
+import type { ReactNode } from 'react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// Regression tests for PR 93 extra QA: edit must not wipe encounter fields, DOB is a calendar
+// date in every timezone, and shared rows show "Read-only" for every admin role.
+
+type Row = Record<string, unknown>;
+
+const demo = vi.hoisted(() => ({
+  auth: {
+    user: { id: 'synthetic-admin' },
+    profile: { role: 'super_admin', school_id: null as string | null },
+    activeSchoolId: 'school-a' as string | null,
+  },
+  rows: [] as Row[],
+  // Mock backend table (one stored row per id, all columns).
+  table: new Map<string, Row>(),
+  updates: [] as Row[],
+  inserts: [] as Row[],
+}));
+
+vi.mock('../stores/authStore', () => ({ useAuthStore: () => demo.auth }));
+vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
+vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => null }));
+vi.mock('../lib/supabase', () => ({
+  supabase: {
+    rpc: () => Promise.resolve({ data: demo.rows, error: null }),
+    from: () => {
+      let pending: { kind: 'update' | 'insert'; body: unknown } | null = null;
+      const q = {
+        update: (body: Row) => {
+          pending = { kind: 'update', body };
+          demo.updates.push(body);
+          return q;
+        },
+        insert: (body: Row[]) => {
+          pending = { kind: 'insert', body };
+          demo.inserts.push(...body);
+          return q;
+        },
+        eq: (col: string, val: string) => {
+          // PostgREST PATCH semantics: only keys present in the body change.
+          if (pending?.kind === 'update' && col === 'id') {
+            const prev = demo.table.get(val) ?? {};
+            demo.table.set(val, { ...prev, ...(pending.body as Row) });
+          }
+          return q;
+        },
+        then: (resolve: (r: unknown) => void) => resolve({ data: null, error: null }),
+      };
+      return q;
+    },
+  },
+}));
+
+import AdminPatients from './AdminPatients';
+
+const listRow = (id: string, over: Row = {}): Row => ({
+  id,
+  first_name: id,
+  last_name: `Last-${id}`,
+  mrn: `MRN-${id}`,
+  date_of_birth: '1990-01-01',
+  gender: 'Female',
+  allergies: ['latex'],
+  school_id: 'school-a',
+  access: 'owned',
+  editable: true,
+  default_all_schools: false,
+  room_labels: ['201'],
+  ...over,
+});
+
+const ENCOUNTER = {
+  room_id: 'room-201',
+  admission_date: '2026-12-01',
+  service: 'Med-Surg',
+  attending_physician: 'Dr Synthetic',
+};
+
+const SHARED = listRow('ld-shared', {
+  school_id: 'school-z',
+  access: 'shared',
+  editable: false,
+  default_all_schools: true,
+  room_labels: ['L&D 04 A', 'L&D 04 B', 'L&D 04 C'],
+});
+
+const rowFor = (name: string) => screen.getAllByTestId('admin-patient-row').find((r) => r.textContent?.includes(name))!;
+const renderLoaded = async () => {
+  render(<AdminPatients />);
+  await screen.findAllByTestId('admin-patient-row');
+};
+const field = (label: string) => screen.getByText(label).parentElement!.querySelector('input,select') as HTMLInputElement;
+
+const ORIGINAL_TZ = process.env.TZ;
+beforeEach(() => {
+  demo.auth.profile = { role: 'super_admin', school_id: null };
+  demo.auth.activeSchoolId = 'school-a';
+  demo.rows = [listRow('owned-a'), SHARED];
+  demo.table = new Map([['owned-a', { ...listRow('owned-a'), ...ENCOUNTER, notes: 'keep me' }]]);
+  demo.updates.length = 0;
+  demo.inserts.length = 0;
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => {
+  process.env.TZ = ORIGINAL_TZ;
+  vi.restoreAllMocks();
+});
+
+describe('Admin > Patients edit keeps non-form columns', () => {
+  it('sends exactly the six form fields on update and the stored encounter fields survive', async () => {
+    await renderLoaded();
+    fireEvent.click(within(rowFor('Last-owned-a')).getByRole('button', { name: /Edit/ }));
+    fireEvent.change(field('Last name'), { target: { value: 'Renamed' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Update patient' }));
+    });
+
+    expect(demo.updates).toHaveLength(1);
+    const body = demo.updates[0];
+    expect(Object.keys(body).sort()).toEqual(['allergies', 'date_of_birth', 'first_name', 'gender', 'last_name', 'mrn']);
+    for (const k of ['room_id', 'admission_date', 'service', 'attending_physician', 'school_id']) {
+      expect(body).not.toHaveProperty(k);
+    }
+    expect(Object.values(body)).not.toContain(null);
+    expect(body).toMatchObject({ last_name: 'Renamed', date_of_birth: '1990-01-01', gender: 'Female', allergies: ['latex'] });
+
+    const stored = demo.table.get('owned-a')!;
+    expect(stored).toMatchObject({ ...ENCOUNTER, notes: 'keep me', last_name: 'Renamed', date_of_birth: '1990-01-01' });
+  });
+
+  it('keeps CREATE behaviour: new chart in the scoped school, unlinked, encounter fields null', async () => {
+    await renderLoaded();
+    fireEvent.change(field('First name'), { target: { value: 'New' } });
+    fireEvent.change(field('Last name'), { target: { value: 'Synthetic' } });
+    fireEvent.change(field('Date of birth'), { target: { value: '2000-02-29' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create patient' }));
+    });
+    expect(demo.updates).toHaveLength(0);
+    expect(demo.inserts).toHaveLength(1);
+    expect(demo.inserts[0]).toMatchObject({
+      first_name: 'New',
+      last_name: 'Synthetic',
+      date_of_birth: '2000-02-29',
+      gender: 'Other',
+      allergies: [],
+      school_id: 'school-a',
+      room_id: null,
+      admission_date: null,
+      service: null,
+      attending_physician: null,
+    });
+  });
+});
+
+describe('Admin > Patients DOB is a calendar date in every timezone', () => {
+  const CASES: Array<[string, string]> = [
+    ['1990-01-01', '1/1/1990'],
+    ['2000-02-29', '2/29/2000'],
+    ['1989-12-31', '12/31/1989'],
+  ];
+  const ZONES = ['America/Phoenix', 'UTC', 'Pacific/Auckland', 'Pacific/Kiritimati', 'Pacific/Pago_Pago'];
+
+  it.each(ZONES)('list and edit form show the stored date without a day shift (TZ=%s)', async (tz) => {
+    process.env.TZ = tz;
+    demo.rows = CASES.map(([dob], i) => listRow(`p${i}`, { date_of_birth: dob }));
+    await renderLoaded();
+    for (const [i, [dob, shown]] of CASES.entries()) {
+      const row = rowFor(`Last-p${i}`);
+      expect(within(row).getByText(shown, { exact: true })).toBeInTheDocument();
+      fireEvent.click(within(row).getByRole('button', { name: /Edit/ }));
+      expect(field('Date of birth').value).toBe(dob);
+    }
+  });
+
+  it('round-trips DOB unchanged on save under America/Phoenix', async () => {
+    process.env.TZ = 'America/Phoenix';
+    await renderLoaded();
+    fireEvent.click(within(rowFor('Last-owned-a')).getByRole('button', { name: /Edit/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Update patient' }));
+    });
+    expect(demo.updates[0].date_of_birth).toBe('1990-01-01');
+    expect(demo.table.get('owned-a')!.date_of_birth).toBe('1990-01-01');
+  });
+});
+
+describe('Admin > Patients Read-only label on shared rows', () => {
+  const ROLES: Array<[string, { role: string; school_id: string | null }]> = [
+    ['school admin', { role: 'school_admin', school_id: 'school-a' }],
+    ['scoped super admin', { role: 'super_admin', school_id: null }],
+  ];
+
+  it.each(ROLES)('%s sees Read-only on shared rows only, with badge and rooms, and no actions', async (_n, profile) => {
+    demo.auth.profile = profile;
+    await renderLoaded();
+    const shared = rowFor('Last-ld-shared');
+    expect(within(shared).getByText('Read-only')).toBeInTheDocument();
+    expect(within(shared).getByText('Default · All schools')).toBeInTheDocument();
+    expect(within(shared).getByText('L&D 04 A/B/C')).toBeInTheDocument();
+    expect(within(shared).queryByRole('button')).toBeNull();
+
+    const owned = rowFor('Last-owned-a');
+    expect(within(owned).queryByText('Read-only')).toBeNull();
+  });
+});

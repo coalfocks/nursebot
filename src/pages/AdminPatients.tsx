@@ -6,11 +6,15 @@ import { isSchoolAdmin, isSuperAdmin } from '../lib/roles';
 import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
 import { Trash2, Edit, Lock } from 'lucide-react';
 import {
+  buildPatientCreatePayload,
+  buildPatientUpdatePayload,
   createRequestSequencer,
   fetchAdminPatients,
+  formatCalendarDate,
   formatRoomLabels,
   sharingBadge,
   SHARED_READ_ONLY_TOOLTIP,
+  toDateInputValue,
   type AdminPatientRow,
 } from '../lib/adminPatients';
 
@@ -88,27 +92,18 @@ export default function AdminPatients() {
     setError('');
     setIsSaving(true);
     try {
-      const payload = {
-        first_name: form.firstName.trim(),
-        last_name: form.lastName.trim(),
-        mrn: form.mrn.trim(),
-        date_of_birth: form.dob,
-        gender: form.gender,
-        allergies: form.allergies ? form.allergies.split(',').map((a) => a.trim()).filter(Boolean) : [],
-        school_id: schoolIdForCreate,
-        room_id: null,
-        admission_date: null,
-        service: null,
-        attending_physician: null,
-      };
       if (editingId) {
-        // Never move ownership on edit: keep the chart's existing school_id.
-        const { school_id: _ignoredSchool, ...updatePayload } = payload;
-        void _ignoredSchool;
-        const { error: updateError } = await supabase.from('patients').update(updatePayload).eq('id', editingId);
+        // Only the six form columns: room link, admission date, service, attending physician,
+        // school ownership and every other column keep their stored values.
+        const { error: updateError } = await supabase
+          .from('patients')
+          .update(buildPatientUpdatePayload(form))
+          .eq('id', editingId);
         if (updateError) throw updateError;
       } else {
-        const { error: insertError } = await supabase.from('patients').insert([payload]);
+        const { error: insertError } = await supabase
+          .from('patients')
+          .insert([buildPatientCreatePayload(form, schoolIdForCreate)]);
         if (insertError) throw insertError;
       }
       setForm(emptyForm());
@@ -129,7 +124,7 @@ export default function AdminPatients() {
       firstName: patient.first_name ?? '',
       lastName: patient.last_name ?? '',
       mrn: patient.mrn ?? '',
-      dob: patient.date_of_birth ?? '',
+      dob: toDateInputValue(patient.date_of_birth),
       gender: patient.gender || 'Other',
       allergies: (patient.allergies ?? []).join(', '),
     });
@@ -314,10 +309,19 @@ export default function AdminPatients() {
                                 {badge}
                               </span>
                             )}
+                            {!p.editable && (
+                              <span
+                                title={SHARED_READ_ONLY_TOOLTIP}
+                                aria-label={`Read-only: ${SHARED_READ_ONLY_TOOLTIP}`}
+                                className="mt-1 ml-1 inline-flex items-center text-[11px] text-slate-500"
+                              >
+                                <Lock className="h-3 w-3 mr-1" /> Read-only
+                              </span>
+                            )}
                           </td>
                           <td className="px-3 py-2 text-slate-600">{p.mrn}</td>
                           <td className="px-3 py-2 text-slate-600">
-                            {p.date_of_birth ? new Date(p.date_of_birth).toLocaleDateString() : '—'}
+                            {formatCalendarDate(p.date_of_birth)}
                           </td>
                           <td className="px-3 py-2 text-slate-600">{rooms.length ? rooms.join(', ') : '—'}</td>
                           <td className="px-3 py-2 text-slate-600">{p.school_id || '—'}</td>
@@ -341,12 +345,8 @@ export default function AdminPatients() {
                                   </button>
                                 </>
                               ) : (
-                                <span
-                                  title={SHARED_READ_ONLY_TOOLTIP}
-                                  aria-label={`Read-only: ${SHARED_READ_ONLY_TOOLTIP}`}
-                                  className="inline-flex items-center text-xs text-slate-500"
-                                >
-                                  <Lock className="h-3.5 w-3.5 mr-1" /> Read-only
+                                <span aria-hidden="true" className="text-xs text-slate-400">
+                                  —
                                 </span>
                               )}
                             </td>

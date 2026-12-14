@@ -110,3 +110,70 @@ export function createRequestSequencer() {
     },
   };
 }
+
+/** The six demographics fields the Admin > Patients form owns. */
+export interface PatientDemographicsForm {
+  firstName: string;
+  lastName: string;
+  mrn: string;
+  dob: string;
+  gender: string;
+  allergies: string;
+}
+
+export const PATIENT_FORM_COLUMNS = ['first_name', 'last_name', 'mrn', 'date_of_birth', 'gender', 'allergies'] as const;
+
+/**
+ * UPDATE body: only the six columns the form edits. Room link, admission date, service,
+ * attending physician (and every other column) are deliberately absent so PostgREST leaves
+ * the stored values untouched instead of overwriting them with NULL.
+ */
+export function buildPatientUpdatePayload(form: PatientDemographicsForm) {
+  return {
+    first_name: form.firstName.trim(),
+    last_name: form.lastName.trim(),
+    mrn: form.mrn.trim(),
+    date_of_birth: toDateInputValue(form.dob),
+    gender: form.gender,
+    allergies: form.allergies
+      ? form.allergies
+          .split(',')
+          .map((a) => a.trim())
+          .filter(Boolean)
+      : [],
+  };
+}
+
+/** CREATE body (unchanged behaviour): a new chart starts unlinked with empty encounter fields. */
+export function buildPatientCreatePayload(form: PatientDemographicsForm, schoolId: string | null) {
+  return {
+    ...buildPatientUpdatePayload(form),
+    school_id: schoolId,
+    room_id: null,
+    admission_date: null,
+    service: null,
+    attending_physician: null,
+  };
+}
+
+const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})/;
+
+/** 'YYYY-MM-DD' (or a timestamp starting with it) -> 'YYYY-MM-DD' for <input type="date">; '' otherwise. */
+export function toDateInputValue(value: string | null | undefined): string {
+  const m = typeof value === 'string' ? value.match(DATE_ONLY) : null;
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : '';
+}
+
+/**
+ * DOB is a calendar date, not an instant: format its Y/M/D parts in UTC so a viewer west of
+ * UTC (e.g. America/Phoenix) never sees the previous day. Invalid input renders as an em dash.
+ */
+export function formatCalendarDate(value: string | null | undefined, locales?: string | string[]): string {
+  const m = typeof value === 'string' ? value.match(DATE_ONLY) : null;
+  if (!m) return '—';
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const date = new Date(0);
+  date.setUTCFullYear(y, mo - 1, d);
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d) return '—';
+  return date.toLocaleDateString(locales, { timeZone: 'UTC' });
+}
