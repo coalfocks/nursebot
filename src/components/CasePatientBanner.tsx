@@ -29,6 +29,7 @@ function Fact({
   muted = false,
   hideWhenCompact = false,
   compact = false,
+  valueTestId,
 }: {
   label: string;
   children: ReactNode;
@@ -38,11 +39,12 @@ function Fact({
   /** Dropped from the one-line compact banner. Safety facts (allergies) never set this. */
   hideWhenCompact?: boolean;
   compact?: boolean;
+  valueTestId?: string;
 }) {
   return (
     <div className={`${hideWhenCompact && compact ? 'hidden' : 'flex'} min-w-0 items-baseline gap-1`}>
       <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-300">{label}</dt>
-      <dd className={`truncate text-sm ${emphasis ? 'font-semibold text-amber-200' : muted ? 'italic text-slate-300' : 'text-white'}`}>{children}</dd>
+      <dd data-testid={valueTestId} className={`truncate text-sm ${emphasis ? 'font-semibold text-amber-200' : muted ? 'italic text-slate-300' : 'text-white'}`}>{children}</dd>
     </div>
   );
 }
@@ -97,8 +99,8 @@ export function CasePatientBanner({ roomNumber, statusBadge, caseContext, patien
               </Fact>
             )}
             {patient && (
-              <Fact label="Code" emphasis={code.emphasis} muted={!code.documented} hideWhenCompact compact={compact}>
-                <span data-testid="banner-code-status">{code.label}</span>
+              <Fact label="Code" emphasis={code.emphasis} muted={!code.documented} hideWhenCompact compact={compact} valueTestId="banner-code-status">
+                {code.label}
               </Fact>
             )}
             {patient && (
@@ -107,8 +109,14 @@ export function CasePatientBanner({ roomNumber, statusBadge, caseContext, patien
               </Fact>
             )}
             {patient && (
-              <Fact label="Wt" muted={weightLoading || resolvedWeight?.status !== 'known'} hideWhenCompact compact={compact}>
-                <span data-testid="banner-weight">{weightLoading ? '…' : formatResolvedWeight(resolvedWeight)}</span>
+              <Fact
+                label="Wt"
+                muted={weightLoading || resolvedWeight?.status !== 'known'}
+                hideWhenCompact
+                compact={compact}
+                valueTestId="banner-weight"
+              >
+                {weightLoading ? '…' : formatResolvedWeight(resolvedWeight)}
               </Fact>
             )}
           </dl>
