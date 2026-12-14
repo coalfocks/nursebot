@@ -157,8 +157,101 @@ try {
     };
     await after(page.getByRole('button', { name: 'View' }).first(), 'marks View');
     await after(page.getByRole('button', { name: '‹ 1 min' }), 'page back 1 min');
-    await after(page.getByRole('button', { name: /Return to (live|end of trace)/ }), 'Return to live');
+    await after(page.getByRole('button', { name: /Return to (live|end of trace)/i }), 'Return to live');
     await page.screenshot({ path: path.join(outDir, 'zoom175-731x411-fullscreen-after-jump.png') });
+    await ctx.close();
+  }
+  // REAL MOUSE access in the logged-in EMR (Connor's 731x411 finding): scroll, then page.mouse.click at the element centre.
+  // The patient banner is sticky at normal heights and scrolls away at <= 524 px viewport height (learnerPatientBanner.ts).
+  // 'start' puts the target at the top of the chart scroller, where a sticky banner would sit over it (Connor's case);
+  // 'center' is where a learner would normally have it. Short heights must pass both; at 1280x720 the banner stays sticky
+  // (so 'start' is expected to be covered there, informational) and 'center' must pass.
+  const MOUSE = [
+    { name: 'zoom175-731x411', w: 731, h: 411, dsf: 1.75, short: true, keyWhole: true, fitFull: true },
+    { name: 'laptop-1280x720', w: 1280, h: 720, dsf: 1, short: false, keyWhole: true, fitFull: true },
+    { name: 'zoom250-512x288', w: 512, h: 288, dsf: 2.5, short: true, keyWhole: false, fitFull: false },
+  ];
+  const KEY_FULL = '10 s per division · 1 min bold · FHR 10 bpm/row';
+  const FHR16 = JSON.stringify([60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 210]);
+  for (const c of MOUSE) {
+    const tag = `[mouse ${c.name}]`;
+    const { ctx, page } = await login('learner.a', { width: c.w, height: c.h }, c.dsf);
+    await page.goto(`${BASE}/emr?assignmentId=${ATT_A}&roomId=${ROOM}`, { waitUntil: 'domcontentloaded' });
+    const tabSel = '[role="tab"]:has-text("Monitoring")';
+    await page.locator(tabSel).first().waitFor();
+    const bannerPos = await page.getByTestId('emr-patient-header').evaluate((el) => getComputedStyle(el).position);
+    check(`${tag} patient banner is ${c.short ? 'static (scrolls away)' : 'sticky'}`, bannerPos === (c.short ? 'static' : 'sticky'), bannerPos);
+    const wheelDown = async () => {
+      const box = await page.locator('.main-content').first().boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + Math.min(box.height / 2, 40));
+      await page.mouse.wheel(0, 900); await page.waitForTimeout(250);
+      return page.locator('.main-content').first().evaluate((el) => el.scrollTop);
+    };
+    // position the target, then hit-test its centre and click it with the real mouse
+    const mouseAt = async (locator, block, label, expectHit = true) => {
+      await locator.evaluate((el, b) => el.scrollIntoView({ block: b, inline: 'nearest' }), block); await page.waitForTimeout(200);
+      const p = await locator.evaluate((el) => { const b = el.getBoundingClientRect(); const x = b.left + b.width / 2, y = b.top + b.height / 2; const hit = document.elementFromPoint(x, y);
+        return { x, y, top: Math.round(b.top), bottom: Math.round(b.bottom), ok: !!hit && (el === hit || el.contains(hit)), hit: hit ? `${hit.tagName.toLowerCase()}${hit.dataset?.testid ? '#' + hit.dataset.testid : ''}${hit.closest('[data-testid="emr-patient-header"]') ? ' (in patient banner)' : ''}` : 'none' }; });
+      const detail = `${block}: centre (${Math.round(p.x)},${Math.round(p.y)}) y${p.top}-${p.bottom} hit=${p.hit}`;
+      if (expectHit) check(`${tag} ${label} not covered at its centre (${block})`, p.ok, detail);
+      else console.log(`INFO ${tag} ${label} (${block}, sticky kept at normal height): ${p.ok ? 'not covered' : 'covered'} — ${detail}`);
+      return p;
+    };
+    // (1) scroll, then the Monitoring tab by mouse
+    const st1 = await wheelDown();
+    const tab = page.locator(tabSel).first();
+    for (const b of c.short ? ['start', 'center'] : ['start']) await mouseAt(tab, b, 'Monitoring tab', c.short || b === 'center');
+    const tp = await mouseAt(tab, 'center', 'Monitoring tab');
+    await page.mouse.click(tp.x, tp.y);
+    await page.getByTestId('monitoring-chart').waitFor();
+    await page.waitForFunction(() => (document.querySelector('[data-testid="trace-maternal"]')?.getAttribute('d') ?? '').startsWith('M'));
+    check(`${tag} page scrolled (${st1} px) and a real mouse click opened the Monitoring tab`, st1 > 0 && await tab.getAttribute('aria-selected') === 'true');
+    // (1b) scroll again, Full screen by mouse
+    const toggle = page.getByTestId('monitor-fullscreen-toggle');
+    const st2 = await wheelDown();
+    await mouseAt(toggle, 'start', 'Full screen button', c.short); // informational at 1280x720 (sticky kept)
+    const fp = await mouseAt(toggle, c.short ? 'start' : 'center', 'Full screen button');
+    await page.mouse.click(fp.x, fp.y); await page.waitForTimeout(300);
+    const section = page.getByTestId('monitoring-section');
+    check(`${tag} after scrolling (${st2} px) a real mouse click on Full screen opened it`, st2 > 0 && await section.getAttribute('data-fullscreen') === 'true');
+    // (3) full screen: '‹ 1 min' (review) by mouse, then the whole key, Exit, four traces and 16 FHR labels
+    const back = page.getByRole('button', { name: '‹ 1 min' });
+    const bp = await mouseAt(back, 'center', "'‹ 1 min' (full screen)");
+    await page.mouse.click(bp.x, bp.y); await page.waitForTimeout(400);
+    const r = await page.evaluate(() => {
+      const h = document.querySelector('[data-testid="monitor-header"]'), k = document.querySelector('[data-testid="interval-key"]'), x = [...h.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Exit full screen');
+      const hb = h.getBoundingClientRect(), kb = k.getBoundingClientRect(), xb = x.getBoundingClientRect();
+      const xh = document.elementFromPoint(xb.left + xb.width / 2, xb.top + xb.height / 2);
+      const panels = ['fhr', 'toco', 'maternal', 'spo2'].map((key) => { const g = document.querySelector(`[data-testid="panel-${key}"] rect`); const t = document.querySelector(`[data-testid="trace-${key}"]`); const b = g?.getBoundingClientRect();
+        return { key, drawn: !!t && (t.getAttribute('d') ?? '').startsWith('M'), inView: !!b && b.top >= 0 && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth, top: Math.round(b?.top ?? -1), bottom: Math.round(b?.bottom ?? -1) }; });
+      const fhr = [...document.querySelectorAll('[data-testid="scale-fhr"] [data-testid="scale-label"]')];
+      return { reviewing: /Reviewing history/.test(document.querySelector('[data-testid="live-badge"]').textContent), compact: h.dataset.compact, sectionTop: document.querySelector('[data-testid="monitoring-section"]').scrollTop,
+        key: { text: k.textContent, scrollW: k.scrollWidth, clientW: k.clientWidth, left: Math.round(kb.left), right: Math.round(kb.right), headerRight: Math.round(hb.right), vw: innerWidth },
+        keyWhole: k.scrollWidth <= k.clientWidth && kb.left >= hb.left - 0.5 && kb.right <= hb.right + 0.5 && kb.right <= xb.left && kb.top >= hb.top - 0.5 && kb.bottom <= hb.bottom + 0.5,
+        exit: { x: xb.left + xb.width / 2, y: xb.top + xb.height / 2, onScreen: xb.left >= 0 && xb.right <= innerWidth && xb.top >= 0 && xb.bottom <= innerHeight, hit: !!xh && (x === xh || x.contains(xh)) },
+        returnBtn: [...h.querySelectorAll('button')].some((b) => /Return to|End of trace/.test(b.getAttribute('aria-label') ?? b.textContent)),
+        readout: document.querySelector('[data-testid="oximetry-readout"]')?.textContent ?? '', panels,
+        fhrLabels: JSON.stringify(fhr.map((t) => Number(t.textContent))), fhrLabelsVisible: fhr.every((t) => { const b = t.getBoundingClientRect(); return b.width > 0 && b.top >= 0 && b.bottom <= innerHeight; }) };
+    });
+    await page.screenshot({ path: path.join(outDir, `mouse-${c.name}-fullscreen-review.png`) });
+    check(`${tag} review mode in full screen (compact bar), strip back at the top`, r.reviewing && r.compact === 'true' && r.sectionTop === 0, `compact=${r.compact} scrollTop=${r.sectionTop}`);
+    const keyDetail = `scrollWidth ${r.key.scrollW} / clientWidth ${r.key.clientW}, x ${r.key.left}..${r.key.right} (bar right ${r.key.headerRight}, vw ${r.key.vw})`;
+    if (c.keyWhole) check(`${tag} WHOLE interval key visible in review (no clipping)`, r.key.text === KEY_FULL && r.keyWhole, keyDetail);
+    else console.log(`INFO ${tag} interval key in review (truncation allowed at 250%+, full text in title): ${r.keyWhole ? 'whole' : 'truncated'} — ${keyDetail}`);
+    check(`${tag} Exit full screen and the review controls stay in the bar, SpO2/Support readout kept`, r.exit.onScreen && r.exit.hit && r.returnBtn && /SpO₂.*Support:/.test(r.readout), JSON.stringify(r.exit));
+    check(`${tag} four traces (FHR, TOCO, pulse, SpO2) drawn`, r.panels.every((p) => p.drawn), JSON.stringify(r.panels.map((p) => [p.key, p.drawn])));
+    if (c.fitFull) check(`${tag} four channels within the viewport in review`, r.panels.every((p) => p.inView), JSON.stringify(r.panels.map((p) => [p.key, p.top, p.bottom])));
+    else console.log(`INFO ${tag} channels within viewport (not expected below 411 px; full screen scrolls): ${JSON.stringify(r.panels.map((p) => [p.key, p.inView]))}`);
+    check(`${tag} 16 FHR labels (60..210)${c.fitFull ? ' visible' : ''}`, r.fhrLabels === FHR16 && (!c.fitFull || r.fhrLabelsVisible), r.fhrLabels);
+    // (2) Exit by mouse, scroll again, Full screen by mouse again
+    await page.mouse.click(r.exit.x, r.exit.y); await page.waitForTimeout(300);
+    check(`${tag} a real mouse click on Exit full screen closed it`, await section.getAttribute('data-fullscreen') === 'false');
+    const st3 = await wheelDown();
+    if (c.short) await mouseAt(toggle, 'center', 'Full screen button after Exit');
+    const fp2 = await mouseAt(toggle, c.short ? 'start' : 'center', 'Full screen button after Exit');
+    await page.screenshot({ path: path.join(outDir, `mouse-${c.name}-after-exit-scrolled.png`) });
+    await page.mouse.click(fp2.x, fp2.y); await page.waitForTimeout(300);
+    check(`${tag} after Exit + scrolling (${st3} px) a real mouse click on Full screen opened it again`, await section.getAttribute('data-fullscreen') === 'true');
     await ctx.close();
   }
   // Postpartum room (fetal off): maternal + SpO2 only, still no support plot.
