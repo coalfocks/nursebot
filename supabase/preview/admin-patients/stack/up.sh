@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ISOLATED p91adm PREVIEW ONLY (Admin > Patients shared default cases). Disposable stack: adm-db (Postgres 15.3) +
 # adm-rest (PostgREST v12.2.3) on private docker network p91admnet. Loads the SAME fixture schema, repo rooms RLS migration,
-# the NOT-APPLIED migration under review and the synthetic seed used by the SQL suite. Writes synthetic accounts/keys to
+# the NOT-APPLIED migrations under review (incl. item 15 class assignment eligibility) and the synthetic seeds used by the SQL suites. Writes synthetic accounts/keys to
 # $B (mode 600). Re-running keeps existing secrets. Never points at a shared database. Uses only images already present.
 set -euo pipefail
 R=$(cd "$(dirname "$0")/../../../.." && pwd); B=${B:-$HOME/p91adm-backend}
@@ -47,7 +47,9 @@ SQL
            "$R/supabase/preview/admin-patients/rooms-readonly-preview.sql" \
            "$R/supabase/preview/admin-patients/rooms-readonly-preview-seed.sql" \
            "$R/supabase/migrations/20261214230000_rooms_super_admin_only_writes.sql" \
-           "$R/supabase/preview/admin-patients/assignments-list-preview.sql"; do
+           "$R/supabase/preview/admin-patients/assignments-list-preview.sql" \
+           "$R/supabase/tests/fixtures/class-assignment-eligibility-seed.sql" \
+           "$R/supabase/migrations/20261215010000_class_assignment_room_eligibility.sql"; do
     run -1 < "$f" > /dev/null
   done
   # Preview reads only what the Admin > Patients screen needs.
