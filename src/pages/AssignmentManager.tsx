@@ -7,6 +7,7 @@ import type { Database } from '../lib/database.types';
 import { useAuthStore } from '../stores/authStore';
 import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
 import { hasAdminAccess, isSuperAdmin } from '../lib/roles';
+import { checkSchoolAdminAssignment, isRoomVisibleToSchool } from '../lib/caseVisibility';
 import {
   ASSIGNABLE_STUDENT_LOOKBACK_MONTHS,
   getAssignableStudentCutoffDate,
@@ -65,7 +66,9 @@ export default function AssignmentManager() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [students, setStudents] = useState<Profile[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
-  const assignableRooms = rooms.filter((room) => room.is_active !== false);
+  // School admins may only assign cases visible to their own school (server enforces the same rule).
+  const assignableRooms = rooms.filter((room) => room.is_active !== false
+    && (isSuperAdmin(profile) || isRoomVisibleToSchool(room, profile?.school_id)));
   const [specialties, setSpecialties] = useState<Specialty[]>([]);
   const [schools, setSchools] = useState<School[]>([]);
   const [filters, setFilters] = useState({
@@ -513,6 +516,24 @@ export default function AssignmentManager() {
         return;
       }
       studentsToAssign = selectedBulkStudents;
+    }
+
+    // School admins: own-school learners only, and only cases visible to their school.
+    if (!isSuperAdmin(profile)) {
+      for (const studentId of studentsToAssign) {
+        const studentSchoolId = students.find((s) => s.id === studentId)?.school_id ?? null;
+        for (const room of selectedRoomsData) {
+          const refusal = checkSchoolAdminAssignment({ adminSchoolId: profile?.school_id, studentSchoolId, room });
+          if (refusal) {
+            fail(refusal, refusal === 'ASSIGNMENT_CROSS_SCHOOL'
+              ? 'You can only assign cases to students at your own school. Nothing was created.'
+              : refusal === 'ROOM_NOT_VISIBLE_TO_SCHOOL'
+                ? 'This case is not available to your school. Nothing was created.'
+                : 'Your account has no school, so assignments cannot be created. Nothing was created.');
+            return;
+          }
+        }
+      }
     }
 
     try {

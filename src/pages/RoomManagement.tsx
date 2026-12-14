@@ -7,7 +7,8 @@ import AdminLayout from '../components/admin/AdminLayout';
 import RoomEditor from '../components/RoomEditor';
 import type { Database } from '../lib/database.types';
 import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
-import { hasAdminAccess, isSuperAdmin } from '../lib/roles';
+import { canEditCaseContent, hasAdminAccess, isSuperAdmin } from '../lib/roles';
+import { CaseReadOnlyNotice, ReadOnlyBadge } from '../components/admin/CaseReadOnlyNotice';
 import { getRoomDisplayName, fetchSpecialtiesForRoom } from '../lib/roomHelpers';
 import { getLearnerProgramLabel, type LearnerProgram } from '../lib/programTracks';
 import { withTimeout } from '../lib/asyncTimeout';
@@ -86,6 +87,8 @@ export default function RoomManagement() {
   const [lifecycleFeedback, setLifecycleFeedback] = useState<{ isError: boolean; message: string } | null>(null);
   const hasAdmin = hasAdminAccess(profile);
   const scopedSchoolId = isSuperAdmin(profile) ? activeSchoolId : profile?.school_id ?? null;
+  // Only Super Admin may change case content; everyone else views (and assigns from Assignments).
+  const canEdit = canEditCaseContent(profile);
 
   useEffect(() => {
     if (!user || !hasAdmin) {
@@ -143,11 +146,13 @@ export default function RoomManagement() {
   };
 
   const handleEditRoom = (room: Room) => {
+    if (!canEdit) return;
     setSelectedRoom(room);
     setIsEditing(true);
   };
 
   const handleCreateRoom = () => {
+    if (!canEdit) return;
     setSelectedRoom(undefined);
     setIsEditing(true);
   };
@@ -218,6 +223,7 @@ export default function RoomManagement() {
   };
 
   const createPatientForRoom = async (room: Room, name?: string) => {
+    if (!canEdit) return;
     const [firstName, ...rest] = (name || `Sim Patient ${room.room_number}`).trim().split(' ');
     const lastName = rest.join(' ') || 'Patient';
     const mrn = `ROOM-${room.room_number}-${Date.now()}`;
@@ -247,7 +253,7 @@ export default function RoomManagement() {
 
   useEffect(() => {
     const fetchPatients = async () => {
-      if (!scopedSchoolId) {
+      if (!scopedSchoolId || !canEdit) {
         setPatientOptions([]);
         return;
       }
@@ -266,10 +272,10 @@ export default function RoomManagement() {
       }
     };
     void fetchPatients();
-  }, [scopedSchoolId]);
+  }, [scopedSchoolId, canEdit]);
 
   const linkExistingPatient = async (room: Room, patientId: string) => {
-    if (!patientId || !scopedSchoolId) return;
+    if (!canEdit || !patientId || !scopedSchoolId) return;
     const { error: patientError } = await supabase
       .from('patients')
       .update({ room_id: room.id })
@@ -319,7 +325,7 @@ export default function RoomManagement() {
     );
   }
 
-  if (isEditing) {
+  if (isEditing && canEdit) {
     return (
       <AdminLayout>
         <div className="max-w-4xl mx-auto py-6 sm:px-6 lg:px-8">
@@ -351,9 +357,11 @@ export default function RoomManagement() {
               <p className="mt-2 text-sm text-gray-700">
                 A list of all patient rooms in the system. Click on a room to view more details.
               </p>
+              {!canEdit && <CaseReadOnlyNotice className="mt-3" />}
             </div>
             <div className="mt-4 flex flex-col gap-3 sm:mt-0 sm:ml-16 sm:flex-row sm:items-center sm:gap-4">
               <SchoolScopeSelector className="sm:w-56" label="School scope" />
+              {canEdit && (
               <button
                 type="button"
                 onClick={handleCreateRoom}
@@ -362,6 +370,7 @@ export default function RoomManagement() {
                 <Plus className="h-4 w-4 mr-2" />
                 New Room
               </button>
+              )}
             </div>
           </div>
         </div>
@@ -456,6 +465,7 @@ export default function RoomManagement() {
                               </div>
                             </div>
                             <div className="flex items-center gap-2">
+                              {canEdit ? (
                               <button
                                 onClick={() => handleEditRoom(room)}
                                 className="text-blue-600 hover:text-blue-900"
@@ -463,6 +473,9 @@ export default function RoomManagement() {
                               >
                                 <Edit className="h-5 w-5" />
                               </button>
+                              ) : (
+                                <ReadOnlyBadge shared={!scopedSchoolId || room.school_id !== scopedSchoolId} />
+                              )}
                               {isSuperAdmin(profile) && (
                                 <>
                                   <button
@@ -527,6 +540,7 @@ export default function RoomManagement() {
                                 <span className="text-sm text-gray-500">No patient linked</span>
                               )}
                             </div>
+                            {canEdit && (
                             <div className="flex flex-wrap gap-2">
                               <button
                                 type="button"
@@ -559,6 +573,7 @@ export default function RoomManagement() {
                                 Link selected patient
                               </button>
                             </div>
+                            )}
                           </div>
                           {room.expected_diagnosis && (
                             <div>
