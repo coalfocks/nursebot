@@ -48,10 +48,16 @@ SQL
            "$R/supabase/preview/admin-patients/rooms-readonly-preview-seed.sql" \
            "$R/supabase/migrations/20261214230000_rooms_super_admin_only_writes.sql" \
            "$R/supabase/preview/admin-patients/assignments-list-preview.sql" \
-           "$R/supabase/tests/fixtures/class-assignment-eligibility-seed.sql" \
-           "$R/supabase/migrations/20261215010000_class_assignment_room_eligibility.sql"; do
+           "$R/supabase/tests/fixtures/class-assignment-eligibility-seed.sql"; do
     run -1 < "$f" > /dev/null
   done
+  # Item 15 (NOT APPLIED elsewhere): prove the eligibility migration leaves the saved synthetic assignments unchanged.
+  DIG="select count(*) || ' ' || md5(coalesce(string_agg(t::text, '|' order by t.id), '')) from public.student_room_assignments t"
+  D0=$(run -At -c "$DIG")
+  run -1 < "$R/supabase/migrations/20261215010000_class_assignment_room_eligibility.sql" > /dev/null
+  D1=$(run -At -c "$DIG")
+  echo "saved assignments before/after 20261215010000: $D0 / $D1 unchanged=$([ "$D0" = "$D1" ] && echo true || echo false)"
+  [ "$D0" = "$D1" ]
   # Preview reads only what the Admin > Patients screen needs.
   run -c "grant select on public.profiles to authenticated; notify pgrst, 'reload schema'" > /dev/null
 fi
