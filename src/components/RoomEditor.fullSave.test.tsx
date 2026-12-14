@@ -95,7 +95,7 @@ describe('RoomEditor full save: nurse text and new-patient code status', () => {
   });
 
   it('CREATE with DNR/DNI nurse context keeps the text, flags the conflict and does not default to Full Code', async () => {
-    render(<RoomEditor room={null} onSave={vi.fn()} onCancel={vi.fn()} />);
+    render(<RoomEditor onSave={vi.fn()} onCancel={vi.fn()} />);
     fireEvent.change(screen.getByLabelText(/Room Number/i), { target: { value: 'QA-DNR' } });
     fireEvent.change(screen.getByLabelText('Nurse Context'), { target: { value: DNR_NURSE } });
     fireEvent.change(screen.getByLabelText('Timeline JSON'), { target: { value: JSON.stringify(course) } });
@@ -115,7 +115,7 @@ describe('RoomEditor full save: nurse text and new-patient code status', () => {
   });
 
   it('CREATE without code-status language still gets Full Code and no alert', async () => {
-    render(<RoomEditor room={null} onSave={vi.fn()} onCancel={vi.fn()} />);
+    render(<RoomEditor onSave={vi.fn()} onCancel={vi.fn()} />);
     fireEvent.change(screen.getByLabelText(/Room Number/i), { target: { value: 'QA-FULL' } });
     fireEvent.change(screen.getByLabelText('Nurse Context'), { target: { value: OPENER } });
     fireEvent.change(screen.getByLabelText('Timeline JSON'), { target: { value: JSON.stringify(course) } });
