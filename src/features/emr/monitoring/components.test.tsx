@@ -141,12 +141,12 @@ describe('oximetry and oxygen support (learner)', () => {
       orders: [{ id: 'o1', atSec: 200, support: nc(2) }, { id: 'o-future', atSec: 1400, support: nc(6) }],
     },
   });
-  it('shows SpO2, the support strip and an Ordered/Applied timeline on the same clock', async () => {
+  it('shows SpO2, the applied-support readout and an Ordered/Applied timeline on the same clock (no support strip plot)', async () => {
     const { storage, clock, source } = setup(oxConfig(true), 500);
     const { container } = render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} />);
     await waitFor(() => expect(screen.getByTestId('trace-spo2').getAttribute('d')).toMatch(/^M/));
     expect(screen.getByTestId('panel-spo2')).toBeTruthy();
-    expect(screen.getAllByTestId('support-segment').map((e) => e.getAttribute('data-support'))).toEqual(['Room air', 'Nasal cannula · 2 L/min']);
+    expect(screen.queryByTestId('support-strip')).toBeNull(); expect(screen.queryByTestId('support-segment')).toBeNull();
     const readout = screen.getByTestId('oximetry-readout').textContent ?? '';
     expect(readout).toMatch(/SpO₂ \d+%/); expect(readout).toMatch(/Support: Nasal cannula · 2 L\/min/);
     expect(screen.getAllByTestId('timeline-applied')).toHaveLength(2);
@@ -174,25 +174,26 @@ describe('oximetry and oxygen support (learner)', () => {
     render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} />);
     await waitFor(() => expect(screen.getByTestId('trace-spo2').getAttribute('d')).toMatch(/^M/));
     expect(screen.queryByTestId('panel-fhr')).toBeNull(); expect(screen.queryByTestId('panel-toco')).toBeNull();
-    expect(screen.getByTestId('panel-maternal')).toBeTruthy(); expect(screen.getByTestId('support-strip')).toBeTruthy();
+    expect(screen.getByTestId('panel-maternal')).toBeTruthy(); expect(screen.getByTestId('panel-spo2')).toBeTruthy();
+    expect(screen.queryByTestId('support-strip')).toBeNull(); expect(screen.getByTestId('oximetry-readout').textContent).toMatch(/Support: Nasal cannula · 2 L\/min/);
   });
   it('shows the support at the hovered point, and says unknown when support is not documented', async () => {
     const config = oxConfig(false); config.oximetry!.startSupport = { kind: 'unknown' };
     const { storage, clock, source } = setup(config, 500);
     render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} />);
     await waitFor(() => expect(screen.getByTestId('trace-spo2').getAttribute('d')).toMatch(/^M/));
-    expect(screen.getAllByTestId('support-segment').map((e) => e.getAttribute('data-support'))[0]).toBe('Support not documented');
+    expect(screen.queryByTestId('support-segment')).toBeNull();
     const svg = screen.getByTestId('monitoring-chart');
     svg.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 300, right: 1000, bottom: 300, x: 0, y: 0, toJSON() {} }) as DOMRect;
     // the view is -100..500 s across x=56..988, so x=367 is second 100 (before the applied nasal cannula at 400)
     fireEvent.mouseMove(svg, { clientX: 367, clientY: 50 });
     await waitFor(() => expect(screen.getByTestId('oximetry-readout').textContent).toMatch(/Support: Support not documented/));
   });
-  it('placing a new order adds an Ordered row only: support strip and SpO2 trace are unchanged', async () => {
+  it('placing a new order adds an Ordered row only: applied support readout and SpO2 trace are unchanged', async () => {
     const { storage, clock, source } = setup(oxConfig(true), 500);
     render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} allowTestOrders />);
     await waitFor(() => expect(screen.getByTestId('trace-spo2').getAttribute('d')).toMatch(/^M/));
-    const segments = () => screen.getAllByTestId('support-segment').map((e) => e.getAttribute('data-support'));
+    const segments = () => screen.getByTestId('oximetry-readout').textContent;
     const trace = () => screen.getByTestId('trace-spo2').getAttribute('d');
     const beforeSegments = segments(); const beforeTrace = trace(); const beforeApplied = screen.getAllByTestId('timeline-applied').length;
     fireEvent.change(screen.getByLabelText(/^Device/), { target: { value: 'non_rebreather' } });
