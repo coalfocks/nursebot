@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
 import { Button } from './ui/Button';
 import { Badge } from './ui/Badge';
@@ -14,6 +14,7 @@ import { generateFeedback } from '../../../lib/feedbackService';
 import { isFeedbackEligibleStatus } from '../../../lib/feedbackEligibility';
 import { supabase } from '../../../lib/supabase';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
+import { isLearnerChartView, learnerSafeAuthorLabel, redactStaffIdentity } from '../lib/staffIdentityRedaction';
 
 interface ClinicalNotesProps {
   patient: Patient;
@@ -195,8 +196,21 @@ export function ClinicalNotes({ patient, assignmentId, forceBaseline, isObgynRoo
     {} as Record<string, ClinicalNote[]>,
   );
 
+  // Learner and sandbox/test-user views hide staff identity in what is SHOWN; the stored notes, edit form and audit
+  // fields are untouched (admins see everything as stored).
+  const redactStaff = isLearnerChartView(profile);
+  const staffNames = useMemo(
+    () => [...notes.map((note) => note.author), patient.attendingPhysician],
+    [notes, patient.attendingPhysician],
+  );
+  const shown = (text: string) =>
+    redactStaff
+      ? redactStaffIdentity(text, { staffNames, patientNames: [patient.firstName, patient.lastName] })
+      : text;
+
   const renderNoteCard = (note: ClinicalNote) => {
     const isEditing = editingNoteId === note.id;
+    const byline = redactStaff ? learnerSafeAuthorLabel(note.author) : note.author;
     return (
       <Card key={note.id}>
         <CardHeader>
@@ -204,13 +218,15 @@ export function ClinicalNotes({ patient, assignmentId, forceBaseline, isObgynRoo
             <div className="flex items-center gap-3">
               <FileText className="h-5 w-5" />
               <div>
-                <CardTitle className="text-lg">{note.title}</CardTitle>
-                <div className="flex items-center gap-4 mt-1 text-sm text-muted-foreground">
-                  <div className="flex items-center gap-1">
-                    <User className="h-3 w-3" />
-                    {note.author}
+                <CardTitle className="text-lg">{shown(note.title)}</CardTitle>
+                {byline !== null && (
+                  <div className="flex items-center gap-4 mt-1 text-sm text-muted-foreground" data-testid="clinical-note-byline">
+                    <div className="flex items-center gap-1">
+                      <User className="h-3 w-3" />
+                      {byline}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             </div>
             <div className="flex items-center gap-2">
@@ -298,7 +314,7 @@ export function ClinicalNotes({ patient, assignmentId, forceBaseline, isObgynRoo
             </div>
           ) : (
             <ScrollArea className="h-64 w-full">
-              <pre className="whitespace-pre-wrap text-sm font-mono bg-muted p-4 rounded-lg">{note.content}</pre>
+              <pre className="whitespace-pre-wrap text-sm font-mono bg-muted p-4 rounded-lg">{shown(note.content)}</pre>
             </ScrollArea>
           )}
         </CardContent>

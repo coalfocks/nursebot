@@ -1,26 +1,22 @@
-import { useId, useMemo } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { LearnerMark, StageSamples, SupportState } from './types';
 import { formatElapsed } from './clock';
 import { supportLabel, supportShortLabel } from './oximetry';
+import { FHR_LABEL_FONT_PX, GRID_STEP_SEC, GUTTER, PANELS, RIGHT, SUPPORT_H, TOP_H, chartLayout, gridSeconds, minuteLabels, placeMinuteLabels, plotStackHeight, scaleLabels, scaleTicks, type PanelKey } from './chartLayout';
 
 export const VIEW_WINDOW_SEC = 600;
-const W = 1000, GUTTER = 56, RIGHT = 12, PLOT_W = W - GUTTER - RIGHT;
-const PANELS = {
-  fhr: { h: 240, min: 60, max: 210, step: 30, unit: 'bpm', label: 'Fetal heart rate', color: '#0f172a' },
-  toco: { h: 120, min: 0, max: 100, step: 25, unit: 'relative activity', label: 'Contractions (external TOCO)', color: '#7c3aed' },
-  maternal: { h: 90, min: 40, max: 160, step: 40, unit: 'bpm', label: 'Maternal pulse', color: '#be123c' },
-  spo2: { h: 110, min: 70, max: 100, step: 10, unit: '%', label: 'SpO₂ (pulse oximetry)', color: '#0369a1' },
-} as const;
-type PanelKey = keyof typeof PANELS;
-const GAP = 14, AXIS_H = 30, SUPPORT_H = 28;
+
+const DEFAULT_W = 1000;
 
 export interface ChartProps {
   window: StageSamples | null;
   viewStartSec: number;
   viewEndSec: number;
   fetal: boolean;
-  /** Show the SpO₂ strip and the applied-support strip under it. Works with or without the fetal channels. */
+  /** Show the SpO₂ channel. Works with or without the fetal channels. */
   oximetry?: boolean;
+  /** Author preview only: draws the applied-support band under the channels. The learner monitor shows support as a readout instead. */
+  showSupportStrip?: boolean;
   marks: LearnerMark[];
   hoverSec: number | null;
   onHover: (sec: number | null) => void;
@@ -29,17 +25,19 @@ export interface ChartProps {
   endedAtSec?: number | null;
   /** Second the fetal strip began. Before it, the fetal panels are hatched "Not connected" and carry no data. */
   fetalConnectedAtSec?: number | null;
+  /** Height of the full four-channel stack in CSS px. Default: fitted to the viewport (plotStackHeight). */
+  stackHeightPx?: number;
 }
 
-export const xFor = (sec: number, start: number, end: number) => GUTTER + ((sec - start) / (end - start)) * PLOT_W;
-export const secFor = (xPx: number, start: number, end: number) => start + ((xPx - GUTTER) / PLOT_W) * (end - start);
+export const xFor = (sec: number, start: number, end: number, width = DEFAULT_W) => GUTTER + ((sec - start) / (end - start)) * (width - GUTTER - RIGHT);
+export const secFor = (xPx: number, start: number, end: number, width = DEFAULT_W) => start + ((xPx - GUTTER) / (width - GUTTER - RIGHT)) * (end - start);
 
-function pathFor(values: (number | null)[], fromSec: number, start: number, end: number, y0: number, min: number, max: number, h: number): string {
+function pathFor(values: (number | null)[], fromSec: number, start: number, end: number, width: number, y0: number, min: number, max: number, h: number): string {
   let d = '';
   let pen = false;
   values.forEach((v, i) => {
     if (v == null) { pen = false; return; }
-    const x = xFor(fromSec + i, start, end);
+    const x = xFor(fromSec + i, start, end, width);
     const y = y0 + h - ((Math.min(max, Math.max(min, v)) - min) / (max - min)) * h;
     d += `${pen ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`;
     pen = true;
@@ -53,124 +51,164 @@ function supportStyle(s: SupportState): { fill: string; stroke: string; dash?: s
   return { fill: '#dbeafe', stroke: '#2563eb' };
 }
 
-export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, oximetry = false, marks, hoverSec, onHover, reviewing, endedAtSec = null, fetalConnectedAtSec = null }: ChartProps) {
+const viewportHeight = () => (typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 768);
+
+/** Width of the element in CSS px (falls back to 1000 where layout is not measured, e.g. tests). */
+function useMeasuredWidth() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(DEFAULT_W);
+  useLayoutEffect(() => {
+    const el = ref.current; if (!el) return;
+    const read = () => { const w = Math.floor(el.getBoundingClientRect().width); if (w > GUTTER + RIGHT + 50) setWidth(w); };
+    read();
+    if (typeof ResizeObserver === 'undefined') { window.addEventListener('resize', read); return () => window.removeEventListener('resize', read); }
+    const ro = new ResizeObserver(read); ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, width] as const;
+}
+
+function useViewportStackHeight(override?: number) {
+  const [h, setH] = useState(() => plotStackHeight(viewportHeight()));
+  useEffect(() => {
+    if (override != null) return;
+    const read = () => setH(plotStackHeight(viewportHeight()));
+    window.addEventListener('resize', read);
+    return () => window.removeEventListener('resize', read);
+  }, [override]);
+  return override ?? h;
+}
+
+export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, oximetry = false, showSupportStrip = false, marks, hoverSec, onHover, reviewing, endedAtSec = null, fetalConnectedAtSec = null, stackHeightPx }: ChartProps) {
   const hatchId = useId().replace(/:/g, '');
-  const panels = [...(fetal ? ['fhr', 'toco', 'maternal'] : ['maternal']), ...(oximetry ? ['spo2'] : [])] as PanelKey[];
-  const layout = useMemo(() => {
-    let y = 4;
-    return panels.map((key) => { const top = y; y += PANELS[key].h + GAP; return { key, top }; });
-  }, [fetal, oximetry]); // eslint-disable-line react-hooks/exhaustive-deps
-  const panelsBottom = layout.length ? layout[layout.length - 1].top + PANELS[layout[layout.length - 1].key].h : 0;
-  const supportTop = panelsBottom + 6;
-  const bottom = oximetry ? supportTop + SUPPORT_H : panelsBottom;
-  const totalH = bottom + AXIS_H;
-  const axisTop = totalH - AXIS_H;
-  const firstMinute = Math.ceil(Math.max(0, viewStartSec) / 60) * 60;
-  const ticks: number[] = [];
-  for (let s = firstMinute; s <= viewEndSec; s += 60) ticks.push(s);
-  const zeroX = xFor(0, viewStartSec, viewEndSec);
+  const [wrapRef, W] = useMeasuredWidth();
+  const stackH = useViewportStackHeight(stackHeightPx);
+  const supportStrip = oximetry && showSupportStrip;
+  const layout = useMemo(() => chartLayout([...(fetal ? ['fhr', 'toco', 'maternal'] : ['maternal']), ...(oximetry ? ['spo2'] : [])] as PanelKey[], W, stackH, supportStrip), [fetal, oximetry, W, stackH, supportStrip]);
+  const { height: totalH, plotWidth, panelsBottom, supportTop, bottom } = layout;
+  const x = (sec: number) => xFor(sec, viewStartSec, viewEndSec, W);
+  const grid = gridSeconds(viewStartSec, viewEndSec);
+  // Very long author previews: keep only the minute lines when 10 s lines would be closer than 3 px.
+  const minorVisible = (plotWidth * GRID_STEP_SEC) / Math.max(1, viewEndSec - viewStartSec) >= 3;
+  const minutes = minuteLabels(viewStartSec, viewEndSec, plotWidth);
+  const zeroX = x(0);
 
   return (
-    <svg
-      viewBox={`0 0 ${W} ${totalH}`}
-      className="block w-full select-none rounded-md border border-slate-300 bg-white"
-      role="img"
-      aria-label={`Monitoring tracing from ${formatElapsed(Math.max(0, viewStartSec))} to ${formatElapsed(viewEndSec)}${reviewing ? ', reviewing history' : endedAtSec != null ? ', trace ended' : ', live'}`}
-      data-testid="monitoring-chart"
-      onMouseMove={(e) => {
-        const rect = e.currentTarget.getBoundingClientRect();
-        const xPx = ((e.clientX - rect.left) / rect.width) * W;
-        const sec = secFor(xPx, viewStartSec, viewEndSec);
-        onHover(xPx >= GUTTER && xPx <= W - RIGHT && sec >= 0 && sec <= viewEndSec ? Math.floor(sec) : null);
-      }}
-      onMouseLeave={() => onHover(null)}
-    >
-      {layout.map(({ key, top }) => {
-        const p = PANELS[key];
-        const values = win ? (win[key] as (number | null)[]) : [];
-        const grid: number[] = [];
-        for (let v = p.min; v <= p.max; v += p.step) grid.push(v);
-        const yFor = (v: number) => top + p.h - ((v - p.min) / (p.max - p.min)) * p.h;
-        return (
-          <g key={key} data-testid={`panel-${key}`}>
-            <rect x={GUTTER} y={top} width={PLOT_W} height={p.h} fill="#f8fafc" stroke="#cbd5e1" />
-            {key === 'fhr' && <rect x={GUTTER} y={yFor(160)} width={PLOT_W} height={yFor(110) - yFor(160)} fill="#dcfce7" opacity={0.6} />}
-            {zeroX > GUTTER && <rect x={GUTTER} y={top} width={Math.min(PLOT_W, zeroX - GUTTER)} height={p.h} fill="#e2e8f0" opacity={0.7} />}
-            {grid.map((v) => (
-              <g key={v}>
-                <line x1={GUTTER} x2={W - RIGHT} y1={yFor(v)} y2={yFor(v)} stroke="#e2e8f0" />
-                <text x={GUTTER - 6} y={yFor(v) + 3} fontSize={10} textAnchor="end" fill="#475569">{v}</text>
+    <div ref={wrapRef} className="w-full" data-testid="monitoring-chart-frame">
+      <svg
+        viewBox={`0 0 ${W} ${totalH}`}
+        width="100%"
+        height={totalH}
+        style={{ height: totalH }}
+        className="block w-full select-none rounded-md border border-slate-300 bg-white"
+        role="img"
+        aria-label={`Monitoring tracing from ${formatElapsed(Math.max(0, viewStartSec))} to ${formatElapsed(viewEndSec)}${reviewing ? ', reviewing history' : endedAtSec != null ? ', trace ended' : ', live'}`}
+        data-testid="monitoring-chart"
+        data-plot-left={GUTTER}
+        data-plot-width={plotWidth}
+        data-view-start={viewStartSec}
+        data-view-end={viewEndSec}
+        onMouseMove={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          const xPx = ((e.clientX - rect.left) / rect.width) * W;
+          const sec = secFor(xPx, viewStartSec, viewEndSec, W);
+          onHover(xPx >= GUTTER && xPx <= W - RIGHT && sec >= 0 && sec <= viewEndSec ? Math.floor(sec) : null);
+        }}
+        onMouseLeave={() => onHover(null)}
+      >
+        <g data-testid="minute-labels">
+          {placeMinuteLabels(minutes.map((s) => ({ sec: s, x: x(s), text: formatElapsed(s) })), GUTTER, W - RIGHT).map((l) => (
+            <text key={l.sec} x={l.x} y={TOP_H - 5} fontSize={10.5} fontWeight={600} textAnchor={l.anchor} fill="#334155" data-testid="minute-label" data-sec={l.sec}>{l.text}</text>
+          ))}
+        </g>
+        {layout.panels.map(({ key, top, h }) => {
+          const p = PANELS[key];
+          const values = win ? (win[key] as (number | null)[]) : [];
+          const ticks = scaleTicks(key);
+          const yFor = (v: number) => top + h - ((v - p.min) / (p.max - p.min)) * h;
+          // Every tick carries its number at every stack size (FHR: all 16, 60-210); the layout keeps FHR rows >= 10 px.
+          const labelSet = new Set(scaleLabels(key));
+          const labelled = (v: number) => labelSet.has(v);
+          const labelFont = key === 'fhr' ? FHR_LABEL_FONT_PX : 9.5;
+          const darkRow = (v: number) => key === 'fhr' && (v - p.min) % 30 === 0;
+          return (
+            <g key={key} data-testid={`panel-${key}`} data-top={top} data-height={h} data-min={p.min} data-max={p.max}>
+              <rect x={GUTTER} y={top} width={plotWidth} height={h} fill="#f8fafc" stroke="#94a3b8" />
+              {key === 'fhr' && <rect x={GUTTER} y={yFor(160)} width={plotWidth} height={yFor(110) - yFor(160)} fill="#dcfce7" opacity={0.6} />}
+              {zeroX > GUTTER && <rect x={GUTTER} y={top} width={Math.min(plotWidth, zeroX - GUTTER)} height={h} fill="#e2e8f0" opacity={0.7} />}
+              <g data-testid={`vgrid-${key}`}>
+                {grid.filter((g) => g.major || minorVisible).map((g) => (
+                  <line key={g.sec} x1={x(g.sec)} x2={x(g.sec)} y1={top} y2={top + h} stroke={g.major ? '#94a3b8' : '#e2e8f0'} strokeWidth={g.major ? 1 : 0.75} data-testid="vgrid-line" data-sec={g.sec} data-major={g.major ? 'true' : 'false'} />
+                ))}
               </g>
-            ))}
-            {ticks.map((s) => <line key={s} x1={xFor(s, viewStartSec, viewEndSec)} x2={xFor(s, viewStartSec, viewEndSec)} y1={top} y2={top + p.h} stroke="#e2e8f0" />)}
-            <text x={GUTTER + 6} y={top + 13} fontSize={11} fontWeight={600} fill="#334155">{p.label} ({p.unit})</text>
-            {(key === 'fhr' || key === 'toco') && fetalConnectedAtSec != null && fetalConnectedAtSec > Math.max(0, viewStartSec) && (() => {
-              const x1 = xFor(Math.max(0, viewStartSec), viewStartSec, viewEndSec);
-              const x2 = xFor(Math.min(fetalConnectedAtSec, viewEndSec), viewStartSec, viewEndSec);
-              return (
-                <g data-testid={`not-connected-${key}`}>
-                  <defs><pattern id={`nc-${hatchId}`} width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#cbd5e1" strokeWidth="2" /></pattern></defs>
-                  <rect x={x1} y={top} width={Math.max(0, x2 - x1)} height={p.h} fill={`url(#nc-${hatchId})`} opacity={0.9} />
-                  {x2 - x1 > 90 && <text x={x1 + 6} y={top + p.h / 2} fontSize={11} fill="#475569" fontWeight={600}>Not connected</text>}
+              <g data-testid={`scale-${key}`}>
+                {ticks.map((v) => (
+                  <g key={v} data-testid="scale-tick" data-value={v}>
+                    <line x1={GUTTER} x2={W - RIGHT} y1={yFor(v)} y2={yFor(v)} stroke={darkRow(v) ? '#cbd5e1' : '#e2e8f0'} strokeWidth={0.75} />
+                    <line x1={GUTTER - 4} x2={GUTTER} y1={yFor(v)} y2={yFor(v)} stroke="#64748b" />
+                    {labelled(v) && <text x={GUTTER - 6} y={yFor(v) + 3} fontSize={labelFont} textAnchor="end" fill="#475569" data-testid="scale-label" data-value={v}>{v}</text>}
+                  </g>
+                ))}
+              </g>
+              <text transform={`translate(11 ${top + h / 2}) rotate(-90)`} fontSize={9.5} fontWeight={600} textAnchor="middle" fill="#334155" data-testid={`axis-title-${key}`}>{p.axis}</text>
+              <text x={GUTTER + 6} y={top - 6} fontSize={10.5} fontWeight={600} fill="#334155" data-testid={`panel-title-${key}`}>{p.label} ({p.unit})</text>
+              {(key === 'fhr' || key === 'toco') && fetalConnectedAtSec != null && fetalConnectedAtSec > Math.max(0, viewStartSec) && (() => {
+                const x1 = x(Math.max(0, viewStartSec));
+                const x2 = x(Math.min(fetalConnectedAtSec, viewEndSec));
+                return (
+                  <g data-testid={`not-connected-${key}`}>
+                    <defs><pattern id={`nc-${hatchId}`} width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#cbd5e1" strokeWidth="2" /></pattern></defs>
+                    <rect x={x1} y={top} width={Math.max(0, x2 - x1)} height={h} fill={`url(#nc-${hatchId})`} opacity={0.9} />
+                    {x2 - x1 > 90 && <text x={x1 + 6} y={top + h / 2} fontSize={11} fill="#475569" fontWeight={600}>Not connected</text>}
+                  </g>
+                );
+              })()}
+              {key === 'fhr' && fetalConnectedAtSec != null && fetalConnectedAtSec > 0 && fetalConnectedAtSec >= viewStartSec && fetalConnectedAtSec <= viewEndSec && (
+                <g data-testid="fetal-connected-marker">
+                  <line x1={x(fetalConnectedAtSec)} x2={x(fetalConnectedAtSec)} y1={top} y2={top + h} stroke="#0f766e" strokeWidth={1.5} strokeDasharray="5 3" />
+                  <text x={x(fetalConnectedAtSec) + (x(fetalConnectedAtSec) > W - 230 ? -4 : 4)} textAnchor={x(fetalConnectedAtSec) > W - 230 ? 'end' : 'start'} y={top + h - 6} fontSize={10} fill="#0f766e" fontWeight={600}>Fetal monitor connected {formatElapsed(fetalConnectedAtSec)}</text>
                 </g>
+              )}
+              <path d={pathFor(values, win?.fromSec ?? 0, viewStartSec, viewEndSec, W, top, p.min, p.max, h)} fill="none" stroke={p.color} strokeWidth={1.6} strokeLinejoin="round" data-testid={`trace-${key}`} />
+            </g>
+          );
+        })}
+        {supportTop != null && (
+          <g data-testid="support-strip">
+            <text x={GUTTER - 6} y={supportTop + 10} fontSize={9} textAnchor="end" fill="#475569">Applied</text>
+            <text x={GUTTER - 6} y={supportTop + 20} fontSize={9} textAnchor="end" fill="#475569">support</text>
+            <rect x={GUTTER} y={supportTop} width={plotWidth} height={SUPPORT_H} fill="#f8fafc" stroke="#cbd5e1" />
+            {(win?.supportSegments ?? []).map((seg, i) => {
+              const s0 = Math.max(seg.startSec, viewStartSec, 0);
+              const s1 = Math.min(seg.endSec, viewEndSec);
+              if (s1 <= s0) return null;
+              const x1 = x(s0);
+              const w = x(s1) - x1;
+              const style = supportStyle(seg.support);
+              return (
+                <svg key={`${seg.startSec}-${i}`} x={x1} y={supportTop} width={w} height={SUPPORT_H} overflow="hidden" data-testid="support-segment" data-support={supportLabel(seg.support)}>
+                  <title>{supportLabel(seg.support)}</title>
+                  <rect x={0} y={0} width={w} height={SUPPORT_H} fill={style.fill} stroke={style.stroke} strokeDasharray={style.dash} />
+                  <text x={5} y={16} fontSize={10.5} fontWeight={600} fill="#1e293b">{supportShortLabel(seg.support)}</text>
+                </svg>
               );
-            })()}
-            {key === 'fhr' && fetalConnectedAtSec != null && fetalConnectedAtSec > 0 && fetalConnectedAtSec >= viewStartSec && fetalConnectedAtSec <= viewEndSec && (
-              <g data-testid="fetal-connected-marker">
-                <line x1={xFor(fetalConnectedAtSec, viewStartSec, viewEndSec)} x2={xFor(fetalConnectedAtSec, viewStartSec, viewEndSec)} y1={top} y2={top + p.h} stroke="#0f766e" strokeWidth={1.5} strokeDasharray="5 3" />
-                <text x={xFor(fetalConnectedAtSec, viewStartSec, viewEndSec) + (xFor(fetalConnectedAtSec, viewStartSec, viewEndSec) > W - 230 ? -4 : 4)} textAnchor={xFor(fetalConnectedAtSec, viewStartSec, viewEndSec) > W - 230 ? 'end' : 'start'} y={top + p.h - 6} fontSize={10} fill="#0f766e" fontWeight={600}>Fetal monitor connected {formatElapsed(fetalConnectedAtSec)}</text>
-              </g>
-            )}
-            <path d={pathFor(values, win?.fromSec ?? 0, viewStartSec, viewEndSec, top, p.min, p.max, p.h)} fill="none" stroke={p.color} strokeWidth={1.6} strokeLinejoin="round" data-testid={`trace-${key}`} />
+            })}
           </g>
-        );
-      })}
-      {oximetry && (
-        <g data-testid="support-strip">
-          <text x={GUTTER - 6} y={supportTop + 11} fontSize={9} textAnchor="end" fill="#475569">Applied</text>
-          <text x={GUTTER - 6} y={supportTop + 22} fontSize={9} textAnchor="end" fill="#475569">support</text>
-          <rect x={GUTTER} y={supportTop} width={PLOT_W} height={SUPPORT_H} fill="#f8fafc" stroke="#cbd5e1" />
-          {(win?.supportSegments ?? []).map((seg, i) => {
-            const s0 = Math.max(seg.startSec, viewStartSec, 0);
-            const s1 = Math.min(seg.endSec, viewEndSec);
-            if (s1 <= s0) return null;
-            const x1 = xFor(s0, viewStartSec, viewEndSec);
-            const w = xFor(s1, viewStartSec, viewEndSec) - x1;
-            const style = supportStyle(seg.support);
-            return (
-              <svg key={`${seg.startSec}-${i}`} x={x1} y={supportTop} width={w} height={SUPPORT_H} overflow="hidden" data-testid="support-segment" data-support={supportLabel(seg.support)}>
-                <title>{supportLabel(seg.support)}</title>
-                <rect x={0} y={0} width={w} height={SUPPORT_H} fill={style.fill} stroke={style.stroke} strokeDasharray={style.dash} />
-                <text x={5} y={17} fontSize={10.5} fontWeight={600} fill="#1e293b">{supportShortLabel(seg.support)}</text>
-              </svg>
-            );
-          })}
-        </g>
-      )}
-      {marks.filter((m) => m.atSec >= viewStartSec && m.atSec <= viewEndSec).map((m) => {
-        const x = xFor(m.atSec, viewStartSec, viewEndSec);
-        return (
+        )}
+        {marks.filter((m) => m.atSec >= viewStartSec && m.atSec <= viewEndSec).map((m) => (
           <g key={m.id} data-testid="chart-mark">
-            <line x1={x} x2={x} y1={4} y2={bottom} stroke="#d97706" strokeWidth={1.5} strokeDasharray="4 3" />
-            <text x={x + 3} y={bottom - 4} fontSize={10} fill="#b45309">{m.label}</text>
-          </g>
-        );
-      })}
-      {endedAtSec != null && endedAtSec >= viewStartSec && endedAtSec <= viewEndSec && (
-        <g data-testid="trace-end-marker">
-          <line x1={xFor(endedAtSec, viewStartSec, viewEndSec)} x2={xFor(endedAtSec, viewStartSec, viewEndSec)} y1={4} y2={bottom} stroke="#475569" strokeWidth={2} />
-          <text x={xFor(endedAtSec, viewStartSec, viewEndSec) - 6} y={16} fontSize={11} fontWeight={600} textAnchor="end" fill="#334155">Trace ended</text>
-        </g>
-      )}
-      {hoverSec != null && <line x1={xFor(hoverSec, viewStartSec, viewEndSec)} x2={xFor(hoverSec, viewStartSec, viewEndSec)} y1={4} y2={bottom} stroke="#0ea5e9" strokeWidth={1} />}
-      <g data-testid="time-axis">
-        {ticks.map((s, i) => (
-          <g key={s}>
-            <line x1={xFor(s, viewStartSec, viewEndSec)} x2={xFor(s, viewStartSec, viewEndSec)} y1={axisTop} y2={axisTop + 6} stroke="#64748b" />
-            {(i % 2 === 0 || ticks.length < 6) && <text x={xFor(s, viewStartSec, viewEndSec)} y={axisTop + 19} fontSize={10} textAnchor="middle" fill="#475569">{formatElapsed(s)}</text>}
+            <line x1={x(m.atSec)} x2={x(m.atSec)} y1={TOP_H} y2={bottom} stroke="#d97706" strokeWidth={1.5} strokeDasharray="4 3" />
+            <text x={x(m.atSec) + 3} y={bottom - 4} fontSize={10} fill="#b45309" stroke="#ffffff" strokeWidth={3} paintOrder="stroke">{m.label}</text>
           </g>
         ))}
-      </g>
-    </svg>
+        {endedAtSec != null && endedAtSec >= viewStartSec && endedAtSec <= viewEndSec && (
+          <g data-testid="trace-end-marker">
+            <line x1={x(endedAtSec)} x2={x(endedAtSec)} y1={TOP_H} y2={bottom} stroke="#475569" strokeWidth={2} />
+            <text x={x(endedAtSec) - 6} y={TOP_H + 26} fontSize={11} fontWeight={600} textAnchor="end" fill="#334155" stroke="#f8fafc" strokeWidth={3} paintOrder="stroke">Trace ended</text>
+          </g>
+        )}
+        {hoverSec != null && <line x1={x(hoverSec)} x2={x(hoverSec)} y1={TOP_H} y2={panelsBottom} stroke="#0ea5e9" strokeWidth={1} />}
+      </svg>
+    </div>
   );
 }
