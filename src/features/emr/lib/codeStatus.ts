@@ -78,8 +78,10 @@ const excerptAround = (text: string, index: number, length: number): string => {
 /** Every explicit code-status mention in free text (case narrative, notes, orders). */
 export const findCodeStatusMentions = (texts: Array<string | null | undefined>): CodeStatusMention[] => {
   const mentions: CodeStatusMention[] = [];
-  for (const text of texts) {
-    if (typeof text !== 'string' || !text.trim()) continue;
+  for (const raw of texts) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    // JSON-serialized text keeps escaped whitespace ("\\nCode status"): treat literal \n \r \t as spaces.
+    const text = raw.replace(/\\[nrt]/g, ' ');
     const undocumented = UNDOCUMENTED_PATTERN.exec(text);
     if (undocumented) mentions.push({ kind: 'undocumented', excerpt: excerptAround(text, undocumented.index, undocumented[0].length) });
     for (const pattern of LIMITATION_PATTERNS) {

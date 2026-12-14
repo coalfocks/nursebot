@@ -82,6 +82,13 @@ describe('resolveNewPatientCodeStatus (new simulated patients only)', () => {
     expect(texts).toEqual(['ED arrival', '{"admissionOrders":["DNR order"]}']);
     expect(resolveNewPatientCodeStatus({ caseTexts: texts }).reason).toBe('conflict');
   });
+
+  it('sees code-status language behind escaped whitespace in JSON-serialized text', () => {
+    const texts = roomCaseTexts({ hospital_timeline: [{ note: 'Family meeting\nDNR confirmed' }] });
+    expect(texts[0]).toContain('\\nDNR');
+    expect(resolveNewPatientCodeStatus({ caseTexts: texts }).reason).toBe('conflict');
+    expect(resolveNewPatientCodeStatus({ caseTexts: ['Plan:\\tFull code'] }).reason).toBe('default');
+  });
 });
 
 describe('codeStatusDisplay', () => {
