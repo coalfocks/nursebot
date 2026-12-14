@@ -56,6 +56,25 @@ export function minuteLabels(start: number, end: number, plotWidthPx: number): n
   return out;
 }
 
+/** Approximate width of a minute label ("12:00") at 10.5 px semibold, for collision checks. */
+export const minuteLabelWidth = (text: string) => text.length * 6.4;
+
+/**
+ * Where each minute label goes. Labels near the plot edges are anchored inward so they are never cut off; a label that would
+ * then overlap its neighbour is dropped, keeping the newest (right-most, nearest "now") label.
+ */
+export function placeMinuteLabels(labels: { sec: number; x: number; text: string }[], plotLeft: number, plotRight: number): { sec: number; x: number; text: string; anchor: 'start' | 'middle' | 'end' }[] {
+  const placed = labels.map((l) => {
+    const w = minuteLabelWidth(l.text);
+    const anchor: 'start' | 'middle' | 'end' = l.x - w / 2 < plotLeft ? 'start' : l.x + w / 2 > plotRight ? 'end' : 'middle';
+    const left = anchor === 'start' ? l.x : anchor === 'end' ? l.x - w : l.x - w / 2;
+    return { ...l, anchor, left, right: left + w };
+  });
+  const kept: typeof placed = [];
+  for (let i = placed.length - 1; i >= 0; i -= 1) if (!kept.length || placed[i].right + 4 <= kept[kept.length - 1].left) kept.push(placed[i]);
+  return kept.reverse().map(({ sec, x, text, anchor }) => ({ sec, x, text, anchor }));
+}
+
 /** Scale ticks for a channel (FHR: 60, 70, … 210). */
 export const scaleTicks = (key: PanelKey): number[] => {
   const p = PANELS[key]; const out: number[] = [];

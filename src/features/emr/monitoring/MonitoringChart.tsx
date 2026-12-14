@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import type { LearnerMark, StageSamples, SupportState } from './types';
 import { formatElapsed } from './clock';
 import { supportLabel, supportShortLabel } from './oximetry';
-import { FHR_LABEL_FONT_PX, GRID_STEP_SEC, GUTTER, PANELS, RIGHT, SUPPORT_H, TOP_H, chartLayout, gridSeconds, minuteLabels, plotStackHeight, scaleLabels, scaleTicks, type PanelKey } from './chartLayout';
+import { FHR_LABEL_FONT_PX, GRID_STEP_SEC, GUTTER, PANELS, RIGHT, SUPPORT_H, TOP_H, chartLayout, gridSeconds, minuteLabels, placeMinuteLabels, plotStackHeight, scaleLabels, scaleTicks, type PanelKey } from './chartLayout';
 
 export const VIEW_WINDOW_SEC = 600;
 
@@ -117,11 +117,9 @@ export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, 
         onMouseLeave={() => onHover(null)}
       >
         <g data-testid="minute-labels">
-          {minutes.map((s) => {
-            const mx = x(s);
-            const anchor = mx < GUTTER + 16 ? 'start' : mx > W - RIGHT - 16 ? 'end' : 'middle';
-            return <text key={s} x={mx} y={TOP_H - 5} fontSize={10.5} fontWeight={600} textAnchor={anchor} fill="#334155" data-testid="minute-label" data-sec={s}>{formatElapsed(s)}</text>;
-          })}
+          {placeMinuteLabels(minutes.map((s) => ({ sec: s, x: x(s), text: formatElapsed(s) })), GUTTER, W - RIGHT).map((l) => (
+            <text key={l.sec} x={l.x} y={TOP_H - 5} fontSize={10.5} fontWeight={600} textAnchor={l.anchor} fill="#334155" data-testid="minute-label" data-sec={l.sec}>{l.text}</text>
+          ))}
         </g>
         {layout.panels.map(({ key, top, h }) => {
           const p = PANELS[key];
