@@ -42,3 +42,8 @@ alter table public.rooms add column if not exists patient_conversation_prompt te
 alter table public.rooms add column if not exists consultant_response_prompt text;
 alter table public.rooms add column if not exists hospital_timeline jsonb;
 alter table public.rooms add column if not exists case_blueprint_id uuid references public.case_blueprints(id);
+-- Learning gate (StudentLearningGate) reads the mandatory course; EMPTY stand-in = no mandatory course = learners allowed.
+create table if not exists public.walkthrough_courses (id uuid primary key default gen_random_uuid(), version integer not null default 1,
+  status text not null default 'draft', is_mandatory boolean not null default false, audience text not null default 'student', updated_at timestamptz not null default now());
+create table if not exists public.walkthrough_enrollments (user_id uuid not null, course_id uuid not null, course_version integer not null, completed_at timestamptz);
+grant select on public.walkthrough_courses, public.walkthrough_enrollments to anon, authenticated;

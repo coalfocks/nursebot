@@ -848,6 +848,8 @@ export default function EmrDashboard() {
             <Badge
               data-testid="emr-header-code-status"
               variant={!headerCode.documented ? 'outline' : headerCode.emphasis ? 'destructive' : 'default'}
+              // Outline text is dark by default: keep "Not documented" readable on the dark learner header.
+              className={!headerCode.documented && !showAdminLayout ? 'border-slate-300 text-slate-100' : undefined}
             >
               {headerCode.documented ? headerCode.label : `Code status: ${headerCode.label}`}
             </Badge>

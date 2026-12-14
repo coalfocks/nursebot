@@ -464,6 +464,25 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
     }
   };
 
+  // Same resolver as the banner/header: latest charted weight in this view, else patient record, else Not recorded.
+  // Rendered even when no vitals are charted yet, so the Vitals tab never leaves weight blank while the header shows one.
+  const weightCard = (
+    <Card>
+      <CardContent className="p-4">
+        <div className="flex items-center gap-2 mb-2">
+          <Activity className="h-4 w-4 text-purple-500" />
+          <span className="text-sm font-medium">Weight</span>
+        </div>
+        <div data-testid="vitals-weight" className={`text-2xl font-bold ${resolvedWeight.status === 'known' ? '' : 'text-muted-foreground'}`}>
+          {formatResolvedWeight(resolvedWeight)}
+        </div>
+        <p data-testid="vitals-weight-source" className="mt-1 text-xs text-muted-foreground">
+          {describeWeightSource(resolvedWeight)}
+        </p>
+      </CardContent>
+    </Card>
+  );
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -528,6 +547,8 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
       )}
 
       {/* Current Vitals Overview */}
+      {!latestVitals && !isLoadingVitals && <div className="grid grid-cols-2 md:grid-cols-4 gap-4">{weightCard}</div>}
+
       {latestVitals && (
         <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-4">
           <Card>
@@ -616,21 +637,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
             </CardContent>
           </Card>
 
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2 mb-2">
-                <Activity className="h-4 w-4 text-purple-500" />
-                <span className="text-sm font-medium">Weight</span>
-              </div>
-              {/* Same resolver as the banner/header: latest charted weight in this view, else patient record, else Not recorded. */}
-              <div data-testid="vitals-weight" className={`text-2xl font-bold ${resolvedWeight.status === 'known' ? '' : 'text-muted-foreground'}`}>
-                {formatResolvedWeight(resolvedWeight)}
-              </div>
-              <p data-testid="vitals-weight-source" className="mt-1 text-xs text-muted-foreground">
-                {describeWeightSource(resolvedWeight)}
-              </p>
-            </CardContent>
-          </Card>
+          {weightCard}
         </div>
       )}
 
