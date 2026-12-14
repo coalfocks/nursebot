@@ -46,11 +46,11 @@ language sql
 immutable
 set search_path = ''
 as $$
-  select p_school is not null and (
+  select coalesce(p_school is not null and (
     p_room_school = p_school
     or p_available_schools = '{}'::uuid[]
     or (p_available_schools is not null and p_school = any(p_available_schools))
-  )
+  ), false)
 $$;
 
 comment on function public.admin_patients_room_visible_to_school(uuid, uuid[], uuid) is
