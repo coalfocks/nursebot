@@ -18,3 +18,24 @@ create table if not exists public.specialties (id bigint primary key generated b
 create table if not exists public.walkthrough_courses (id uuid primary key default gen_random_uuid(), version int default 1, status text, is_mandatory boolean, audience text, updated_at timestamptz default now());
 create table if not exists public.walkthrough_enrollments (user_id uuid, course_id uuid, course_version int, completed_at timestamptz);
 grant select on public.specialties, public.walkthrough_courses, public.walkthrough_enrollments to authenticated;
+
+-- Learner read path, mirrored from migrations/20261015050659_school_display_labels_and_program_tracks.sql so the
+-- learner's My Cases list can embed the assigned room (the base fixture only carries the admin rooms policy).
+alter table public.student_room_assignments alter column learner_program set default 'medical';
+update public.profiles set learner_program = 'medical' where role in ('student', 'test_user') and learner_program is null;
+update public.student_room_assignments set learner_program = 'medical' where learner_program is null;
+drop policy if exists "Students view assigned rooms" on public.rooms;
+create policy "Students view assigned rooms"
+on public.rooms for select
+to authenticated
+using (
+  exists (
+    select 1
+    from public.student_room_assignments assignment
+    join public.profiles learner on learner.id = assignment.student_id
+    where assignment.room_id = rooms.id
+      and assignment.student_id = (select auth.uid())
+      and assignment.learner_program = rooms.learner_program
+      and learner.learner_program = rooms.learner_program
+  )
+);

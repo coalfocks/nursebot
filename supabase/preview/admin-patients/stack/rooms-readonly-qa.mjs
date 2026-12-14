@@ -106,7 +106,7 @@ if (!process.argv.includes('--api-only')) {
   }
   const go = async (page, path) => { await page.goto(APP + path); };
   const heading = (page, n) => page.getByRole('heading', { name: `Room ${n}`, exact: true });
-  const expand = async (page, n) => { await heading(page, n).locator('xpath=ancestor::li[1]//button[1]').click(); };
+  const expand = async (page, n) => { await heading(page, n).locator('xpath=ancestor::li[1]').locator('button').first().click(); };
 
   await flow('adminA rooms', 'admin.a', async (page) => {
     await go(page, '/admin/rooms');
@@ -164,9 +164,13 @@ if (!process.argv.includes('--api-only')) {
     await inputs.nth(0).fill(fmt(start));
     await inputs.nth(1).fill(fmt(end));
     await page.getByRole('button', { name: /^Create 1 assignment$/ }).click();
-    await page.waitForFunction(() => /ASSIGNMENT_CREATE_CONFIRMED|Code: [A-Z_]+/.test(document.body.innerText), null, { timeout: 30000 }).catch(() => {});
+    // Wait for the insert to commit (the PENDING status text appears first), then settle so a duplicate would show.
+    for (let i = 0; i < 60 && sql(`select count(*) from public.student_room_assignments where student_id = '${STUDENT_A}' and room_id = ${SH}`) === '0'; i++) await page.waitForTimeout(500);
+    await page.getByText(/ASSIGNMENT_CREATE_CONFIRMED|Assignment creation confirmed/).first().waitFor({ timeout: 15000 }).catch(() => {});
+    await page.waitForTimeout(3000);
     const n = sql(`select count(*) from public.student_room_assignments where student_id = '${STUDENT_A}' and room_id = ${SH}`);
     check('UI assign: exactly ONE assignment created', n === '1', `rows=${n}`);
+    if (n !== '1') fs.writeFileSync('/tmp/p13-assign-debug.txt', (await page.locator('body').innerText()).slice(-3000));
     check('UI assign: row school = student/admin school', sql(`select school_id from public.student_room_assignments where student_id = '${STUDENT_A}'`) === S('a'));
   }, true);
 
