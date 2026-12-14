@@ -11,8 +11,13 @@ bundle. The only Funnel path is `/p89fm`.
 
 ## The four plots
 FHR, TOCO, maternal pulse and SpO2. The applied-support band that used to sit under SpO2 (the oxygen timeline plot) is
-removed from the learner view. The applied-oxygen readout (`Support: …`) and the Ordered/Applied list below the controls
-are kept. The Super Admin author preview still draws the band (`showSupportStrip`).
+removed from the learner view. The applied-oxygen readout (`Support: …`) and the live SpO2 trace are kept. The
+"Oxygen and oximetry timeline" block (with its Ordered/Applied list) is shown only when `allowTestOrders && oximetryEnabled`,
+so learners do not see it by default. The Super Admin author preview still draws the band (`showSupportStrip`).
+
+The top bar carries the interval key "10 s per division · 1 min bold · FHR 10 bpm/row". The FHR part only appears when the
+fetal monitor is connected. At 250-300% zoom the key truncates (the full text is in `title`) so the Full screen button stays in the bar.
+In full screen, history jumps (marks View, the page buttons, Return to live) scroll the strip back to the top.
 
 ## Preview
 - URL: https://skribert.tail12cdf0.ts.net/p89fm/
