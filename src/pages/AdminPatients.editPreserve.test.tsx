@@ -197,6 +197,8 @@ describe('Admin > Patients Read-only label on shared rows', () => {
 
   it.each(ROLES)('%s sees Read-only on shared rows only, with badge and rooms, and no actions', async (_n, profile) => {
     demo.auth.profile = profile;
+    // Server truth: owned charts are editable only for super admins (school admins get editable=false).
+    demo.rows = [listRow('owned-a', { editable: profile.role === 'super_admin' }), SHARED];
     await renderLoaded();
     const shared = rowFor('Last-ld-shared');
     expect(within(shared).getByText('Read-only')).toBeInTheDocument();

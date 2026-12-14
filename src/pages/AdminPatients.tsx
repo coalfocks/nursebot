@@ -309,7 +309,7 @@ export default function AdminPatients() {
                                 {badge}
                               </span>
                             )}
-                            {!p.editable && (
+                            {p.access === 'shared' && (
                               <span
                                 title={SHARED_READ_ONLY_TOOLTIP}
                                 aria-label={`Read-only: ${SHARED_READ_ONLY_TOOLTIP}`}
