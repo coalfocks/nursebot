@@ -5,6 +5,7 @@ import { useAuthStore } from '../stores/authStore';
 import { isSuperAdmin } from '../lib/roles';
 import { supabase } from '../lib/supabase';
 import { slugifySchoolName } from '../../supabase/functions/_shared/school-input';
+import { createSchoolViaAdminFunction, UNCONFIRMED_SCHOOL_MESSAGE } from '../lib/adminSchoolCreate';
 
 type School = { id: string; name: string; slug: string };
 type ManagedUser = {
@@ -72,16 +73,25 @@ export default function AdminUsers() {
   const submitCreateSchool = async () => {
     setSaving(true); setError(null); setNotice(null);
     try {
-      const result = await invoke({ action: 'create_school', name: schoolNameInput });
-      const createdSchool = (result as { school?: School }).school;
-      if (!createdSchool) throw new Error('School creation did not return the new school.');
+      const result = await createSchoolViaAdminFunction((name, options) => supabase.functions.invoke(name, options), schoolNameInput);
+      if (result.outcome === 'unconfirmed') {
+        // The school may exist. Close the form so it cannot be resubmitted blindly.
+        setShowCreateSchool(false);
+        setError(result.message);
+        return;
+      }
+      if (result.outcome === 'not_saved') { setError(result.message); return; }
+      const createdSchool = result.school;
       await refresh();
       setForm({ email: '', full_name: '', role: 'school_admin', school_id: createdSchool.id });
       setSchoolNameInput('');
       setShowCreateSchool(false);
       setShowInvite(true);
       setNotice(`${createdSchool.name} created. Add its school admin below.`);
-    } catch (err) { setError(err instanceof Error ? err.message : 'School creation failed.'); }
+    } catch {
+      setShowCreateSchool(false);
+      setError(UNCONFIRMED_SCHOOL_MESSAGE);
+    }
     finally { setSaving(false); }
   };
 
