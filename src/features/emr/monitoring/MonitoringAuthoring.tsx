@@ -342,7 +342,7 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
 
           <div className="rounded-md border-2 border-dashed border-amber-400 p-3">
             <p className="mb-2 text-sm font-semibold text-amber-900">Author preview: the whole stage, including events learners have not reached. Learners never see this.</p>
-            {preview ? <MonitoringChart window={preview} viewStartSec={0} viewEndSec={draft.stageDurationSec} fetal={draft.fetalChannelsEnabled} oximetry={!!activeOximetry(draft)} marks={[]} hoverSec={null} onHover={() => {}} reviewing={false} /> : <p className="text-sm text-slate-500">Fix the problems above to see the tracing.</p>}
+            {preview ? <MonitoringChart window={preview} viewStartSec={0} viewEndSec={draft.stageDurationSec} fetal={draft.fetalChannelsEnabled} oximetry={!!activeOximetry(draft)} showSupportStrip marks={[]} hoverSec={null} onHover={() => {}} reviewing={false} /> : <p className="text-sm text-slate-500">Fix the problems above to see the tracing.</p>}
           </div>
         </>
       )}

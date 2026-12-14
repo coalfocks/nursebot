@@ -141,17 +141,16 @@ describe('oximetry and oxygen support (learner)', () => {
       orders: [{ id: 'o1', atSec: 200, support: nc(2) }, { id: 'o-future', atSec: 1400, support: nc(6) }],
     },
   });
-  it('shows SpO2, the support strip and an Ordered/Applied timeline on the same clock', async () => {
+  it('shows SpO2 and the applied-support readout on the same clock, with no support strip plot and no oxygen timeline block by default', async () => {
     const { storage, clock, source } = setup(oxConfig(true), 500);
     const { container } = render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} />);
     await waitFor(() => expect(screen.getByTestId('trace-spo2').getAttribute('d')).toMatch(/^M/));
     expect(screen.getByTestId('panel-spo2')).toBeTruthy();
-    expect(screen.getAllByTestId('support-segment').map((e) => e.getAttribute('data-support'))).toEqual(['Room air', 'Nasal cannula · 2 L/min']);
+    expect(screen.queryByTestId('support-strip')).toBeNull(); expect(screen.queryByTestId('support-segment')).toBeNull();
     const readout = screen.getByTestId('oximetry-readout').textContent ?? '';
     expect(readout).toMatch(/SpO₂ \d+%/); expect(readout).toMatch(/Support: Nasal cannula · 2 L\/min/);
-    expect(screen.getAllByTestId('timeline-applied')).toHaveLength(2);
-    expect(screen.getAllByTestId('timeline-ordered')).toHaveLength(1);
-    expect(screen.getByTestId('timeline-ordered').textContent).toMatch(/Ordered/);
+    expect(screen.queryByTestId('oxygen-timeline')).toBeNull();
+    expect(container.textContent).not.toMatch(/Oxygen and oximetry timeline/);
     // nothing from the future, and no author controls
     expect(container.textContent).not.toMatch(/Non-rebreather|12 L\/min|80%|Add SpO₂ sample|Starting SpO₂|Save stage/);
   });
@@ -174,25 +173,26 @@ describe('oximetry and oxygen support (learner)', () => {
     render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} />);
     await waitFor(() => expect(screen.getByTestId('trace-spo2').getAttribute('d')).toMatch(/^M/));
     expect(screen.queryByTestId('panel-fhr')).toBeNull(); expect(screen.queryByTestId('panel-toco')).toBeNull();
-    expect(screen.getByTestId('panel-maternal')).toBeTruthy(); expect(screen.getByTestId('support-strip')).toBeTruthy();
+    expect(screen.getByTestId('panel-maternal')).toBeTruthy(); expect(screen.getByTestId('panel-spo2')).toBeTruthy();
+    expect(screen.queryByTestId('support-strip')).toBeNull(); expect(screen.getByTestId('oximetry-readout').textContent).toMatch(/Support: Nasal cannula · 2 L\/min/);
   });
   it('shows the support at the hovered point, and says unknown when support is not documented', async () => {
     const config = oxConfig(false); config.oximetry!.startSupport = { kind: 'unknown' };
     const { storage, clock, source } = setup(config, 500);
     render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} />);
     await waitFor(() => expect(screen.getByTestId('trace-spo2').getAttribute('d')).toMatch(/^M/));
-    expect(screen.getAllByTestId('support-segment').map((e) => e.getAttribute('data-support'))[0]).toBe('Support not documented');
+    expect(screen.queryByTestId('support-segment')).toBeNull();
     const svg = screen.getByTestId('monitoring-chart');
     svg.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 300, right: 1000, bottom: 300, x: 0, y: 0, toJSON() {} }) as DOMRect;
     // the view is -100..500 s across x=56..988, so x=367 is second 100 (before the applied nasal cannula at 400)
     fireEvent.mouseMove(svg, { clientX: 367, clientY: 50 });
     await waitFor(() => expect(screen.getByTestId('oximetry-readout').textContent).toMatch(/Support: Support not documented/));
   });
-  it('placing a new order adds an Ordered row only: support strip and SpO2 trace are unchanged', async () => {
+  it('placing a new order adds an Ordered row only: applied support readout and SpO2 trace are unchanged', async () => {
     const { storage, clock, source } = setup(oxConfig(true), 500);
     render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} allowTestOrders />);
     await waitFor(() => expect(screen.getByTestId('trace-spo2').getAttribute('d')).toMatch(/^M/));
-    const segments = () => screen.getAllByTestId('support-segment').map((e) => e.getAttribute('data-support'));
+    const segments = () => screen.getByTestId('oximetry-readout').textContent;
     const trace = () => screen.getByTestId('trace-spo2').getAttribute('d');
     const beforeSegments = segments(); const beforeTrace = trace(); const beforeApplied = screen.getAllByTestId('timeline-applied').length;
     fireEvent.change(screen.getByLabelText(/^Device/), { target: { value: 'non_rebreather' } });
@@ -207,13 +207,52 @@ describe('oximetry and oxygen support (learner)', () => {
   it('does not show the test-order form to learners by default, or any oximetry when the stage has none', async () => {
     const withOx = setup(oxConfig(true), 500);
     const { unmount } = render(<EmrMonitoringTab attemptId="att" source={withOx.source} clock={withOx.clock} storage={withOx.storage} tickMs={50} />);
-    await screen.findByTestId('oxygen-timeline');
+    await screen.findByTestId('oximetry-readout');
     expect(screen.queryByRole('button', { name: 'Place order' })).toBeNull();
+    expect(screen.queryByTestId('oxygen-timeline')).toBeNull();
     unmount();
     const without = setup(defaultConfig(), 500);
     render(<EmrMonitoringTab attemptId="att" source={without.source} clock={without.clock} storage={without.storage} tickMs={50} />);
     await screen.findByTestId('monitoring-chart');
     expect(screen.queryByTestId('panel-spo2')).toBeNull(); expect(screen.queryByTestId('oxygen-timeline')).toBeNull(); expect(screen.queryByTestId('support-strip')).toBeNull();
+  });
+});
+
+describe('oxygen timeline gate: allowTestOrders && oximetryEnabled', () => {
+  const nc2 = { kind: 'device' as const, device: 'nasal_cannula' as const, flowLpm: 2, fio2Pct: null };
+  const ox = () => defaultConfig({ oximetry: { startSpo2: 98, startSupport: { kind: 'room_air' }, points: [{ id: 'p1', atSec: 300, spo2: 92 }], supportChanges: [{ id: 'a1', atSec: 400, support: nc2 }], orders: [{ id: 'o1', atSec: 200, support: nc2 }] } });
+  const cases: [string, boolean, boolean, boolean][] = [
+    ['learner default (no test orders), oximetry on', false, true, false],
+    ['test orders allowed, oximetry on', true, true, true],
+    ['test orders allowed, oximetry off', true, false, false],
+    ['learner default, oximetry off', false, false, false],
+  ];
+  it.each(cases)('%s', async (_name, allow, oxOn, shown) => {
+    const { storage, clock, source } = setup(oxOn ? ox() : defaultConfig(), 500);
+    const { container } = render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} allowTestOrders={allow} />);
+    await waitFor(() => expect(screen.getByTestId('trace-maternal').getAttribute('d')).toMatch(/^M/));
+    expect(!!screen.queryByTestId('oxygen-timeline')).toBe(shown);
+    expect(/Oxygen and oximetry timeline/.test(container.textContent ?? '')).toBe(shown);
+    if (shown) { expect(screen.getAllByTestId('timeline-applied')).toHaveLength(2); expect(screen.getAllByTestId('timeline-ordered')).toHaveLength(1); }
+    if (oxOn) { expect(screen.getByTestId('panel-spo2')).toBeTruthy(); expect(screen.getByTestId('oximetry-readout').textContent).toMatch(/Support: Nasal cannula · 2 L\/min/); }
+  });
+});
+
+describe('interval key in the monitor top bar', () => {
+  it('says FHR 10 bpm/row only when the fetal monitor is connected', async () => {
+    const fetal = setup(defaultConfig(), 300);
+    const { unmount } = render(<EmrMonitoringTab attemptId="att" source={fetal.source} clock={fetal.clock} storage={fetal.storage} tickMs={50} />);
+    await screen.findByTestId('panel-fhr');
+    const key = screen.getByTestId('interval-key');
+    expect(key.textContent).toBe('10 s per division · 1 min bold · FHR 10 bpm/row');
+    expect(screen.getByTestId('monitor-header').contains(key)).toBe(true);
+    unmount();
+    const off = setup(defaultConfig({ fetalChannelsEnabled: false, contractions: null }), 300);
+    render(<EmrMonitoringTab attemptId="att" source={off.source} clock={off.clock} storage={off.storage} tickMs={50} />);
+    await screen.findByTestId('panel-maternal');
+    expect(screen.queryByTestId('panel-fhr')).toBeNull();
+    expect(screen.getByTestId('interval-key').textContent).toBe('10 s per division · 1 min bold');
+    expect(screen.getByTestId('monitor-header').contains(screen.getByTestId('interval-key'))).toBe(true);
   });
 });
 
@@ -251,8 +290,10 @@ describe('fetal strip start (learner)', () => {
     expect(screen.getByTestId('active-channels').textContent).toMatch(/Fetal heart rate, External TOCO, Maternal pulse/);
     // The panels move down when the fetal strips appear, so compare the shape of each line (y relative to its first point), not absolute y.
     const shape = (d: string | null) => { const ys = [...(d ?? '').matchAll(/[ML]([\d.]+) ([\d.]+)/g)].map((m) => Number(m[2])); return ys.map((y) => Math.round((y - ys[0]) * 10) / 10); };
-    expect(shape(screen.getByTestId('trace-maternal').getAttribute('d'))).toEqual(shape(maternalBefore));
-    expect(shape(screen.getByTestId('trace-spo2').getAttribute('d'))).toEqual(shape(spo2Before));
+    // within 0.1 px: the path is written with 1-decimal coordinates, so an x.x5 tie can round either way after the shift
+    const sameShape = (a: number[], b: number[]) => { expect(a.length).toBe(b.length); a.forEach((v, i) => expect(Math.abs(v - b[i])).toBeLessThanOrEqual(0.1 + 1e-9)); };
+    sameShape(shape(screen.getByTestId('trace-maternal').getAttribute('d')), shape(maternalBefore));
+    sameShape(shape(screen.getByTestId('trace-spo2').getAttribute('d')), shape(spo2Before));
     expect(screen.getByTestId('attempt-clock').textContent).toBe(clockBefore);
     expect(clock.elapsedSec()).toBeGreaterThanOrEqual(600); expect(ui.container.textContent).not.toMatch(/hidden|prolonged/i);
   });
