@@ -18,6 +18,14 @@ so learners do not see it by default. The Super Admin author preview still draws
 The top bar carries the interval key "10 s per division · 1 min bold · FHR 10 bpm/row". The FHR part only appears when the
 fetal monitor is connected. At 250-300% zoom the key truncates (the full text is in `title`) so the Full screen button stays in the bar.
 In full screen, history jumps (marks View, the page buttons, Return to live) scroll the strip back to the top.
+In full screen while reviewing history the bar compacts (badge "Review", the clock keeps "Attempt time" only for screen readers
+and in `title`, tighter gaps, "End of trace" for an ended trace) so the WHOLE key fits next to Return to live and Exit full screen at
+731x411. Below ~700 px wide (250%+ zoom) it may still truncate.
+
+Short viewports: the learner patient banner (`src/features/emr/learnerPatientBanner.ts`) is sticky at normal heights but
+scrolls away at viewport height <= 524 CSS px (the monitor small-stack threshold: 490 px stack + 34 px bar), so it never
+covers the tab strip or the Full screen button. ui-qa.mjs checks this with real mouse clicks (page.mouse.click at the element
+centre plus elementFromPoint) after scrolling and after Exit full screen, at 731x411, 1280x720 and 512x288.
 
 ## Preview
 - URL: https://skribert.tail12cdf0.ts.net/p89fm/
