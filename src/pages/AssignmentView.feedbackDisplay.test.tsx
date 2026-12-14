@@ -60,6 +60,18 @@ describe('AssignmentView feedback display', () => {
     expect(screen.queryByText(/feedback is ready|Feedback ready/)).toBeNull();
   });
 
+  it('print: the feedback card is kept (explanation prints), its buttons are not', async () => {
+    state.row = { ...base, feedback_status: 'completed', communication_score: null, mdm_score: null, technical_incomplete: true, feedback_debrief: { reason: 'no_learner_activity' } };
+    const { container } = await mount();
+    const aside = container.querySelector('aside[aria-label="Case feedback"]') as HTMLElement;
+    expect(aside.getAttribute('data-print')).toBe('keep');
+    expect(aside.textContent).toContain('No learner actions were recorded after the first nurse page');
+    for (const button of Array.from(aside.querySelectorAll('button'))) expect(button.className).toContain('print:hidden');
+    // the global print rule that keeps it (nav/aside are otherwise hidden in print)
+    const css = (await import('node:fs')).readFileSync(`${process.cwd()}/src/index.css`, 'utf8');
+    expect(css).toMatch(/@media print[\s\S]*aside\[data-print="keep"\]\s*\{\s*display:\s*block !important;/);
+  });
+
   it('a refused retry (403) shows the specific message, and still does after a reload', async () => {
     state.row = { ...failedRow };
     state.retry = async () => { throw new FeedbackRequestError('You are not authorized to generate feedback for this assignment.', 403); };

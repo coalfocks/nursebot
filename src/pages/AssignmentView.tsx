@@ -303,7 +303,7 @@ export default function AssignmentView() {
         </div>
 
         {showSidebar && (
-          <aside aria-label="Case feedback" className="max-h-[40%] shrink-0 space-y-4 overflow-y-auto px-2 pb-2 sm:px-0 lg:max-h-none lg:min-h-0">
+          <aside aria-label="Case feedback" data-print="keep" className="max-h-[40%] shrink-0 space-y-4 overflow-y-auto px-2 pb-2 sm:px-0 lg:max-h-none lg:min-h-0 print:max-h-none print:overflow-visible">
             {/* Show feedback sidebar when completed */}
             <FeedbackSidebar assignment={assignment} onRetryFeedback={retryFeedback} retryingFeedback={retryingFeedback} retryDenied={!retryingFeedback && isDeniedRetryCurrent(user?.id, assignment)} />
           </aside>

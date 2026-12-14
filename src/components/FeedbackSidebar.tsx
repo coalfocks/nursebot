@@ -179,7 +179,7 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback,
           </p>
         </div>
         {onRetryFeedback && (
-          <button type="button" onClick={onRetryFeedback} disabled={retryingFeedback} className="mt-4 w-full rounded-md border border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50">
+          <button type="button" onClick={onRetryFeedback} disabled={retryingFeedback} className="mt-4 w-full rounded-md border border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 print:hidden">
             {retryingFeedback ? 'Retrying feedback…' : 'Retry feedback generation'}
           </button>
         )}
@@ -202,7 +202,7 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback,
         <button
           type="button"
           onClick={() => { window.location.href = `/assignment/${assignment.id}/feedback`; }}
-          className="w-full rounded-md border border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50"
+          className="w-full rounded-md border border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 print:hidden"
         >
           View full review
         </button>
@@ -226,7 +226,7 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback,
               <p className="text-sm text-red-600">Something went wrong generating feedback</p>
             )}
             {onRetryFeedback && (
-              <button type="button" onClick={onRetryFeedback} disabled={retryingFeedback} className="mt-4 w-full rounded-md border border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50">
+              <button type="button" onClick={onRetryFeedback} disabled={retryingFeedback} className="mt-4 w-full rounded-md border border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 print:hidden">
                 {retryingFeedback ? 'Retrying feedback…' : 'Retry feedback generation'}
               </button>
             )}
@@ -249,7 +249,7 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback,
       <button
         type="button"
         onClick={() => { window.location.href = `/assignment/${assignment.id}/feedback`; }}
-        className="w-full rounded-md bg-blue-700 px-3 py-2 text-sm font-medium text-white hover:bg-blue-800"
+        className="w-full rounded-md bg-blue-700 px-3 py-2 text-sm font-medium text-white hover:bg-blue-800 print:hidden"
       >
         Review your feedback
       </button>
