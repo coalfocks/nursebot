@@ -529,7 +529,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
           {resolvedWeight === 'loading' ? 'Loading…' : describeWeightSource(resolvedWeight)}
         </p>
         {weightUnavailable && (
-          <Button data-testid="vitals-weight-retry" variant="outline" size="sm" className="mt-2" onClick={retryVitalsRead}>
+          <Button data-testid="vitals-weight-retry" aria-label="Retry loading weight" variant="outline" size="sm" className="mt-2" onClick={retryVitalsRead}>
             Retry
           </Button>
         )}
@@ -606,7 +606,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
       {vitalsLoadFailed && !isLoadingVitals && (
         <div data-testid="vitals-load-error" role="alert" className="flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm">
           <span>Vitals could not be loaded. The values shown may be incomplete.</span>
-          <Button data-testid="vitals-load-retry" variant="outline" size="sm" onClick={retryVitalsRead}>
+          <Button data-testid="vitals-load-retry" aria-label="Retry loading vitals" variant="outline" size="sm" onClick={retryVitalsRead}>
             Retry
           </Button>
         </div>

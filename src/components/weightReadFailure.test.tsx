@@ -70,7 +70,7 @@ describe('learner banner weight', () => {
   it('failed vitals read: Unavailable (not the stale 16.2 kg record), Retry recovers the current 12 kg', async () => {
     server.down = true;
     render(<Banner chart={P402} assignmentId={FRESH_402} />);
-    await waitFor(() => expect(bannerWeight()).toContain('Unavailable'));
+    await waitFor(() => expect(bannerWeight()).toBe('Unavailable'));
     expect(bannerWeight()).not.toContain('16.2');
     expect(bannerWeight()).not.toMatch(/Not recorded|N\/A/);
     server.down = false;

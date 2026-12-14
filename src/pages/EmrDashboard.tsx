@@ -845,6 +845,7 @@ export default function EmrDashboard() {
                   <button
                     type="button"
                     data-testid="emr-header-weight-retry"
+                    aria-label="Retry loading weight"
                     onClick={retryHeaderWeight}
                     className={`rounded px-1 text-xs font-semibold underline underline-offset-2 ${showAdminLayout ? 'text-primary hover:bg-muted' : 'text-white hover:bg-white/10'}`}
                   >

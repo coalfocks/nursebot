@@ -32,6 +32,7 @@ function Fact({
   hideWhenCompact = false,
   compact = false,
   valueTestId,
+  after,
 }: {
   label: string;
   children: ReactNode;
@@ -42,11 +43,14 @@ function Fact({
   hideWhenCompact?: boolean;
   compact?: boolean;
   valueTestId?: string;
+  /** Rendered after the value (outside it), e.g. a Retry action. */
+  after?: ReactNode;
 }) {
   return (
     <div className={`${hideWhenCompact && compact ? 'hidden' : 'flex'} min-w-0 items-baseline gap-1`}>
       <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-300">{label}</dt>
       <dd data-testid={valueTestId} className={`truncate text-sm ${emphasis ? 'font-semibold text-amber-200' : muted ? 'italic text-slate-300' : 'text-white'}`}>{children}</dd>
+      {after}
     </div>
   );
 }
@@ -117,18 +121,21 @@ export function CasePatientBanner({ roomNumber, statusBadge, caseContext, patien
                 hideWhenCompact
                 compact={compact}
                 valueTestId="banner-weight"
+                after={
+                  !weightLoading && resolvedWeight?.status === 'unavailable' && onRetryWeight ? (
+                    <button
+                      type="button"
+                      data-testid="banner-weight-retry"
+                      onClick={onRetryWeight}
+                      aria-label="Retry loading weight"
+                      className="shrink-0 rounded px-1 text-xs font-semibold text-white underline underline-offset-2 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                    >
+                      Retry
+                    </button>
+                  ) : undefined
+                }
               >
                 {weightLoading ? '…' : formatResolvedWeight(resolvedWeight)}
-                {resolvedWeight?.status === 'unavailable' && onRetryWeight && (
-                  <button
-                    type="button"
-                    data-testid="banner-weight-retry"
-                    onClick={onRetryWeight}
-                    className="ml-1.5 rounded px-1 text-xs font-semibold not-italic text-white underline underline-offset-2 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-                  >
-                    Retry
-                  </button>
-                )}
               </Fact>
             )}
           </dl>
