@@ -5,3 +5,4 @@ D=$(cd "$(dirname "$0")" && pwd)
 docker exec -i hdr-db psql -q -v ON_ERROR_STOP=1 -U postgres < "$D/reset.sql" 2> /dev/null
 docker exec -i hdr-db psql -q -v ON_ERROR_STOP=1 -U postgres -1 < "$D/seed.sql"
 docker exec -i hdr-db psql -q -v ON_ERROR_STOP=1 -U postgres -1 < "$D/seed-new-attempts.sql"
+docker exec -i hdr-db psql -q -v ON_ERROR_STOP=1 -U postgres -1 < "$D/seed-casebuilder.sql"

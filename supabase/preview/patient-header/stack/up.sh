@@ -32,7 +32,8 @@ if ! docker inspect hdr-db > /dev/null 2>&1; then
   sleep 2
   docker exec -i hdr-db psql -q -v ON_ERROR_STOP=1 -U postgres -v dbpass="$(cat "$B/dbpass")" < "$P/stack/init.sql"
   for f in "$P/base-schema.generated.sql" "$P/standins.sql" "$R/supabase/migrations/20261120090000_case_started_at.sql" \
-           "$R/supabase/migrations/20261213040000_emr_vitals_flowsheet.sql"; do
+           "$R/supabase/migrations/20261213040000_emr_vitals_flowsheet.sql" "$P/standins-fullsave.sql" \
+           "$R/supabase/migrations/20261015193000_relative_hour_baseline_timeline.sql"; do
     docker exec -i hdr-db psql -q -v ON_ERROR_STOP=1 -U postgres -1 < "$f" > /dev/null
   done
   docker exec -i hdr-db psql -q -v ON_ERROR_STOP=1 -U postgres -c "notify pgrst, 'reload schema'" > /dev/null
