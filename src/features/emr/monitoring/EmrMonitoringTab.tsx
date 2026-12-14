@@ -117,6 +117,8 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
   const fetalActive = fetalConnectedAt != null;
   const activeChannels = [...(fetalActive ? ['Fetal heart rate', 'External TOCO'] : []), 'Maternal pulse', ...(meta.oximetryEnabled ? ['SpO₂ with oxygen support'] : [])];
   const sliderMin = Math.min(VIEW_WINDOW_SEC, liveEnd);
+  // Interval key for the top bar. The FHR part only when the fetal monitor is connected (FHR is drawn).
+  const intervalKey = fetalActive ? '10 s per division · 1 min bold · FHR 10 bpm/row' : '10 s per division · 1 min bold';
 
   const statusNotes = (
     <>
@@ -132,14 +134,14 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
   return (
     <section ref={sectionRef} className={fullScreen ? 'fixed inset-0 z-[100] overflow-y-auto bg-white' : 'space-y-3'} aria-label="Monitoring" data-testid="monitoring-section" data-fullscreen={fullScreen ? 'true' : 'false'} role={fullScreen ? 'dialog' : undefined} aria-modal={fullScreen ? true : undefined}>
       <div className={fullScreen ? 'flex h-[34px] items-center justify-between gap-2 overflow-hidden border-b border-slate-200 px-2' : 'flex flex-wrap items-center justify-between gap-2'} data-testid="monitor-header">
-        <div className="flex items-center gap-3">
-          <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${reviewing ? 'bg-amber-100 text-amber-900' : ended ? 'bg-slate-200 text-slate-800' : 'bg-green-100 text-green-800'}`} data-testid="live-badge">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${reviewing ? 'bg-amber-100 text-amber-900' : ended ? 'bg-slate-200 text-slate-800' : 'bg-green-100 text-green-800'}`} data-testid="live-badge">
             <span className={`h-2 w-2 rounded-full ${reviewing ? 'bg-amber-500' : ended ? 'bg-slate-500' : 'animate-pulse bg-green-600'}`} />{reviewing ? 'Reviewing history' : completedCase ? 'Case completed' : ended ? 'Trace ended' : 'Live'}
           </span>
-          <span className="text-sm text-slate-700" data-testid="attempt-clock">Attempt time <strong className="tabular-nums">{formatElapsed(nowSec)}</strong></span>
-          <span className="whitespace-nowrap text-xs text-slate-600" data-testid="interval-key">{fetalActive ? '10 s per division · 1 min bold · FHR 10 bpm/row' : '10 s per division · 1 min bold'}</span>
+          <span className="shrink-0 whitespace-nowrap text-sm text-slate-700" data-testid="attempt-clock">Attempt time <strong className="tabular-nums">{formatElapsed(nowSec)}</strong></span>
+          <span className="min-w-0 truncate text-xs text-slate-600" data-testid="interval-key" title={intervalKey}>{intervalKey}</span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           {reviewing && (
             <button type="button" onClick={goLive} className={`rounded-md bg-green-600 font-medium text-white hover:bg-green-700 ${fullScreen ? 'px-2 py-0.5 text-xs' : 'px-3 py-1.5 text-sm'}`}>{ended ? 'Return to end of trace' : 'Return to live'}</button>
           )}

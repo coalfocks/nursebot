@@ -65,6 +65,19 @@ const measure = (page, full) => page.evaluate((full) => {
     docScrollW: document.documentElement.scrollWidth, supportStrip: !!document.querySelector('[data-testid="support-strip"]'),
     readout: document.querySelector('[data-testid="oximetry-readout"]')?.textContent ?? null,
     oxygenTimelineList: !!document.querySelector('[data-testid="oxygen-timeline"]'),
+    oxygenTimelineText: document.body.innerText.includes('Oxygen and oximetry timeline'),
+    fhrLabels: [...document.querySelectorAll('[data-testid="scale-fhr"] [data-testid="scale-label"]')].map((t) => Number(t.textContent)),
+    intervalKey: (() => {
+      const k = document.querySelector('[data-testid="interval-key"]'); const h = document.querySelector('[data-testid="monitor-header"]');
+      if (!k) return null;
+      // inline the measurement above scrolled the chart bottom into view; bring the header back on screen first
+      if (!full) h.scrollIntoView({ block: 'center' });
+      const kb = k.getBoundingClientRect(); const hb = h.getBoundingClientRect();
+      const hit = document.elementFromPoint(kb.left + kb.width / 2, kb.top + kb.height / 2);
+      const btn = document.querySelector('[data-testid="monitor-fullscreen-toggle"]').getBoundingClientRect();
+      return { text: k.textContent, title: k.title, truncated: k.scrollWidth > k.clientWidth + 1, toggleOnScreen: btn.left >= 0 && btn.right <= innerWidth && btn.right <= hb.right + 1, inHeader: h.contains(k), clipped: kb.right > hb.right + 1 || kb.left < hb.left - 1 || kb.bottom > hb.bottom + 1 || kb.top < hb.top - 1,
+        onScreen: kb.width > 0 && kb.top >= 0 && kb.bottom <= innerHeight && kb.left >= 0 && kb.right <= innerWidth, hit: !!hit && k.contains(hit) };
+    })(),
     review: ['« 5 min', '‹ 1 min', '1 min ›', '5 min »'].every((n) => [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === n)) && !!document.querySelector('input[aria-label="Scroll tracing"]'),
     marks: !!document.querySelector('#mark-label') && [...document.querySelectorAll('button')].some((b) => /Mark current time/.test(b.textContent)),
     header: document.querySelector('[data-testid="monitor-header"]').getBoundingClientRect().height };
@@ -101,6 +114,14 @@ try {
     check(`${tag} FHR ticks every 10 bpm, TOCO 0-100 scale`, JSON.stringify(m.fhrTicks) === JSON.stringify([60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 210]) && m.tocoLabels.join() === '0,25,50,75,100');
     check(`${tag} oxygen timeline plot removed, applied-oxygen readout kept`, !m.supportStrip && /Support: /.test(m.readout ?? ''), m.readout);
     check(`${tag} review controls and time marks kept`, m.review && m.marks);
+    check(`${tag} 16 FHR numbers (60..210 every 10 bpm)`, JSON.stringify(m.fhrLabels) === JSON.stringify([60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 210]), `${m.fhrLabels.length}`);
+    const KEY = '10 s per division · 1 min bold · FHR 10 bpm/row';
+    const k = m.intervalKey;
+    const keyOk = k?.text === KEY && k.title === KEY && k.inHeader && !k.clipped && k.onScreen && k.hit && k.toggleOnScreen;
+    // up to 175% zoom (731 px wide) the whole key is shown; at 250-300% it may truncate with an ellipsis (full text in title) so the Full screen button stays reachable
+    if (c.w >= 731) check(`${tag} interval key fully visible in the header`, keyOk && !k.truncated, JSON.stringify(k));
+    else check(`${tag} interval key in the header (may truncate), Full screen button still on screen`, keyOk, JSON.stringify(k));
+    check(`${tag} no 'Oxygen and oximetry timeline' block for the learner`, !m.oxygenTimelineText && !m.oxygenTimelineList);
     }
     await ctx.close();
   }
@@ -116,6 +137,28 @@ try {
     await page.screenshot({ path: path.join(outDir, 'laptop-1280x720-fullpage.png'), fullPage: true });
     await ctx.close();
   }
+  // Full screen at 175% zoom (731x411): scroll down to the marks, View / page back / Return to live each bring the strip back to the top.
+  {
+    const { ctx, page } = await login('learner.a', { width: 731, height: 411 }, 1.75);
+    await openMonitoring(page, ATT_A, ROOM);
+    await page.getByRole('button', { name: /Mark current time/ }).evaluate((el) => el.click());
+    await page.getByTestId('monitor-fullscreen-toggle').evaluate((el) => el.click()); await page.waitForTimeout(300);
+    const sec = page.getByTestId('monitoring-section');
+    const down = () => sec.evaluate((el) => { el.scrollTop = el.scrollHeight; return el.scrollTop; });
+    const after = async (locator, label) => {
+      const before = await down();
+      // click in place (no scrollIntoView, which would itself move the scroller)
+      await locator.evaluate((el) => el.click()); await page.waitForTimeout(250);
+      const st = await sec.evaluate((el) => el.scrollTop);
+      const svgTop = await page.getByTestId('monitoring-chart').evaluate((el) => el.getBoundingClientRect().top);
+      check(`[zoom175 fullscreen] ${label} brings the strip back to the top`, before > 0 && st === 0 && Math.abs(svgTop - 34) <= 1, `scrolled ${before} -> ${st}, svg.top ${svgTop}`);
+    };
+    await after(page.getByRole('button', { name: 'View' }).first(), 'marks View');
+    await after(page.getByRole('button', { name: '‹ 1 min' }), 'page back 1 min');
+    await after(page.getByRole('button', { name: /Return to (live|end of trace)/ }), 'Return to live');
+    await page.screenshot({ path: path.join(outDir, 'zoom175-731x411-fullscreen-after-jump.png') });
+    await ctx.close();
+  }
   // Postpartum room (fetal off): maternal + SpO2 only, still no support plot.
   {
     const { ctx, page } = await login('learner.a');
@@ -123,6 +166,8 @@ try {
     const keys = await page.evaluate(() => [...document.querySelectorAll('g[data-testid^="panel-"][data-top]')].map((g) => g.getAttribute('data-testid')));
     check('postpartum room shows maternal + SpO2 only', JSON.stringify(keys) === JSON.stringify(['panel-maternal', 'panel-spo2']), keys.join());
     check('postpartum room has no support plot', await page.getByTestId('support-strip').count() === 0);
+    check('postpartum interval key has no FHR part', (await page.getByTestId('interval-key').textContent()) === '10 s per division · 1 min bold');
+    check('postpartum: no oxygen timeline block, readout kept', !(await page.evaluate(() => document.body.innerText.includes('Oxygen and oximetry timeline'))) && /Support: /.test(await page.getByTestId('oximetry-readout').textContent()));
     await page.screenshot({ path: path.join(outDir, 'postpartum-1280x720.png') });
     await ctx.close();
   }
