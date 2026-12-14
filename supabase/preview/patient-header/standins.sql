@@ -47,3 +47,9 @@ create table if not exists public.walkthrough_courses (id uuid primary key defau
   status text not null default 'draft', is_mandatory boolean not null default false, audience text not null default 'student', updated_at timestamptz not null default now());
 create table if not exists public.walkthrough_enrollments (user_id uuid not null, course_id uuid not null, course_version integer not null, completed_at timestamptz);
 grant select on public.walkthrough_courses, public.walkthrough_enrollments to anon, authenticated;
+-- Room Management embeds patients via the production FK name (patients!patients_room_id_fkey).
+do $$ begin
+  if exists (select 1 from pg_constraint where conname = 'patients_room_id_fk0' and conrelid = 'public.patients'::regclass) then
+    alter table public.patients rename constraint patients_room_id_fk0 to patients_room_id_fkey;
+  end if;
+end $$;
