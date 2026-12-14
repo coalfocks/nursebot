@@ -252,8 +252,10 @@ describe('fetal strip start (learner)', () => {
     expect(screen.getByTestId('active-channels').textContent).toMatch(/Fetal heart rate, External TOCO, Maternal pulse/);
     // The panels move down when the fetal strips appear, so compare the shape of each line (y relative to its first point), not absolute y.
     const shape = (d: string | null) => { const ys = [...(d ?? '').matchAll(/[ML]([\d.]+) ([\d.]+)/g)].map((m) => Number(m[2])); return ys.map((y) => Math.round((y - ys[0]) * 10) / 10); };
-    expect(shape(screen.getByTestId('trace-maternal').getAttribute('d'))).toEqual(shape(maternalBefore));
-    expect(shape(screen.getByTestId('trace-spo2').getAttribute('d'))).toEqual(shape(spo2Before));
+    // within 0.1 px: the path is written with 1-decimal coordinates, so an x.x5 tie can round either way after the shift
+    const sameShape = (a: number[], b: number[]) => { expect(a.length).toBe(b.length); a.forEach((v, i) => expect(Math.abs(v - b[i])).toBeLessThanOrEqual(0.1 + 1e-9)); };
+    sameShape(shape(screen.getByTestId('trace-maternal').getAttribute('d')), shape(maternalBefore));
+    sameShape(shape(screen.getByTestId('trace-spo2').getAttribute('d')), shape(spo2Before));
     expect(screen.getByTestId('attempt-clock').textContent).toBe(clockBefore);
     expect(clock.elapsedSec()).toBeGreaterThanOrEqual(600); expect(ui.container.textContent).not.toMatch(/hidden|prolonged/i);
   });

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { MonitoringChart, VIEW_WINDOW_SEC } from './MonitoringChart';
-import { gridSeconds, plotStackHeight } from './chartLayout';
+import { FHR_LABEL_FONT_PX, gridSeconds, plotStackHeight } from './chartLayout';
 import EmrMonitoringTab from './EmrMonitoringTab';
 import { FIXTURE_VIEW, fixtureConfig, fixtureWindow } from './chartSeriesFixture';
 import { createLocalLearnerSource } from './engine';
@@ -101,20 +101,53 @@ describe('learner fetal monitor layout: labels and scales', () => {
     expect(screen.getByTestId('axis-title-maternal').textContent).toMatch(/bpm/);
     expect(screen.getByTestId('axis-title-spo2').textContent).toMatch(/%/);
   });
-  it('keeps every 10 bpm tick on a short stack, numbering every 30 bpm when 10 bpm rows are too tight to read', () => {
-    render(chart({ stackHeightPx: 300 }));
-    expect(within(screen.getByTestId('scale-fhr')).getAllByTestId('scale-tick')).toHaveLength(16);
-    expect(within(screen.getByTestId('scale-fhr')).getAllByTestId('scale-label').map((t) => Number(t.textContent))).toEqual([60, 90, 120, 150, 180, 210]);
+});
+
+const FHR_ALL = [60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 210];
+describe('learner fetal monitor layout: every 10 bpm FHR number stays visible (Connor QA, no thinning)', () => {
+  it.each([[1280, 720, 1200, 490], [731, 411, 680, 377], [427, 240, 400, 377]])('at %ix%i: exactly 16 FHR numbers 60-210, 9 px, no overlap, inside the chart', async (_vw, vh, cw, stack) => {
+    setViewport(cw, vh);
+    render(chart());
+    const svg = screen.getByTestId('monitoring-chart');
+    await waitFor(() => expect(svg.getAttribute('viewBox')).toBe(`0 0 ${cw} ${stack}`));
+    const labels = within(screen.getByTestId('scale-fhr')).getAllByTestId('scale-label');
+    expect(labels).toHaveLength(16);
+    const values = labels.map((t) => Number(t.textContent)).sort((a, b) => a - b);
+    expect(values).toEqual(FHR_ALL);
+    labels.forEach((t) => { expect(num(t, 'font-size')).toBe(FHR_LABEL_FONT_PX); expect(t.getAttribute('data-value')).toBe(t.textContent); });
+    // no overlap: baselines at least one font size apart (10 px rows at the smallest stack)
+    const ys = labels.map((t) => num(t, 'y')).sort((a, b) => a - b);
+    ys.slice(1).forEach((y, i) => expect(y - ys[i]).toBeGreaterThanOrEqual(FHR_LABEL_FONT_PX + 1 - 1e-6));
+    // no clipping: every number (cap height ~ font size above the baseline) is inside the SVG and right of the axis title
+    ys.forEach((y) => { expect(y - FHR_LABEL_FONT_PX).toBeGreaterThanOrEqual(0); expect(y).toBeLessThanOrEqual(stack); });
+    labels.forEach((t) => { expect(t.getAttribute('text-anchor')).toBe('end'); expect(num(t, 'x') - 3 * FHR_LABEL_FONT_PX * 0.6).toBeGreaterThan(16); });
+  });
+  it('matches Connor\'s verified heights: 377 px stack -> FHR 150 / TOCO 52 / pulse 36 / SpO2 36; 490 px stack scales the same shares', () => {
+    const heights = (stack: number) => { const { unmount } = render(chart({ stackHeightPx: stack })); const h = CHANNELS.map((k) => num(screen.getByTestId(`panel-${k}`), 'data-height')); unmount(); return h; };
+    expect(heights(377)).toEqual([150, 52, 36, 36]);
+    expect(heights(490)).toEqual([212, 73, 51, 51]);
+  });
+  it('keeps every FHR number even at high zoom (stack never shrinks below the 10 px/row floor) and keeps the 10 s interval key', () => {
+    render(chart({ stackHeightPx: plotStackHeight(200) }));
+    expect(within(screen.getByTestId('scale-fhr')).getAllByTestId('scale-label').map((t) => Number(t.textContent))).toEqual(FHR_ALL);
+    expect(num(screen.getByTestId('panel-fhr'), 'data-height') / 15).toBeGreaterThanOrEqual(10);
+    const secs = within(screen.getByTestId('vgrid-fhr')).getAllByTestId('vgrid-line').map((l) => num(l, 'data-sec'));
+    secs.slice(1).forEach((s2, i) => expect(s2 - secs[i]).toBe(10));
+  });
+  it('channel titles sit above each channel, not over the trace', () => {
+    render(chart());
+    CHANNELS.forEach((k) => expect(num(screen.getByTestId(`panel-title-${k}`), 'y')).toBeLessThan(num(screen.getByTestId(`panel-${k}`), 'data-top')));
   });
 });
 
 describe('learner fetal monitor layout: fit four channels in the viewport', () => {
-  it('sizes the stack to the viewport: 490 px at 1280x720, 377 px at 731x411, clamped 240-490', () => {
+  it('sizes the stack to the viewport: 490 px at 1280x720, 377 px at 731x411, clamped 377-490', () => {
     expect(plotStackHeight(720)).toBe(490);
     expect(plotStackHeight(411)).toBe(377);
     expect(plotStackHeight(1080)).toBe(490);
-    expect(plotStackHeight(300)).toBe(266);
-    expect(plotStackHeight(120)).toBe(240);
+    expect(plotStackHeight(450)).toBe(416);
+    expect(plotStackHeight(300)).toBe(377);
+    expect(plotStackHeight(120)).toBe(377);
   });
   it.each([[1280, 720, 1200, 490], [731, 411, 680, 377]])('at %ix%i the rendered four-channel stack is %i wide and fits (height %i)', async (_vw, vh, cw, expected) => {
     setViewport(cw, vh);
@@ -124,7 +157,7 @@ describe('learner fetal monitor layout: fit four channels in the viewport', () =
     expect(num(svg, 'height')).toBe(expected);
     expect(expected).toBeLessThanOrEqual(vh);
     const panels = CHANNELS.map((k) => screen.getByTestId(`panel-${k}`));
-    panels.forEach((p) => { expect(num(p, 'data-top')).toBeGreaterThanOrEqual(0); expect(num(p, 'data-top') + num(p, 'data-height')).toBeLessThanOrEqual(expected); expect(num(p, 'data-height')).toBeGreaterThanOrEqual(50); });
+    panels.forEach((p) => { expect(num(p, 'data-top')).toBeGreaterThanOrEqual(0); expect(num(p, 'data-top') + num(p, 'data-height')).toBeLessThanOrEqual(expected); expect(num(p, 'data-height')).toBeGreaterThanOrEqual(36); });
     // stacked top to bottom with no overlap
     panels.slice(1).forEach((p, i) => expect(num(p, 'data-top')).toBeGreaterThan(num(panels[i], 'data-top') + num(panels[i], 'data-height')));
   });
@@ -140,7 +173,7 @@ describe('learner fetal monitor layout: fit four channels in the viewport', () =
 });
 
 describe('learner fetal monitor layout: data series identity with main', () => {
-  it.each([[undefined, undefined], [1200, 490], [680, 377], [520, 266]])('plots exactly the samples main plotted (width %s, stack %s)', async (cw, h) => {
+  it.each([[undefined, undefined], [1200, 490], [680, 377], [520, 416]])('plots exactly the samples main plotted (width %s, stack %s)', async (cw, h) => {
     if (cw) setViewport(cw, (h as number) + 34);
     render(chart());
     if (cw) await waitFor(() => expect(screen.getByTestId('monitoring-chart').getAttribute('viewBox')).toBe(`0 0 ${cw} ${h}`));

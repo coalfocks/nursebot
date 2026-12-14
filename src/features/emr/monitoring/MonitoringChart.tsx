@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import type { LearnerMark, StageSamples, SupportState } from './types';
 import { formatElapsed } from './clock';
 import { supportLabel, supportShortLabel } from './oximetry';
-import { GRID_STEP_SEC, GUTTER, PANELS, RIGHT, SUPPORT_H, TOP_H, chartLayout, gridSeconds, minuteLabels, plotStackHeight, scaleTicks, type PanelKey } from './chartLayout';
+import { FHR_LABEL_FONT_PX, GRID_STEP_SEC, GUTTER, PANELS, RIGHT, SUPPORT_H, TOP_H, chartLayout, gridSeconds, minuteLabels, plotStackHeight, scaleLabels, scaleTicks, type PanelKey } from './chartLayout';
 
 export const VIEW_WINDOW_SEC = 600;
 
@@ -128,9 +128,10 @@ export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, 
           const values = win ? (win[key] as (number | null)[]) : [];
           const ticks = scaleTicks(key);
           const yFor = (v: number) => top + h - ((v - p.min) / (p.max - p.min)) * h;
-          const pxPerStep = (h * p.step) / (p.max - p.min);
-          // FHR: every 10 bpm is ticked; numbers on every tick when there is room, otherwise every 30 bpm.
-          const labelled = (v: number) => key !== 'fhr' || pxPerStep >= 11 || (v - p.min) % 30 === 0;
+          // Every tick carries its number at every stack size (FHR: all 16, 60-210); the layout keeps FHR rows >= 10 px.
+          const labelSet = new Set(scaleLabels(key));
+          const labelled = (v: number) => labelSet.has(v);
+          const labelFont = key === 'fhr' ? FHR_LABEL_FONT_PX : 9.5;
           const darkRow = (v: number) => key === 'fhr' && (v - p.min) % 30 === 0;
           return (
             <g key={key} data-testid={`panel-${key}`} data-top={top} data-height={h} data-min={p.min} data-max={p.max}>
@@ -147,12 +148,12 @@ export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, 
                   <g key={v} data-testid="scale-tick" data-value={v}>
                     <line x1={GUTTER} x2={W - RIGHT} y1={yFor(v)} y2={yFor(v)} stroke={darkRow(v) ? '#cbd5e1' : '#e2e8f0'} strokeWidth={0.75} />
                     <line x1={GUTTER - 4} x2={GUTTER} y1={yFor(v)} y2={yFor(v)} stroke="#64748b" />
-                    {labelled(v) && <text x={GUTTER - 6} y={yFor(v) + 3} fontSize={9.5} textAnchor="end" fill="#475569" data-testid="scale-label">{v}</text>}
+                    {labelled(v) && <text x={GUTTER - 6} y={yFor(v) + 3} fontSize={labelFont} textAnchor="end" fill="#475569" data-testid="scale-label" data-value={v}>{v}</text>}
                   </g>
                 ))}
               </g>
               <text transform={`translate(11 ${top + h / 2}) rotate(-90)`} fontSize={9.5} fontWeight={600} textAnchor="middle" fill="#334155" data-testid={`axis-title-${key}`}>{p.axis}</text>
-              <text x={GUTTER + 6} y={top + 12} fontSize={10.5} fontWeight={600} fill="#334155" stroke="#f8fafc" strokeWidth={3} paintOrder="stroke">{p.label} ({p.unit})</text>
+              <text x={GUTTER + 6} y={top - 6} fontSize={10.5} fontWeight={600} fill="#334155" data-testid={`panel-title-${key}`}>{p.label} ({p.unit})</text>
               {(key === 'fhr' || key === 'toco') && fetalConnectedAtSec != null && fetalConnectedAtSec > Math.max(0, viewStartSec) && (() => {
                 const x1 = x(Math.max(0, viewStartSec));
                 const x2 = x(Math.min(fetalConnectedAtSec, viewEndSec));
