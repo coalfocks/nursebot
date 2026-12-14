@@ -43,10 +43,11 @@ SQL
   for f in "$R/supabase/migrations/20250319000000_room_all_schools_access.sql" \
            "$R/supabase/migrations/20261214213000_admin_list_school_patients.sql" \
            "$R/supabase/tests/fixtures/admin-patients-seed.sql" \
-           "$R/supabase/preview/admin-patients/rooms-readonly-preview.sql" \
            "$R/supabase/tests/fixtures/rooms-readonly-schema.sql" \
+           "$R/supabase/preview/admin-patients/rooms-readonly-preview.sql" \
            "$R/supabase/preview/admin-patients/rooms-readonly-preview-seed.sql" \
-           "$R/supabase/migrations/20261214230000_rooms_super_admin_only_writes.sql"; do
+           "$R/supabase/migrations/20261214230000_rooms_super_admin_only_writes.sql" \
+           "$R/supabase/preview/admin-patients/chat-evidence-preview.sql"; do
     run -1 < "$f" > /dev/null
   done
   # Preview reads only what the Admin > Patients screen needs.
