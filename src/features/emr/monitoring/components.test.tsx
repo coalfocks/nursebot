@@ -141,7 +141,7 @@ describe('oximetry and oxygen support (learner)', () => {
       orders: [{ id: 'o1', atSec: 200, support: nc(2) }, { id: 'o-future', atSec: 1400, support: nc(6) }],
     },
   });
-  it('shows SpO2, the applied-support readout and an Ordered/Applied timeline on the same clock (no support strip plot)', async () => {
+  it('shows SpO2 and the applied-support readout on the same clock, with no support strip plot and no oxygen timeline block by default', async () => {
     const { storage, clock, source } = setup(oxConfig(true), 500);
     const { container } = render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} />);
     await waitFor(() => expect(screen.getByTestId('trace-spo2').getAttribute('d')).toMatch(/^M/));
@@ -149,9 +149,8 @@ describe('oximetry and oxygen support (learner)', () => {
     expect(screen.queryByTestId('support-strip')).toBeNull(); expect(screen.queryByTestId('support-segment')).toBeNull();
     const readout = screen.getByTestId('oximetry-readout').textContent ?? '';
     expect(readout).toMatch(/SpO₂ \d+%/); expect(readout).toMatch(/Support: Nasal cannula · 2 L\/min/);
-    expect(screen.getAllByTestId('timeline-applied')).toHaveLength(2);
-    expect(screen.getAllByTestId('timeline-ordered')).toHaveLength(1);
-    expect(screen.getByTestId('timeline-ordered').textContent).toMatch(/Ordered/);
+    expect(screen.queryByTestId('oxygen-timeline')).toBeNull();
+    expect(container.textContent).not.toMatch(/Oxygen and oximetry timeline/);
     // nothing from the future, and no author controls
     expect(container.textContent).not.toMatch(/Non-rebreather|12 L\/min|80%|Add SpO₂ sample|Starting SpO₂|Save stage/);
   });
@@ -208,13 +207,52 @@ describe('oximetry and oxygen support (learner)', () => {
   it('does not show the test-order form to learners by default, or any oximetry when the stage has none', async () => {
     const withOx = setup(oxConfig(true), 500);
     const { unmount } = render(<EmrMonitoringTab attemptId="att" source={withOx.source} clock={withOx.clock} storage={withOx.storage} tickMs={50} />);
-    await screen.findByTestId('oxygen-timeline');
+    await screen.findByTestId('oximetry-readout');
     expect(screen.queryByRole('button', { name: 'Place order' })).toBeNull();
+    expect(screen.queryByTestId('oxygen-timeline')).toBeNull();
     unmount();
     const without = setup(defaultConfig(), 500);
     render(<EmrMonitoringTab attemptId="att" source={without.source} clock={without.clock} storage={without.storage} tickMs={50} />);
     await screen.findByTestId('monitoring-chart');
     expect(screen.queryByTestId('panel-spo2')).toBeNull(); expect(screen.queryByTestId('oxygen-timeline')).toBeNull(); expect(screen.queryByTestId('support-strip')).toBeNull();
+  });
+});
+
+describe('oxygen timeline gate: allowTestOrders && oximetryEnabled', () => {
+  const nc2 = { kind: 'device' as const, device: 'nasal_cannula' as const, flowLpm: 2, fio2Pct: null };
+  const ox = () => defaultConfig({ oximetry: { startSpo2: 98, startSupport: { kind: 'room_air' }, points: [{ id: 'p1', atSec: 300, spo2: 92 }], supportChanges: [{ id: 'a1', atSec: 400, support: nc2 }], orders: [{ id: 'o1', atSec: 200, support: nc2 }] } });
+  const cases: [string, boolean, boolean, boolean][] = [
+    ['learner default (no test orders), oximetry on', false, true, false],
+    ['test orders allowed, oximetry on', true, true, true],
+    ['test orders allowed, oximetry off', true, false, false],
+    ['learner default, oximetry off', false, false, false],
+  ];
+  it.each(cases)('%s', async (_name, allow, oxOn, shown) => {
+    const { storage, clock, source } = setup(oxOn ? ox() : defaultConfig(), 500);
+    const { container } = render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={50} allowTestOrders={allow} />);
+    await waitFor(() => expect(screen.getByTestId('trace-maternal').getAttribute('d')).toMatch(/^M/));
+    expect(!!screen.queryByTestId('oxygen-timeline')).toBe(shown);
+    expect(/Oxygen and oximetry timeline/.test(container.textContent ?? '')).toBe(shown);
+    if (shown) { expect(screen.getAllByTestId('timeline-applied')).toHaveLength(2); expect(screen.getAllByTestId('timeline-ordered')).toHaveLength(1); }
+    if (oxOn) { expect(screen.getByTestId('panel-spo2')).toBeTruthy(); expect(screen.getByTestId('oximetry-readout').textContent).toMatch(/Support: Nasal cannula · 2 L\/min/); }
+  });
+});
+
+describe('interval key in the monitor top bar', () => {
+  it('says FHR 10 bpm/row only when the fetal monitor is connected', async () => {
+    const fetal = setup(defaultConfig(), 300);
+    const { unmount } = render(<EmrMonitoringTab attemptId="att" source={fetal.source} clock={fetal.clock} storage={fetal.storage} tickMs={50} />);
+    await screen.findByTestId('panel-fhr');
+    const key = screen.getByTestId('interval-key');
+    expect(key.textContent).toBe('10 s per division · 1 min bold · FHR 10 bpm/row');
+    expect(screen.getByTestId('monitor-header').contains(key)).toBe(true);
+    unmount();
+    const off = setup(defaultConfig({ fetalChannelsEnabled: false, contractions: null }), 300);
+    render(<EmrMonitoringTab attemptId="att" source={off.source} clock={off.clock} storage={off.storage} tickMs={50} />);
+    await screen.findByTestId('panel-maternal');
+    expect(screen.queryByTestId('panel-fhr')).toBeNull();
+    expect(screen.getByTestId('interval-key').textContent).toBe('10 s per division · 1 min bold');
+    expect(screen.getByTestId('monitor-header').contains(screen.getByTestId('interval-key'))).toBe(true);
   });
 });
 

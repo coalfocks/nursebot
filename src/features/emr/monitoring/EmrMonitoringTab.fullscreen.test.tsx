@@ -44,4 +44,23 @@ describe('learner monitor full-screen view', () => {
     expect(section.getAttribute('data-fullscreen')).toBe('false');
     expect(traces()).toEqual(before);
   });
+  it('brings the strip back to the top of the full-screen view after every history jump (marks View, page buttons, Return to live)', async () => {
+    mount();
+    await waitFor(() => expect(screen.getByTestId('trace-fhr').getAttribute('d')).toMatch(/^M/));
+    const section = screen.getByTestId('monitoring-section');
+    let top = 0; Object.defineProperty(section, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v; } });
+    fireEvent.click(screen.getByRole('button', { name: /Mark current time/ }));
+    // inline (not full screen) the page scroll is left alone
+    top = 400; fireEvent.click(screen.getByRole('button', { name: /1 min$/ }));
+    expect(top).toBe(400);
+    fireEvent.click(screen.getByRole('button', { name: 'Full screen' }));
+    top = 400; fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    expect(top).toBe(0);
+    top = 400; fireEvent.click(screen.getByRole('button', { name: /5 min$/ }));
+    expect(top).toBe(0);
+    expect(screen.getByTestId('live-badge').textContent).toMatch(/Reviewing history/);
+    top = 400; fireEvent.click(screen.getByRole('button', { name: 'Return to live' }));
+    expect(top).toBe(0);
+    expect(screen.getByTestId('live-badge').textContent).toMatch(/Live/);
+  });
 });

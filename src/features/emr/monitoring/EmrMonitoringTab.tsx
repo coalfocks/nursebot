@@ -80,8 +80,11 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
       .catch((e) => { if (id === request.current) setError(String(e?.message ?? e)); });
   }, [source, meta?.enabled, viewStart, viewEnd, refresh]);
 
-  const goLive = useCallback(() => setReviewEnd(null), []);
-  const scrollBy = (delta: number) => setReviewEnd(() => Math.min(liveEnd, Math.max(Math.min(VIEW_WINDOW_SEC, liveEnd), viewEnd + delta)));
+  // Full screen scrolls inside the section: after a history jump, bring the strip back into view at the top.
+  const sectionRef = useRef<HTMLElement>(null);
+  const stripToTop = useCallback(() => { if (fullScreen && sectionRef.current) sectionRef.current.scrollTop = 0; }, [fullScreen]);
+  const goLive = useCallback(() => { setReviewEnd(null); stripToTop(); }, [stripToTop]);
+  const scrollBy = (delta: number) => { setReviewEnd(() => Math.min(liveEnd, Math.max(Math.min(VIEW_WINDOW_SEC, liveEnd), viewEnd + delta))); stripToTop(); };
   const addMark = () => {
     const next = [...marks, { id: `m-${Date.now()}-${marks.length}`, atSec: nowSec, label: markLabel.trim() || `Mark ${marks.length + 1}` }];
     setMarks(next); saveMarks(attemptId, storage, next); setMarkLabel('');
@@ -92,7 +95,7 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
     setTestOrders(next); saveTestOrders(attemptId, storage, next);
   };
   const removeMark = (id: string) => { const next = marks.filter((m) => m.id !== id); setMarks(next); saveMarks(attemptId, storage, next); };
-  const jumpToMark = (m: LearnerMark) => setReviewEnd(Math.min(liveEnd, Math.max(Math.min(VIEW_WINDOW_SEC, liveEnd), m.atSec + 60)));
+  const jumpToMark = (m: LearnerMark) => { setReviewEnd(Math.min(liveEnd, Math.max(Math.min(VIEW_WINDOW_SEC, liveEnd), m.atSec + 60))); stripToTop(); };
 
   if (!meta) return <p className="text-sm text-slate-600" role="status">{error || 'Loading monitoring…'}</p>;
   if (!meta.enabled) return <p className="rounded border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">Monitoring is not used in this room.</p>;
@@ -127,13 +130,14 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
   );
 
   return (
-    <section className={fullScreen ? 'fixed inset-0 z-[100] overflow-y-auto bg-white' : 'space-y-3'} aria-label="Monitoring" data-testid="monitoring-section" data-fullscreen={fullScreen ? 'true' : 'false'} role={fullScreen ? 'dialog' : undefined} aria-modal={fullScreen ? true : undefined}>
+    <section ref={sectionRef} className={fullScreen ? 'fixed inset-0 z-[100] overflow-y-auto bg-white' : 'space-y-3'} aria-label="Monitoring" data-testid="monitoring-section" data-fullscreen={fullScreen ? 'true' : 'false'} role={fullScreen ? 'dialog' : undefined} aria-modal={fullScreen ? true : undefined}>
       <div className={fullScreen ? 'flex h-[34px] items-center justify-between gap-2 overflow-hidden border-b border-slate-200 px-2' : 'flex flex-wrap items-center justify-between gap-2'} data-testid="monitor-header">
         <div className="flex items-center gap-3">
           <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${reviewing ? 'bg-amber-100 text-amber-900' : ended ? 'bg-slate-200 text-slate-800' : 'bg-green-100 text-green-800'}`} data-testid="live-badge">
             <span className={`h-2 w-2 rounded-full ${reviewing ? 'bg-amber-500' : ended ? 'bg-slate-500' : 'animate-pulse bg-green-600'}`} />{reviewing ? 'Reviewing history' : completedCase ? 'Case completed' : ended ? 'Trace ended' : 'Live'}
           </span>
           <span className="text-sm text-slate-700" data-testid="attempt-clock">Attempt time <strong className="tabular-nums">{formatElapsed(nowSec)}</strong></span>
+          <span className="whitespace-nowrap text-xs text-slate-600" data-testid="interval-key">{fetalActive ? '10 s per division · 1 min bold · FHR 10 bpm/row' : '10 s per division · 1 min bold'}</span>
         </div>
         <div className="flex items-center gap-2">
           {reviewing && (
@@ -183,7 +187,7 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
           </ul>
         )}
       </div>
-      {meta.oximetryEnabled && <OxygenTimeline entries={timeline} onPlaceTestOrder={allowTestOrders ? placeTestOrder : undefined} />}
+      {allowTestOrders && meta.oximetryEnabled && <OxygenTimeline entries={timeline} onPlaceTestOrder={allowTestOrders ? placeTestOrder : undefined} />}
       </div>
     </section>
   );
