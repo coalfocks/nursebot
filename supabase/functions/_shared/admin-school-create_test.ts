@@ -103,7 +103,7 @@ Deno.test("LOST RESPONSE after both saves (server committed, client fetch failed
   // it resolves with status 0 and an error whose code is '' (or a network errno).
   let serverCommitted = false;
   const client = {
-    rpc: (_fn: string, _args: Record<string, unknown>) => {
+    rpc: () => {
       serverCommitted = true; // school + audit committed in one transaction server-side
       return Promise.resolve({ data: null, error: { code: "", message: "TypeError: error sending request: connection reset" }, status: 0 });
     },
