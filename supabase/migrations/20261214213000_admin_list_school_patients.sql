@@ -65,6 +65,27 @@ as $$
   select coalesce(p_name ~* '(^|[^a-z0-9])qa([^a-z0-9]|$)', false)
 $$;
 
+-- Shared naming rule (also used by the class-assignment eligibility rule in
+-- 20261215010000): Room 00 (room_number '00' or id 113), room '0101', QA rooms
+-- (room_number starting 'QA'), rooms whose primary school is named as QA.
+create or replace function public.case_room_is_reserved_or_qa(
+  p_room_id bigint,
+  p_room_number text,
+  p_room_school_name text
+) returns boolean
+language sql
+immutable
+set search_path = ''
+as $$
+  select coalesce(btrim(p_room_number) in ('00', '0101'), false)
+      or coalesce(p_room_id = 113, false)
+      or coalesce(btrim(p_room_number) ~* '^qa', false)
+      or public.admin_patients_is_qa_school_name(p_room_school_name)
+$$;
+
+comment on function public.case_room_is_reserved_or_qa(bigint, text, text) is
+  'Reserved/QA case rooms by naming convention: Room 00 (or id 113), 0101, room_number starting QA, QA-named primary school.';
+
 create or replace function public.admin_list_school_patients(p_school_id uuid default null)
 returns table (
   id uuid,
@@ -127,10 +148,7 @@ begin
     left join public.schools rs on rs.id = r.school_id
     where r.patient_id is not null
       and r.is_active is not false
-      and btrim(r.room_number) not in ('00', '0101')
-      and r.id <> 113
-      and btrim(r.room_number) !~* '^qa'
-      and not public.admin_patients_is_qa_school_name(rs.name)
+      and not public.case_room_is_reserved_or_qa(r.id, r.room_number, rs.name)
       and (target is null
            or public.admin_patients_room_visible_to_school(r.school_id, r.available_school_ids, target))
   ),
@@ -173,7 +191,9 @@ comment on function public.admin_list_school_patients(uuid) is
 
 revoke all on function public.admin_patients_room_visible_to_school(uuid, uuid[], uuid) from public, anon;
 revoke all on function public.admin_patients_is_qa_school_name(text) from public, anon;
+revoke all on function public.case_room_is_reserved_or_qa(bigint, text, text) from public, anon;
 revoke all on function public.admin_list_school_patients(uuid) from public, anon;
 grant execute on function public.admin_patients_room_visible_to_school(uuid, uuid[], uuid) to authenticated, service_role;
 grant execute on function public.admin_patients_is_qa_school_name(text) to authenticated, service_role;
+grant execute on function public.case_room_is_reserved_or_qa(bigint, text, text) to authenticated, service_role;
 grant execute on function public.admin_list_school_patients(uuid) to authenticated, service_role;
