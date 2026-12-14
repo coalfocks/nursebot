@@ -9,6 +9,7 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import vm from 'node:vm';
 import { createRequire } from 'node:module';
 // `ws` is only used for the synthetic late-event example; resolve it from any app checkout's node_modules.
 const { WebSocketServer } = createRequire(process.env.WS_FROM ?? '/home/skribert/clawd/worktrees/nursebot-feedback-poll/package.json')('ws');
@@ -57,34 +58,55 @@ function pushChange(assignmentId, record) {
   }
   return n;
 }
+// The harness page's inline script lives in its own plain string (no template-literal escapes inside it) and is parse-checked
+// at startup. It derives the Funnel base path by splitting on '/harness' (no regex, nothing injected from the server).
+const harnessScript = String.raw`
+let tok='';const base=location.pathname.split('/harness')[0];const $=(i)=>document.getElementById(i);
+const esc=(v)=>String(v==null?'':v).replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const say=(text,ok)=>{$('msg').textContent=text;$('msg').style.color=ok?'#0a5':'#b00'};
+$('go').onclick=async()=>{const r=await fetch(base+'/auth/v1/token?grant_type=password',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:$('email').value.trim(),password:$('pw').value})});const j=await r.json().catch(()=>({}));if(!j.access_token){say('Login failed',false);return}tok=j.access_token;$('login').style.display='none';load()};
+const B=(label,act,id)=>'<button data-act="'+act+'" data-id="'+esc(id)+'">'+label+'</button>';
+async function load(){const r=await fetch(base+'/harness/api/scenarios',{headers:{authorization:'Bearer '+tok}});const rows=await r.json().catch(()=>null);
+if(!r.ok||!Array.isArray(rows)){$('out').textContent=r.status===403?'Not allowed':'Could not read scenario state from the database ('+r.status+'). Nothing shown is assumed.';return}
+$('out').innerHTML='<table><tr><th>Scenario</th><th>State now (read from the database)</th><th>Actions</th></tr>'+rows.map(f=>'<tr><td><b>'+esc(f.label)+'</b><br>'+esc(f.description)+'<br><code>'+esc(f.assignment_id)+'</code></td><td>status: '+esc(f.feedback_status)+'<br>scores: '+(f.communication_score==null&&f.mdm_score==null?'none':esc(f.communication_score)+'/'+esc(f.mdm_score))+(f.technical_incomplete?'<br>ungraded (no learner activity)':'')+(f.feedback_error?'<br>error: '+esc(f.feedback_error):'')+'<br>history runs in DB: <b>'+esc(f.runs)+'</b><br>fault armed: '+esc(f.chaos||'none')+'</td><td>'+B('Reset','reset',f.assignment_id)+'<br>'+B('Arm: lose the response','drop',f.assignment_id)+B('Arm: deny the retry (synthetic 403)','deny',f.assignment_id)+B('Clear fault','clear',f.assignment_id)+'</td></tr>').join('')+'</table>'}
+document.addEventListener('click',async(e)=>{const b=e.target.closest('button[data-act]');if(!b)return;b.disabled=true;let r,j={};try{r=await fetch(base+'/harness/api/'+b.dataset.act+'/'+b.dataset.id,{method:'POST',headers:{authorization:'Bearer '+tok}});j=await r.json().catch(()=>({}))}catch(err){j={message:'Request failed: '+err.message}}say(j.message||('HTTP '+(r?r.status:'error')),!!(r&&r.ok&&j.ok));load()});
+setInterval(()=>{if(tok)load()},4000);
+`;
+new vm.Script(harnessScript, { filename: 'harness-inline.js' }); // throws at startup if the inline script would not parse
+
 const harnessPage = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Learner feedback UI scenarios</title>
 <style>body{font:14px system-ui;max-width:940px;margin:24px auto;padding:0 12px}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:6px;text-align:left;vertical-align:top}button{padding:4px 8px;margin:2px 2px 2px 0}code{background:#f3f3f3;padding:1px 4px}#msg{margin:8px 0;color:#0a5}</style>
-<h1>Learner feedback UI: synthetic scenarios</h1><p>Synthetic data only. Sign in to the app as <b>Learner A1</b> and open the assignments below. The app calls the real guarded generate-feedback function; this page only resets scenarios and arms network faults. "Reset" puts a scenario back to its starting state (and re-arms its fault).</p>
+<h1>Learner feedback UI: synthetic scenarios</h1><p>Synthetic data only. Sign in to the app as <b>Learner A1</b> and open the assignments below. The app calls the real guarded generate-feedback function; this page only resets scenarios and arms network faults. "Reset" puts ONE scenario back to its starting state in a single transaction (all or nothing), reads the result back, and only then re-arms its fault. A failed reset says so and changes nothing.</p>
 <div id=login><input id=email placeholder="email" size=34> <input id=pw type=password placeholder="password"> <button id=go>Sign in (Super Admin)</button></div><div id=msg></div><div id=out></div>
-<script>
-let tok='';const base=location.pathname.replace(/\/harness.*/,'');const $=(i)=>document.getElementById(i);
-$('go').onclick=async()=>{const r=await fetch(base+'/auth/v1/token?grant_type=password',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:$('email').value.trim(),password:$('pw').value})});const j=await r.json();if(!j.access_token){$('msg').textContent='Login failed';return}tok=j.access_token;$('login').style.display='none';load()};
-const B=(label,act,id)=>'<button data-act="'+act+'" data-id="'+id+'">'+label+'</button>';
-async function load(){const r=await fetch(base+'/harness/api/scenarios',{headers:{authorization:'Bearer '+tok}});if(!r.ok){$('out').textContent='Not allowed';return}const rows=await r.json();
-$('out').innerHTML='<table><tr><th>Scenario</th><th>State now</th><th>Actions</th></tr>'+rows.map(f=>'<tr><td><b>'+f.label+'</b><br>'+f.description+'<br><code>'+f.assignment_id+'</code></td><td>status: '+f.feedback_status+'<br>scores: '+(f.communication_score==null&&f.mdm_score==null?'none':f.communication_score+'/'+f.mdm_score)+(f.technical_incomplete?'<br>ungraded (no learner activity)':'')+(f.feedback_error?'<br>error: '+f.feedback_error:'')+'<br>history runs: '+f.runs+'<br>fault armed: '+(f.chaos||'none')+'</td><td>'+B('Reset','reset',f.assignment_id)+'<br>'+B('Arm: lose the response','drop',f.assignment_id)+B('Arm: deny the retry (synthetic 403)','deny',f.assignment_id)+B('Clear fault','clear',f.assignment_id)+'</td></tr>').join('')+'</table>'}
-document.addEventListener('click',async(e)=>{const b=e.target.closest('button[data-act]');if(!b)return;const r=await fetch(base+'/harness/api/'+b.dataset.act+'/'+b.dataset.id,{method:'POST',headers:{authorization:'Bearer '+tok}});const j=await r.json().catch(()=>({}));$('msg').textContent=j.message||'';load()});
-setInterval(()=>{if(tok)load()},4000);
-</script>`;
+<script>${harnessScript}</script>`;
 
+const rpc = (fn, args = {}) => db(`/rpc/${fn}`, { method: 'POST', body: JSON.stringify(args) });
 const scenarioRows = async () => {
-  const sc = (await db('/preview_ui_scenarios?select=assignment_id,position,label,description,chaos&order=position')).data ?? [];
-  if (!sc.length) return [];
-  const ids = sc.map((x) => x.assignment_id).join(',');
-  const rows = (await db(`/student_room_assignments?select=id,feedback_status,feedback_error,communication_score,mdm_score,technical_incomplete&id=in.(${ids})`)).data ?? [];
-  const runs = (await db(`/feedback_assessment_runs?select=assignment_id&assignment_id=in.(${ids})`)).data ?? [];
-  return sc.map((x) => ({ ...x, ...(rows.find((r) => r.id === x.assignment_id) ?? {}), runs: runs.filter((r) => r.assignment_id === x.assignment_id).length, chaos: chaos.get(x.assignment_id) ?? null }));
+  const r = await rpc('preview_ui_scenario_list');
+  if (!r.ok || !Array.isArray(r.data)) throw Object.assign(new Error(`scenario list failed (${r.status})`), { status: 502 });
+  return r.data.map((x) => ({ ...x, chaos: chaos.get(x.assignment_id) ?? null }));
 };
+// One scenario, all or nothing: one RPC (one transaction) does both writes; then an independent read-back must confirm the
+// committed state (no history runs, row equals `initial`, and it is the row this reset wrote) BEFORE any fault is re-armed.
+const resetting = new Set();
 async function resetScenario(id) {
-  const sc = (await db(`/preview_ui_scenarios?assignment_id=eq.${id}&select=initial,chaos`)).data?.[0]; if (!sc) return false;
-  await db(`/feedback_assessment_runs?assignment_id=eq.${id}`, { method: 'DELETE' });
-  await db(`/student_room_assignments?id=eq.${id}`, { method: 'PATCH', body: JSON.stringify({ ...sc.initial, updated_at: new Date().toISOString() }) });
-  if (sc.chaos) chaos.set(id, sc.chaos); else chaos.delete(id);
-  return true;
+  if (resetting.has(id)) return { code: 409, body: { ok: false, message: 'A reset of this scenario is already running.' } };
+  resetting.add(id);
+  try {
+    let w;
+    try { w = await rpc('preview_ui_reset_scenario', { p_assignment_id: id }); } catch (e) { w = { ok: false, status: 0, data: { message: e.message } }; }
+    if (!w.ok) {
+      const unknown = w.data?.code === 'P0002';
+      return { code: unknown ? 404 : 502, body: { ok: false, message: unknown ? 'Unknown scenario.' : `Reset FAILED and was rolled back; the scenario was not changed and its fault was not re-armed (${w.data?.message ?? 'database unreachable'}).` } };
+    }
+    let v;
+    try { v = await rpc('preview_ui_scenario_receipt', { p_assignment_id: id }); } catch (e) { v = { ok: false, data: null }; }
+    const got = v.ok ? v.data : null;
+    const verified = got && got.runs === 0 && got.row_matches_initial === true && got.updated_at === w.data?.updated_at;
+    if (!verified) return { code: 502, body: { ok: false, receipt: got, message: 'Reset NOT verified: the read-back did not confirm the starting state, so no fault was re-armed. Try Reset again.' } };
+    if (got.chaos) chaos.set(id, got.chaos); else chaos.delete(id);
+    return { code: 200, body: { ok: true, receipt: { ...got, runs_deleted: w.data.runs_deleted }, message: `Reset verified: ${w.data.runs_deleted} history run(s) removed, ${got.runs} now in the database, row back to its starting state (${got.feedback_status}); fault ${got.chaos ? `"${got.chaos}" re-armed` : 'none'}.` } };
+  } finally { resetting.delete(id); }
 }
 
 // Arm each scenario's starting fault (drop / deny) when the gateway starts; Reset re-arms it later.
@@ -99,11 +121,11 @@ http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/harness/api/')) {
       const c = verify((req.headers.authorization ?? '').replace(/^Bearer /i, '')); const u = c && cfg.users.find((x) => x.id === c.sub);
       if (!u || u.role !== 'super_admin') return send(res, 403, { error: 'forbidden' });
-      if (url.pathname === '/harness/api/scenarios') return send(res, 200, await scenarioRows());
+      if (url.pathname === '/harness/api/scenarios') { try { return send(res, 200, await scenarioRows()); } catch (e) { return send(res, e.status ?? 500, { error: 'scenario_state_unavailable', message: e.message }); } }
       const act = url.pathname.match(/^\/harness\/api\/(reset|drop|deny|clear)\/([0-9a-f-]{36})$/i);
       if (act && req.method === 'POST') {
         const [, kind, id] = act;
-        if (kind === 'reset') return send(res, (await resetScenario(id)) ? 200 : 404, { ok: true, message: 'Reset.' });
+        if (kind === 'reset') { const out = await resetScenario(id); return send(res, out.code, out.body); }
         if (kind === 'clear') { chaos.delete(id); return send(res, 200, { ok: true, message: 'Fault cleared.' }); }
         chaos.set(id, kind); return send(res, 200, { ok: true, message: kind === 'drop' ? 'The next retry will be processed by the server but its response will be lost.' : 'The next retry will be refused with a synthetic 403.' });
       }
