@@ -37,6 +37,15 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
   const [testOrders, setTestOrders] = useState<OxygenTimelineEntry[]>(() => (allowTestOrders ? loadTestOrders(attemptId, storage) : []));
   const request = useRef(0);
   const [refresh, setRefresh] = useState(0);
+  // Full-screen monitor: the strip over the whole viewport (34 px bar + the channel stack), so all four channels fit even when
+  // the EMR page chrome (nav, patient list, sticky banner) leaves little room, e.g. at high browser zoom. Presentation only.
+  const [fullScreen, setFullScreen] = useState(false);
+  useEffect(() => {
+    if (!fullScreen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setFullScreen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [fullScreen]);
 
   useEffect(() => { let alive = true; source.getMeta().then((m) => alive && setMeta(m)).catch((e) => alive && setError(String(e?.message ?? e))); return () => { alive = false; }; }, [source]);
 
@@ -106,26 +115,37 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
   const activeChannels = [...(fetalActive ? ['Fetal heart rate', 'External TOCO'] : []), 'Maternal pulse', ...(meta.oximetryEnabled ? ['SpO₂ with oxygen support'] : [])];
   const sliderMin = Math.min(VIEW_WINDOW_SEC, liveEnd);
 
+  const statusNotes = (
+    <>
+        {reviewing && <p role="status" className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">Showing the tracing up to {formatElapsed(viewEnd)}. {ended ? `The trace ended at ${formatElapsed(liveEnd)}.` : `Live is at ${formatElapsed(liveEnd)}.`}</p>}
+        {ended && <p role="status" data-testid="trace-ended" className="rounded border border-slate-300 bg-slate-50 p-2 text-sm text-slate-800">{completedCase ? `The case was completed at ${formatElapsed(liveEnd)}. Monitoring stopped there and nothing was recorded after it.` : `Trace ended at ${formatElapsed(liveEnd)}. The monitor recorded nothing after that.`} You can still scroll back through the tracing.</p>}
+        <p className="text-sm text-slate-600" data-testid="active-channels">
+          Active channels: {activeChannels.join(', ')}.{!fetalActive && ' Fetal monitoring is not connected.'}
+        </p>
+        {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    </>
+  );
+
   return (
-    <section className="space-y-3" aria-label="Monitoring">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <section className={fullScreen ? 'fixed inset-0 z-[100] overflow-y-auto bg-white' : 'space-y-3'} aria-label="Monitoring" data-testid="monitoring-section" data-fullscreen={fullScreen ? 'true' : 'false'} role={fullScreen ? 'dialog' : undefined} aria-modal={fullScreen ? true : undefined}>
+      <div className={fullScreen ? 'flex h-[34px] items-center justify-between gap-2 overflow-hidden border-b border-slate-200 px-2' : 'flex flex-wrap items-center justify-between gap-2'} data-testid="monitor-header">
         <div className="flex items-center gap-3">
           <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${reviewing ? 'bg-amber-100 text-amber-900' : ended ? 'bg-slate-200 text-slate-800' : 'bg-green-100 text-green-800'}`} data-testid="live-badge">
             <span className={`h-2 w-2 rounded-full ${reviewing ? 'bg-amber-500' : ended ? 'bg-slate-500' : 'animate-pulse bg-green-600'}`} />{reviewing ? 'Reviewing history' : completedCase ? 'Case completed' : ended ? 'Trace ended' : 'Live'}
           </span>
           <span className="text-sm text-slate-700" data-testid="attempt-clock">Attempt time <strong className="tabular-nums">{formatElapsed(nowSec)}</strong></span>
         </div>
-        {reviewing && (
-          <button type="button" onClick={goLive} className="rounded-md bg-green-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-green-700">{ended ? 'Return to end of trace' : 'Return to live'}</button>
-        )}
+        <div className="flex items-center gap-2">
+          {reviewing && (
+            <button type="button" onClick={goLive} className={`rounded-md bg-green-600 font-medium text-white hover:bg-green-700 ${fullScreen ? 'px-2 py-0.5 text-xs' : 'px-3 py-1.5 text-sm'}`}>{ended ? 'Return to end of trace' : 'Return to live'}</button>
+          )}
+          <button type="button" onClick={() => setFullScreen((f) => !f)} aria-pressed={fullScreen} data-testid="monitor-fullscreen-toggle" className="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-50">{fullScreen ? 'Exit full screen' : 'Full screen'}</button>
+        </div>
       </div>
-      {reviewing && <p role="status" className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">Showing the tracing up to {formatElapsed(viewEnd)}. {ended ? `The trace ended at ${formatElapsed(liveEnd)}.` : `Live is at ${formatElapsed(liveEnd)}.`}</p>}
-      {ended && <p role="status" data-testid="trace-ended" className="rounded border border-slate-300 bg-slate-50 p-2 text-sm text-slate-800">{completedCase ? `The case was completed at ${formatElapsed(liveEnd)}. Monitoring stopped there and nothing was recorded after it.` : `Trace ended at ${formatElapsed(liveEnd)}. The monitor recorded nothing after that.`} You can still scroll back through the tracing.</p>}
-      <p className="text-sm text-slate-600" data-testid="active-channels">
-        Active channels: {activeChannels.join(', ')}.{!fetalActive && ' Fetal monitoring is not connected.'}
-      </p>
-      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {!fullScreen && statusNotes}
       <MonitoringChart window={win} viewStartSec={viewStart} viewEndSec={viewEnd} fetal={fetalActive} fetalConnectedAtSec={fetalConnectedAt} oximetry={meta.oximetryEnabled} marks={marks} hoverSec={hoverSec} onHover={setHoverSec} reviewing={reviewing} endedAtSec={endedAt} />
+      <div className={fullScreen ? 'space-y-3 p-3' : 'space-y-3'}>
+      {fullScreen && statusNotes}
       <p className="min-h-[1.25rem] text-xs tabular-nums text-slate-600" data-testid="hover-readout">
         {hoverSec != null && win && (<>At {formatElapsed(hoverSec)}{fetalActive && (hoverSec < (fetalConnectedAt as number) ? <> · Fetal monitor not connected</> : <> · FHR {show(at(win.fhr), 'bpm')} · TOCO {show(at(win.toco), 'relative')}</>)} · Maternal pulse {show(at(win.maternal), 'bpm')}</>)}
       </p>
@@ -164,6 +184,7 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
         )}
       </div>
       {meta.oximetryEnabled && <OxygenTimeline entries={timeline} onPlaceTestOrder={allowTestOrders ? placeTestOrder : undefined} />}
+      </div>
     </section>
   );
 }
