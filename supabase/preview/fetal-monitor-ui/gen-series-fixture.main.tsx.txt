@@ -1,0 +1,28 @@
+// How src/features/emr/monitoring/__fixtures__/chartSeries.main-e7ea641.json was produced: copied to
+// src/features/emr/monitoring/zzgen.test.tsx on an UNMODIFIED origin/main (e7ea641) checkout plus chartSeriesFixture.ts,
+// run once with `npx vitest run src/features/emr/monitoring/zzgen.test.tsx`, then deleted. Inverts main's rendered paths
+// with main's geometry (x = 56 + t*932, panels stacked from y=4 with 14 px gaps).
+import { it } from 'vitest';
+import fs from 'node:fs';
+import { render } from '@testing-library/react';
+import { MonitoringChart } from './MonitoringChart';
+import { FIXTURE_VIEW, fixtureWindow } from './chartSeriesFixture';
+const P = { fhr: { h: 240, min: 60, max: 210 }, toco: { h: 120, min: 0, max: 100 }, maternal: { h: 90, min: 40, max: 160 }, spo2: { h: 110, min: 70, max: 100 } } as const;
+it('gen', () => {
+  const { getByTestId } = render(<MonitoringChart window={fixtureWindow()} viewStartSec={FIXTURE_VIEW.start} viewEndSec={FIXTURE_VIEW.end} fetal oximetry fetalConnectedAtSec={0} marks={[]} hoverSec={null} onHover={() => {}} reviewing={false} />);
+  let top = 4; const out: Record<string, number[][][]> = {}; let maxRes = 0;
+  for (const k of ['fhr', 'toco', 'maternal', 'spo2'] as const) {
+    const d = getByTestId(`trace-${k}`).getAttribute('d') ?? '';
+    const segs: number[][][] = [];
+    for (const m of d.matchAll(/([ML])([-\d.]+) ([-\d.]+)/g)) {
+      const x = Number(m[2]), y = Number(m[3]);
+      const sec = FIXTURE_VIEW.start + ((x - 56) / 932) * (FIXTURE_VIEW.end - FIXTURE_VIEW.start);
+      const v = P[k].min + ((top + P[k].h - y) / P[k].h) * (P[k].max - P[k].min);
+      maxRes = Math.max(maxRes, Math.abs(sec - Math.round(sec)), Math.abs(v - Math.round(v)));
+      if (m[1] === 'M') segs.push([]);
+      segs[segs.length - 1].push([Math.round(sec), Math.round(v)]);
+    }
+    out[k] = segs; top += P[k].h + 14;
+  }
+  fs.writeFileSync('src/features/emr/monitoring/__fixtures__/chartSeries.main-e7ea641.json', JSON.stringify({ source: 'MonitoringChart.tsx @ origin/main e7ea641 (pre-layout change), fixture chartSeriesFixture.ts, inverted from rendered SVG paths', maxInversionResidual: maxRes, series: out }) + '\n');
+});
