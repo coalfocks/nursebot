@@ -16,6 +16,29 @@ insert into public.patients (id, first_name, last_name, mrn, gender, date_of_bir
 insert into public.rooms (id, room_number, patient_id, school_id, is_active, learner_program, objective, case_goals, available_school_ids) overriding system value values
   (8901, 'SYN-FM-STRIP', '9b890000-0000-4000-8000-000000000001', '5c890000-0000-4000-8000-000000000001', true, 'medical', 'PLACEHOLDER fetal strip layout QA', 'PLACEHOLDER', array['5c890000-0000-4000-8000-000000000001'::uuid]),
   (8902, 'SYN-FM-POSTPARTUM', '9b890000-0000-4000-8000-000000000002', '5c890000-0000-4000-8000-000000000001', true, 'medical', 'PLACEHOLDER postpartum (fetal off)', 'PLACEHOLDER', array['5c890000-0000-4000-8000-000000000001'::uuid]);
+-- Synthetic staff identities for the learner staff-redaction QA (all invented; example.test emails). Room 8901 is OB so the
+-- Overview Delivery Note card and delivery-titled notes show. Learners/test users must see none of these names; admins see all.
+insert into public.specialties (id, name, school_id) values ('5e890000-0000-4000-8000-000000000001', 'Obstetrics', '5c890000-0000-4000-8000-000000000001');
+update public.rooms set specialty_id = '5e890000-0000-4000-8000-000000000001',
+  emr_context = json_build_object('delivery_note', concat_ws(E'\n',
+    'Synthetic Fetal Monitor Patient delivered a viable female infant at 04:12, Apgars 8/9. EBL 300 mL.',
+    'Delivering provider: Quill Ashgrove, CNM',
+    'Nurse: Synthea Staffwell 04:20',
+    'Pediatrics paged by Torvin Pelsing; questions to synthea.staffwell@example.test.',
+    'Electronically signed by Morrow Vantly, MD on 12/14/2026 at 05:00'))::text
+  where id = 8901;
+insert into public.clinical_notes (id, patient_id, room_id, override_scope, note_type, title, content, author, timestamp, signed, record_version, school_id) values
+  ('c8900000-0000-4000-8000-000000000001', '9b890000-0000-4000-8000-000000000001', 8901, 'room', 'Nurse', 'Nursing Note — Synthea Staffwell, RN',
+   concat_ws(E'\n', 'Synthetic Fetal Monitor Patient resting, FHR baseline 140, moderate variability. Contractions q3 min.',
+     'Attending: Morrow Vantly, MD', 'Discussed plan with Torvin Pelsing at 04:10; questions to synthea.staffwell@example.test.',
+     'Dr. Ashgrove aware of the late decelerations.', 'Electronically signed by Synthea Staffwell, RN on 12/14/2026 at 04:30', '— Quill Ashgrove'),
+   'Synthea Staffwell, RN', '2026-12-14T04:30:00Z', true, 1, '5c890000-0000-4000-8000-000000000001'),
+  ('c8900000-0000-4000-8000-000000000002', '9b890000-0000-4000-8000-000000000001', 8901, 'room', 'Progress', 'Delivery note',
+   concat_ws(E'\n', 'Kestrel Dunmore reviewed the strip with the team. Plan: continue.', 'Delivering provider: Quill Ashgrove, CNM 04:12'),
+   'Kestrel Dunmore', '2026-12-14T05:00:00Z', false, 1, '5c890000-0000-4000-8000-000000000001'),
+  ('c8900000-0000-4000-8000-000000000003', '9b890000-0000-4000-8000-000000000001', 8901, 'room', 'Progress', 'Admission H&P addendum',
+   'Reviewed with quill.ashgrove@example.test. Cervix 6/90/0. Plan: expectant management.',
+   'quill.ashgrove@example.test', '2026-12-14T03:50:00Z', true, 1, '5c890000-0000-4000-8000-000000000001');
 -- Synthetic monitoring configs (fetalStart 'connected' = strip from the start of the stage, as in production rooms).
 insert into public.emr_monitoring_room_configs (room_id, config, config_version, updated_by) values
   (8901, '{"version":1,"enabled":true,"fetalChannelsEnabled":true,"fetalStart":"connected","seed":7,"stageDurationSec":3600,
