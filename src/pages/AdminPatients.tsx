@@ -30,14 +30,7 @@ export default function AdminPatients() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string>('');
   const sequencer = useRef(createRequestSequencer());
-  const [form, setForm] = useState({
-    firstName: '',
-    lastName: '',
-    mrn: '',
-    dob: '',
-    gender: 'Other',
-    allergies: '',
-  });
+  const [form, setForm] = useState(emptyForm);
   const [error, setError] = useState<string>('');
   const [isSaving, setIsSaving] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -161,12 +154,6 @@ export default function AdminPatients() {
       alert('Failed to delete patient.');
     }
   };
-
-  useEffect(() => {
-    if (!form.mrn) {
-      setForm((prev) => ({ ...prev, mrn: `MRN-${Date.now()}` }));
-    }
-  }, []);
 
   return (
     <AdminLayout>
