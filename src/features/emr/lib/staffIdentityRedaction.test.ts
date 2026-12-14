@@ -102,3 +102,10 @@ describe('isLearnerChartView', () => {
     expect(isLearnerChartView(p('school_admin'))).toBe(false);
   });
 });
+
+describe('known staff names with title and credentials', () => {
+  it('masks the title and credentials together with the name', () => {
+    expect(r('Signed by Synthea Staffwell, RN on 12/14 at 04:30', ['Synthea Staffwell, RN'])).toBe(`Signed by ${S} on 12/14 at 04:30`);
+    expect(r('Seen by Dr. Torvin Pelsing MD today.', ['Torvin Pelsing'])).toBe(`Seen by ${S} today.`);
+  });
+});

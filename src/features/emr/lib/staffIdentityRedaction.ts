@@ -111,7 +111,13 @@ const knownStaffPatterns = (
     const key = parts.join(' ').toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    patterns.push(new RegExp(`(?<![A-Za-z])${parts.map(escapeRegExp).join('\\s+')}(?![A-Za-z])`, 'gi'));
+    // A leading "Dr." and trailing credentials go with the name ("Dr. Jane Doe, MD" -> one placeholder).
+    patterns.push(
+      new RegExp(
+        `(?<![A-Za-z])(?:${HONORIFIC})?${parts.map(escapeRegExp).join('\\s+')}(?![A-Za-z])(?:(?:\\s*,\\s*|\\s+)${CRED}${CRED_TAIL})?`,
+        'gi',
+      ),
+    );
   }
   return patterns;
 };
