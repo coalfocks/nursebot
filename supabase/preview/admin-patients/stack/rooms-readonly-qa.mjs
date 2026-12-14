@@ -16,7 +16,7 @@ const S = (c) => `a0000000-0000-4000-8000-00000000000${c}`;
 const results = [];
 const check = (name, ok, detail = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` [${detail}]` : ''}`);
 const sql = (q) => execFileSync('docker', ['exec', 'adm-db', 'psql', '-X', '-qAt', '-U', 'postgres', '-c', q], { encoding: 'utf8' }).trim();
-const digest = () => execFileSync('docker', ['exec', '-i', 'adm-db', 'psql', '-X', '-qAt', '-U', 'postgres'], { input: fs.readFileSync('/tmp/p13-digest.sql'), encoding: 'utf8' }).trim();
+const digest = () => execFileSync('docker', ['exec', '-i', 'adm-db', 'psql', '-X', '-qAt', '-U', 'postgres'], { input: fs.readFileSync(new URL('./rooms-readonly-digest.sql', import.meta.url)), encoding: 'utf8' }).trim();
 const roomId = (n) => Number(sql(`select id from public.rooms where room_number = '${n}'`));
 const STUDENT_A = cred('learner').id, STUDENT_B = cred('student.b').id;
 const SHARED = 'L&D 04 A';
@@ -35,7 +35,8 @@ async function api(tok, method, path, body) {
 }
 const refused = (res, code) => res.status >= 400 && (code ? String(res.msg).includes(code) : true);
 
-const d0 = fs.readFileSync('/tmp/p13-d0', 'utf8').trim();
+// Baseline taken at the start of this run (before any QA attempt).
+const d0 = digest();
 const OWN = roomId('QA-OWN-A'), R101 = roomId('0101'), SH = roomId(SHARED), BPRIV = roomId('B-PRIV'), RPRIM = roomId('R-PRIM');
 
 // ---------- 1. direct API bypass attempts (school admins) ----------
