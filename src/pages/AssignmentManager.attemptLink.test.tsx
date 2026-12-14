@@ -59,7 +59,7 @@ describe('Analytics evidence deep link into the admin review flow', () => {
     renderAt(buildAttemptReviewPath('synthetic-attempt-8', 'feedback', returnTo));
     const dialog = await screen.findByRole('dialog', { name: 'Review feedback' });
     expect(dialog).toBeInTheDocument();
-    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('get_assignment_event_manifest', expect.anything());
     fireEvent.click(screen.getAllByRole('link', { name: 'Back to Analytics' })[0]);
     expect(screen.getByLabelText('location')).toHaveTextContent(returnTo);
   });
@@ -72,7 +72,7 @@ describe('Analytics evidence deep link into the admin review flow', () => {
       ['student_room_assignments.eq', 'school_id', 'synthetic-school'],
       ['student_room_assignments.maybeSingle'],
     ]));
-    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('get_assignment_event_manifest', expect.anything());
   });
 
   it('ignores a non-Analytics returnTo (no open redirect)', async () => {

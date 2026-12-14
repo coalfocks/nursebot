@@ -4,8 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
-// Synthetic only. School A admin; rooms owned by A, shared with all ('{}'), Room 101 (shared),
-// restricted to school B (NULL list = primary only) and listed for B only.
+// Synthetic only. School A admin; rooms owned by A, shared with all ('{}'), Library Room 101 (shared, never
+// offered by the ordinary picker since item 15), restricted to school B (NULL list = primary only) and listed for B only.
 const recent = new Date().toISOString();
 const orders = { labs: [{ name: 'CBC', type: 'lab' }] };
 const mocks = vi.hoisted(() => ({
@@ -24,7 +24,8 @@ vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { ch
 vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => null }));
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => mocks.auth }));
 vi.mock('../lib/supabase', () => ({ supabase: {
-  rpc: () => Promise.resolve({ data: null, error: null }),
+  // Item 15 eligibility list: the server rule is not deployed here (function missing) -> client mirror only.
+  rpc: () => Promise.resolve({ data: null, error: { code: 'PGRST202', message: 'function missing' } }),
   functions: { invoke: vi.fn() },
   from: (table: string) => {
     let selected = '';
@@ -46,7 +47,7 @@ vi.mock('../lib/supabase', () => ({ supabase: {
 import AssignmentManager from './AssignmentManager';
 
 const room = (id: number, room_number: string, school_id: string, available_school_ids: string[] | null) =>
-  ({ id, room_number, school_id, available_school_ids, is_active: true, orders_config: orders, learner_program: 'medical', difficulty_level: 'beginner' });
+  ({ id, room_number, school_id, available_school_ids, is_active: true, patient_id: `chart-${id}`, orders_config: orders, learner_program: 'medical', difficulty_level: 'beginner' });
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -60,11 +61,11 @@ beforeEach(() => {
     { id: 'syn-student-b', full_name: 'Synthetic Student B', role: 'student', school_id: 'syn-school-b', study_year: 1, created_at: recent },
   ];
   mocks.rooms = [
-    room(1, 'QA-OWN-A', 'syn-school-a', null),
-    room(2, 'QA-SHARED-ALL', 'syn-school-c', []),
+    room(1, 'SYN-OWN-A', 'syn-school-a', null),
+    room(2, 'SYN-SHARED-ALL', 'syn-school-c', []),
     room(3, '101', 'syn-school-c', []),
-    room(4, 'QA-RESTRICTED-B', 'syn-school-b', null),
-    room(5, 'QA-LISTED-B', 'syn-school-c', ['syn-school-b']),
+    room(4, 'SYN-RESTRICTED-B', 'syn-school-b', null),
+    room(5, 'SYN-LISTED-B', 'syn-school-c', ['syn-school-b']),
   ];
 });
 
@@ -85,25 +86,26 @@ const fillAndSubmit = async (studentName: string, roomLabel: RegExp) => {
 };
 
 describe('Assignment path for school admins', () => {
-  it('lists only cases visible to the admin school (owned, all-schools, Room 101), never other schools’ restricted cases', async () => {
+  it('lists only cases visible to the admin school (owned, all-schools), never other schools’ restricted cases or Library 101', async () => {
     await openAssign();
+    await waitFor(() => expect(roomButtons().join('\n')).toMatch(/Room SYN-OWN-A/));
     const labels = roomButtons().join('\n');
-    expect(labels).toMatch(/Room QA-OWN-A/);
-    expect(labels).toMatch(/Room QA-SHARED-ALL/);
-    expect(labels).toMatch(/Room 101/);
-    expect(labels).not.toMatch(/QA-RESTRICTED-B/);
-    expect(labels).not.toMatch(/QA-LISTED-B/);
+    expect(labels).toMatch(/Room SYN-SHARED-ALL/);
+    expect(labels).not.toMatch(/Room 101/);
+    expect(labels).not.toMatch(/SYN-RESTRICTED-B/);
+    expect(labels).not.toMatch(/SYN-LISTED-B/);
   });
 
-  it('super admin still sees every room (unchanged)', async () => {
+  it('super admin (all schools) sees every eligible room; Library 101 only through its own gate', async () => {
     mocks.auth.profile = { id: 'syn-super', role: 'super_admin', school_id: null };
     await openAssign();
-    expect(roomButtons()).toHaveLength(5);
+    await waitFor(() => expect(roomButtons()).toHaveLength(4));
+    expect(roomButtons().join('\n')).not.toMatch(/Room 101/);
   });
 
   it('assigns a shared case to an own-school student: exactly one row, school = student school', async () => {
     await openAssign();
-    await fillAndSubmit('Synthetic Student A', /Room QA-SHARED-ALL/);
+    await fillAndSubmit('Synthetic Student A', /Room SYN-SHARED-ALL/);
     await waitFor(() => expect(mocks.inserts).toHaveLength(1));
     expect(mocks.inserts[0]).toHaveLength(1);
     expect(mocks.inserts[0][0]).toMatchObject({ student_id: 'syn-student-a', room_id: 2, school_id: 'syn-school-a', assigned_by: 'syn-admin-a' });
@@ -111,7 +113,7 @@ describe('Assignment path for school admins', () => {
 
   it('refuses a cross-school assignment before any write', async () => {
     await openAssign();
-    await fillAndSubmit('Synthetic Student B', /Room QA-SHARED-ALL/);
+    await fillAndSubmit('Synthetic Student B', /Room SYN-SHARED-ALL/);
     expect(await screen.findByText(/only assign cases to students at your own school/)).toBeInTheDocument();
     expect(screen.getByText(/ASSIGNMENT_CROSS_SCHOOL/)).toBeInTheDocument();
     expect(mocks.inserts).toHaveLength(0);

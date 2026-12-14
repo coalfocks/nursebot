@@ -7,7 +7,7 @@ import type { Database } from '../lib/database.types';
 import { useAuthStore } from '../stores/authStore';
 import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
 import { hasAdminAccess, isSuperAdmin } from '../lib/roles';
-import { checkSchoolAdminAssignment, isRoomVisibleToSchool } from '../lib/caseVisibility';
+import { checkClassAssignment, filterClassAssignableRooms, loadClassAssignableRoomIds, type ClassAssignableRoomIds } from '../lib/classAssignmentEligibility';
 import {
   ASSIGNABLE_STUDENT_LOOKBACK_MONTHS,
   getAssignableStudentCutoffDate,
@@ -67,11 +67,17 @@ export default function AssignmentManager() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [students, setStudents] = useState<Profile[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
-  // School admins may only assign cases visible to their own school (server enforces the same rule).
-  const assignableRooms = rooms.filter((room) => room.is_active !== false
-    && (isSuperAdmin(profile) || isRoomVisibleToSchool(room, profile?.school_id)));
   const [specialties, setSpecialties] = useState<Specialty[]>([]);
   const [schools, setSchools] = useState<School[]>([]);
+  // Ordinary class assignment: eligible active teaching cases only (server list from
+  // list_class_assignable_rooms AND the client mirror; the server trigger enforces the same rule).
+  const [classEligibility, setClassEligibility] = useState<ClassAssignableRoomIds>({ status: 'loading' });
+  const classEligibilitySeqRef = useRef(0);
+  const assignableRooms = filterClassAssignableRooms(rooms, {
+    schoolId: scopedSchoolId,
+    schoolName: (schoolId) => schools.find((school) => school.id === schoolId)?.name ?? null,
+    server: classEligibility,
+  });
   const [filters, setFilters] = useState({
     status: '',
     studentId: '',
@@ -192,6 +198,14 @@ export default function AssignmentManager() {
   };
 
   // Secondary lookup. Never throws and never clears the assignment rows; on failure the evidence is 'unavailable'.
+  // Eligible-case list for the picker. Never fails the assignment list; on failure the picker offers nothing.
+  const loadClassEligibility = async () => {
+    const seq = ++classEligibilitySeqRef.current;
+    setClassEligibility({ status: 'loading' });
+    const result = await loadClassAssignableRoomIds(supabase as unknown as Parameters<typeof loadClassAssignableRoomIds>[0], scopedSchoolId);
+    if (seq === classEligibilitySeqRef.current) setClassEligibility(result);
+  };
+
   const loadChatEvidence = async (assignmentIds: string[], listSeq: number) => {
     const chatSeq = ++chatEvidenceSeqRef.current;
     const current = () => listSeq === listLoadSeqRef.current && chatSeq === chatEvidenceSeqRef.current;
@@ -227,6 +241,8 @@ export default function AssignmentManager() {
     const loadData = async () => {
       setLoading(true);
       setLoadError(null);
+      classEligibilitySeqRef.current += 1;
+      setClassEligibility({ status: 'loading' });
       // Never show rows from a previous school scope while the new scope loads (or if it fails).
       setAssignments([]);
       setChatEvidence({ status: 'loaded', ids: new Set() });
@@ -287,6 +303,7 @@ export default function AssignmentManager() {
         setSpecialties(specialtiesResult.data || []);
         setSchools(schoolsResult.data || []);
         setLoading(false);
+        void loadClassEligibility();
         // Chat evidence loads after the rows are shown; its failure cannot fail the list.
         void loadChatEvidence(loadedAssignments.map((assignment) => assignment.id), seq);
       } catch (error) {
@@ -567,20 +584,20 @@ export default function AssignmentManager() {
       studentsToAssign = selectedBulkStudents;
     }
 
-    // School admins: own-school learners only, and only cases visible to their school.
-    if (!isSuperAdmin(profile)) {
-      for (const studentId of studentsToAssign) {
-        const studentSchoolId = students.find((s) => s.id === studentId)?.school_id ?? null;
-        for (const room of selectedRoomsData) {
-          const refusal = checkSchoolAdminAssignment({ adminSchoolId: profile?.school_id, studentSchoolId, room });
-          if (refusal) {
-            fail(refusal, refusal === 'ASSIGNMENT_CROSS_SCHOOL'
-              ? 'You can only assign cases to students at your own school. Nothing was created.'
-              : refusal === 'ROOM_NOT_VISIBLE_TO_SCHOOL'
-                ? 'This case is not available to your school. Nothing was created.'
+    // School admins: own-school learners only. Every admin: only cases visible to the learner's school.
+    for (const studentId of studentsToAssign) {
+      const studentSchoolId = students.find((s) => s.id === studentId)?.school_id ?? null;
+      for (const room of selectedRoomsData) {
+        const refusal = checkClassAssignment({ superAdmin: isSuperAdmin(profile), adminSchoolId: profile?.school_id, studentSchoolId, room });
+        if (refusal) {
+          fail(refusal, refusal === 'ASSIGNMENT_CROSS_SCHOOL'
+            ? 'You can only assign cases to students at your own school. Nothing was created.'
+            : refusal === 'ROOM_NOT_VISIBLE_TO_SCHOOL'
+              ? `Room ${room.room_number} is not available to the learner's school. Nothing was created.`
+              : refusal === 'LEARNER_SCHOOL_REQUIRED'
+                ? 'The learner has no school, so the case cannot be assigned. Nothing was created.'
                 : 'Your account has no school, so assignments cannot be created. Nothing was created.');
-            return;
-          }
+          return;
         }
       }
     }
@@ -1500,6 +1517,15 @@ export default function AssignmentManager() {
                       <div>
                         <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Available Rooms</p>
                         <div className="mt-2 max-h-56 overflow-y-auto border border-gray-200 rounded-md">
+                          {classEligibility.status === 'loading' && (
+                            <div className="px-4 py-3 text-sm text-gray-500" role="status">Loading eligible cases…</div>
+                          )}
+                          {classEligibility.status === 'unavailable' && (
+                            <div className="px-4 py-3 text-sm text-red-700" role="alert">
+                              Eligible cases could not be loaded, so no case can be assigned right now.
+                              <button type="button" onClick={() => void loadClassEligibility()} className="ml-2 underline">Retry eligible cases</button>
+                            </div>
+                          )}
                           {assignableRooms.map(room => {
                             const roomId = room.id.toString();
                             const hasOrdersConfig = validateRoomOrdersConfig(room);
