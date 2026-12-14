@@ -1,12 +1,12 @@
-// ISOLATED p90hdr PREVIEW front server (localhost only, behind a Tailscale Funnel path).
+// ISOLATED p91adm PREVIEW front server (localhost only, behind a Tailscale Funnel path).
 // - /api/*  -> the isolated preview gateway (auth, rest passthrough), same origin: no CORS, no mixed content
 // - else    -> the static build with SPA fallback to index.html
-// Accepts paths with or without the /p90hdr mount prefix.
+// Accepts paths with or without the /p91adm mount prefix.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-const PORT = Number(process.env.PORT ?? 55784), GATEWAY = process.env.GATEWAY ?? 'http://127.0.0.1:55783', DIST = path.resolve(process.env.DIST);
-const MOUNT = process.env.MOUNT ?? '/p90hdr';
+const PORT = Number(process.env.PORT ?? 55824), GATEWAY = process.env.GATEWAY ?? 'http://127.0.0.1:55823', DIST = path.resolve(process.env.DIST);
+const MOUNT = process.env.MOUNT ?? '/p91adm';
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' };
 const sec = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-robots-tag': 'noindex, nofollow', 'x-frame-options': 'DENY' };
 http.createServer(async (req, res) => {
@@ -26,4 +26,4 @@ http.createServer(async (req, res) => {
     res.writeHead(200, { 'content-type': types[path.extname(file)] ?? 'application/octet-stream', 'cache-control': isIndex ? 'no-store' : 'public, max-age=300', ...sec });
     fs.createReadStream(file).pipe(res);
   } catch (e) { console.error('front error', e?.message); res.writeHead(502, sec); res.end('bad gateway'); }
-}).listen(PORT, '127.0.0.1', () => console.log(`p90hdr front on ${PORT}, dist ${DIST}`));
+}).listen(PORT, '127.0.0.1', () => console.log(`p91adm front on ${PORT}, dist ${DIST}`));

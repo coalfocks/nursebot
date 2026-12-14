@@ -26,6 +26,9 @@ create table public.schools (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   display_name text,
+  slug text,
+  timezone text,
+  enabled_programs text[] not null default array['medical'],
   created_at timestamptz default now()
 );
 create table public.profiles (

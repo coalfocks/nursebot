@@ -1,4 +1,4 @@
-// ISOLATED p90hdr PREVIEW GATEWAY (copied from the p90hdr gateway). Synthetic data only. Not for any shared or production environment.
+// ISOLATED p91adm PREVIEW GATEWAY (copied from the p91adm gateway). Synthetic data only. Not for any shared or production environment.
 // - Supabase-style password login for the synthetic accounts in accounts.json (/auth/v1/*)
 // - /rest/v1/* passthrough to PostgREST (synthetic data only; the preview DB has no production data)
 import http from 'node:http';
@@ -6,11 +6,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 
 const cfg = JSON.parse(fs.readFileSync(new URL('./accounts.json', import.meta.url)));
-const PORT = Number(process.env.PORT ?? 55783), REST = process.env.REST ?? 'http://127.0.0.1:55782';
+const PORT = Number(process.env.PORT ?? 55823), REST = process.env.REST ?? 'http://127.0.0.1:55822';
 const b64 = (b) => Buffer.from(b).toString('base64url');
 const sign = (claims) => { const h = b64(JSON.stringify({ alg: 'HS256', typ: 'JWT' })), p = b64(JSON.stringify(claims)); return `${h}.${p}.${crypto.createHmac('sha256', cfg.jwt_secret).update(`${h}.${p}`).digest('base64url')}`; };
 const verify = (t) => { const [h, p, s] = (t ?? '').split('.'); if (!s) return null; const good = crypto.createHmac('sha256', cfg.jwt_secret).update(`${h}.${p}`).digest('base64url'); if (s.length !== good.length || !crypto.timingSafeEqual(Buffer.from(s), Buffer.from(good))) return null; const c = JSON.parse(Buffer.from(p, 'base64url')); return c.exp && c.exp < Date.now() / 1000 ? null : c; };
-export const ANON_KEY = sign({ role: 'anon', iss: 'p90hdr-preview', iat: 1700000000, exp: 4102444800 });
+export const ANON_KEY = sign({ role: 'anon', iss: 'p91adm-preview', iat: 1700000000, exp: 4102444800 });
 const userJson = (u) => ({ id: u.id, aud: 'authenticated', role: 'authenticated', email: u.email, email_confirmed_at: '2026-12-12T00:00:00Z', app_metadata: { provider: 'email' }, user_metadata: { full_name: u.full_name }, created_at: '2026-12-12T00:00:00Z' });
 const refreshes = new Map(); const attempts = new Map();
 const session = (u) => { const now = Math.floor(Date.now() / 1000); const refresh = crypto.randomBytes(24).toString('base64url'); refreshes.set(refresh, u.id);
@@ -49,4 +49,4 @@ http.createServer(async (req, res) => {
   } catch (e) {
     console.error('gateway error', e?.message); send(res, 500, { error: 'server_error' });
   }
-}).listen(PORT, '127.0.0.1', () => console.log(`p90hdr gateway on ${PORT}; anon key:`, ANON_KEY.slice(0, 12) + '…'));
+}).listen(PORT, '127.0.0.1', () => console.log(`p91adm gateway on ${PORT}; anon key:`, ANON_KEY.slice(0, 12) + '…'));
