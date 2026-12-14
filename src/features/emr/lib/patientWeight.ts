@@ -12,10 +12,16 @@ import { compareVitalsLatestFirst } from './vitalSelection';
  *   2. The patient record weight (patients.weight_kg), when it is a plausible value.
  *   3. Unknown: shown as an explicit "Not recorded" placeholder. A weight is never estimated or generated here.
  *
+ * Steps 2-3 apply ONLY after a successful vitals read (confirmed: no usable weight charted). When the vitals read FAILED
+ * the weight is "Unavailable" (with Retry), never the patient record: the record may be stale (e.g. 16.2 kg on the
+ * record while the chart's current weight is 12 kg), so showing it would present an outdated value as current.
+ *
  * Values outside the chart validation range (0 < kg <= 400, see chartValidation.ts) are ignored, not clamped.
  */
 
 export const WEIGHT_NOT_RECORDED_LABEL = 'Not recorded';
+/** The vitals read failed: the current weight cannot be determined (never fall back to the record). */
+export const WEIGHT_UNAVAILABLE_LABEL = 'Unavailable';
 /** Two sources disagree when they differ by more than this (kg). */
 const DISCREPANCY_TOLERANCE_KG = 0.05;
 
@@ -30,7 +36,15 @@ export type ResolvedWeight =
       patientRecordKg?: number;
     }
   | { status: 'known'; kg: number; source: 'patient' }
-  | { status: 'unknown' };
+  | { status: 'unknown' }
+  /** The vitals read failed; the weight is not known until a retry succeeds. */
+  | { status: 'unavailable' };
+
+/** Outcome of this view's vitals read: 'error' (read failed) is distinct from 'ok' with no rows (confirmed empty). */
+export type VitalsReadOutcome =
+  | { status: 'loading' }
+  | { status: 'ok'; rows: readonly VitalSigns[] }
+  | { status: 'error'; message?: string };
 
 export const isPlausibleWeightKg = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 400;
@@ -61,14 +75,32 @@ export const resolvePatientWeight = (input: {
   return { status: 'unknown' };
 };
 
+/**
+ * Weight for a view from its vitals read outcome: 'loading' while reading, Unavailable when the read failed, otherwise
+ * resolvePatientWeight (charted weight, then, only for a confirmed read, the patient record).
+ */
+export const resolveWeightFromRead = (
+  patientWeightKg: number | null | undefined,
+  read: VitalsReadOutcome,
+): ResolvedWeight | 'loading' => {
+  if (read.status === 'loading') return 'loading';
+  if (read.status === 'error') return { status: 'unavailable' };
+  return resolvePatientWeight({ patientWeightKg, vitals: read.rows });
+};
+
 /** "12 kg", "16.2 kg", "3.45 kg"; at most two decimals, no trailing zeros. */
 export const formatWeightKg = (kg: number): string => `${Number(kg.toFixed(2))} kg`;
 
 export const formatResolvedWeight = (weight: ResolvedWeight | null | undefined): string =>
-  weight && weight.status === 'known' ? formatWeightKg(weight.kg) : WEIGHT_NOT_RECORDED_LABEL;
+  weight?.status === 'known'
+    ? formatWeightKg(weight.kg)
+    : weight?.status === 'unavailable'
+      ? WEIGHT_UNAVAILABLE_LABEL
+      : WEIGHT_NOT_RECORDED_LABEL;
 
 /** Where the shown value came from (Vitals card caption). */
 export const describeWeightSource = (weight: ResolvedWeight | null | undefined): string => {
+  if (weight?.status === 'unavailable') return 'Vitals could not be loaded';
   if (!weight || weight.status === 'unknown') return 'No weight charted';
   return weight.source === 'vitals' ? 'Latest charted weight' : 'Patient record weight (no weight charted in vitals)';
 };

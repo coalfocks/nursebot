@@ -16,7 +16,9 @@ import { isLearnerChartView, redactStaffIdentity } from '../features/emr/lib/sta
 import { LabResults } from '../features/emr/components/LabResults';
 import { VitalSignsComponent } from '../features/emr/components/VitalSigns';
 import { formatVitalValue, selectLatestVitals, sortVitalsLatestFirst } from '../features/emr/lib/vitalSelection';
-import { formatResolvedWeight, formatWeightKg, latestChartedWeight, resolvePatientWeight, type ResolvedWeight } from '../features/emr/lib/patientWeight';
+import { formatResolvedWeight, formatWeightKg } from '../features/emr/lib/patientWeight';
+import { publishChartVitals } from '../features/emr/lib/chartVitalsRead';
+import { useResolvedPatientWeight } from '../hooks/useResolvedPatientWeight';
 import { codeStatusDisplay } from '../features/emr/lib/codeStatus';
 import {
   createPendingVitalWrite,
@@ -89,8 +91,7 @@ export default function EmrDashboard() {
   );
   const [modalContent, setModalContent] = useState<{ type: 'image' | 'text'; content: string; title: string } | null>(null);
   // Overview vitals + its editor carry the chart isolation key they were created under (same key as the flowsheet).
-  // weightVital: latest reading in this view that charted a weight (header weight; same rule as the Vitals tab).
-  const [overviewVitalsState, setOverviewVitals] = useState<{ key: string; vital: VitalSigns | null; weightVital: VitalSigns | null } | null>(null);
+  const [overviewVitalsState, setOverviewVitals] = useState<{ key: string; vital: VitalSigns | null } | null>(null);
   const [vitalsEditorState, setVitalsEditor] = useState<OverviewVitalsEditor | null>(null);
   const [vitalsNoticeState, setVitalsNotice] = useState<{ key: string; text: string } | null>(null);
   // The tab the learner clicked (null until they click). What actually shows is resolved below, once Monitoring's availability is known.
@@ -140,15 +141,13 @@ export default function EmrDashboard() {
   const vitalsInFlightKey = useRef<string | null>(null);
   const vitalsEditorSeq = useRef(0);
   const overviewVitals = overviewVitalsState?.key === vitalsKey ? overviewVitalsState.vital : null;
-  // One resolved weight for the header (admin + learner) from this view's own (cutoff-filtered) vitals read.
-  const headerWeight: ResolvedWeight | 'loading' | null = !selectedPatient
-    ? null
-    : overviewVitalsState?.key === vitalsKey
-      ? resolvePatientWeight({
-          patientWeightKg: selectedPatient.weightKg,
-          vitals: overviewVitalsState.weightVital ? [overviewVitalsState.weightVital] : [],
-        })
-      : 'loading';
+  // One resolved weight for the header (admin + learner): the shared, cutoff-scoped vitals read for this chart, the same
+  // entry the Vitals tab shows. A failed read is "Unavailable" + Retry (never the patient record).
+  const { weight: headerWeight, retry: retryHeaderWeight } = useResolvedPatientWeight(
+    selectedPatient,
+    effectiveAssignmentId,
+    selectedPatient?.roomId ?? null,
+  );
   const headerCode = codeStatusDisplay(selectedPatient?.codeStatus);
   const vitalsEditor = vitalsEditorState?.key === vitalsKey ? vitalsEditorState : null;
   const vitalsNotice = vitalsNoticeState?.key === vitalsKey ? vitalsNoticeState.text : null;
@@ -393,10 +392,21 @@ export default function EmrDashboard() {
   const loadOverviewVitals = useCallback(
     async (requestKey: string, signal: AbortSignal): Promise<VitalSigns | null | undefined> => {
       if (!selectedPatientId) return undefined;
-      const vitals = await emrApi.listVitals(selectedPatientId, effectiveAssignmentId, selectedRoomId);
+      let vitals: VitalSigns[];
+      try {
+        vitals = sortVitalsLatestFirst(
+          await emrApi.listFlowsheetVitals(selectedPatientId, effectiveAssignmentId, selectedRoomId, { signal }),
+        );
+      } catch (error) {
+        if (signal.aborted || vitalsKeyRef.current !== requestKey) return undefined;
+        console.error('Error fetching overview vitals', error);
+        setOverviewVitals({ key: requestKey, vital: null }); // failed read: no overview values (header shows Unavailable)
+        return null;
+      }
       if (signal.aborted || vitalsKeyRef.current !== requestKey) return undefined; // late read for another chart
       const latest = selectLatestVitals(vitals, effectiveAssignmentId) ?? null;
-      setOverviewVitals({ key: requestKey, vital: latest, weightVital: latestChartedWeight(vitals) ?? null });
+      setOverviewVitals({ key: requestKey, vital: latest });
+      publishChartVitals({ patientId: selectedPatientId, assignmentId: effectiveAssignmentId, roomId: selectedRoomId }, vitals);
       return latest;
     },
     [selectedPatientId, selectedRoomId, effectiveAssignmentId],
@@ -737,8 +747,9 @@ export default function EmrDashboard() {
         setOverviewVitals({
           key: requestKey,
           vital: selectLatestVitals(sortVitalsLatestFirst(rows), effectiveAssignmentId) ?? null,
-          weightVital: latestChartedWeight(rows) ?? null,
         });
+        // Same chart as this view (overview editing is baseline-only): the header weight follows the confirmed rows.
+        if (isCurrent()) publishChartVitals({ patientId: pending.patientId, assignmentId: effectiveAssignmentId, roomId: pending.roomId }, rows);
       }
     };
     try {
@@ -830,6 +841,16 @@ export default function EmrDashboard() {
                 <span data-testid="emr-header-weight" className={showAdminLayout ? 'font-semibold text-foreground' : 'font-semibold text-white'}>
                   Wt: {headerWeight === 'loading' ? '…' : formatResolvedWeight(headerWeight)}
                 </span>
+                {headerWeight && headerWeight !== 'loading' && headerWeight.status === 'unavailable' && (
+                  <button
+                    type="button"
+                    data-testid="emr-header-weight-retry"
+                    onClick={retryHeaderWeight}
+                    className={`rounded px-1 text-xs font-semibold underline underline-offset-2 ${showAdminLayout ? 'text-primary hover:bg-muted' : 'text-white hover:bg-white/10'}`}
+                  >
+                    Retry
+                  </button>
+                )}
                 {educatorAccess && headerWeight && headerWeight !== 'loading' && headerWeight.status === 'known' && headerWeight.source === 'vitals' && headerWeight.patientRecordKg !== undefined && (
                   <span data-testid="emr-header-weight-discrepancy" className={showAdminLayout ? 'text-amber-700' : 'text-amber-200'}>
                     (patient record {formatWeightKg(headerWeight.patientRecordKg)}; charted weight shown)

@@ -17,6 +17,8 @@ export type CasePatientBannerProps = {
    * the record weight never flashes before the charted weight arrives.
    */
   weight?: ResolvedWeight | 'loading' | null;
+  /** Re-read the chart's vitals; offered when the weight is 'unavailable' (the vitals read failed). */
+  onRetryWeight?: () => void;
   onBack: () => void;
   /** Single-line banner for short viewports (on-screen keyboard open). */
   compact?: boolean;
@@ -55,7 +57,7 @@ function Fact({
  * the EMR patient, name, age/sex, MRN, code status, allergies and weight. Code status and weight are always shown
  * once the patient is linked; missing values use an explicit placeholder ("Not documented" / "Not recorded").
  */
-export function CasePatientBanner({ roomNumber, statusBadge, caseContext, patient, weight, onBack, compact = false }: CasePatientBannerProps) {
+export function CasePatientBanner({ roomNumber, statusBadge, caseContext, patient, weight, onRetryWeight, onBack, compact = false }: CasePatientBannerProps) {
   const age = ageFromDateOfBirth(patient?.dateOfBirth);
   const ageSex = [age !== null ? `${age}y` : null, patient?.gender ?? null].filter(Boolean).join(' ');
   const allergies = patient?.allergies?.filter((item) => item.trim()) ?? [];
@@ -117,6 +119,16 @@ export function CasePatientBanner({ roomNumber, statusBadge, caseContext, patien
                 valueTestId="banner-weight"
               >
                 {weightLoading ? '…' : formatResolvedWeight(resolvedWeight)}
+                {resolvedWeight?.status === 'unavailable' && onRetryWeight && (
+                  <button
+                    type="button"
+                    data-testid="banner-weight-retry"
+                    onClick={onRetryWeight}
+                    className="ml-1.5 rounded px-1 text-xs font-semibold not-italic text-white underline underline-offset-2 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                  >
+                    Retry
+                  </button>
+                )}
               </Fact>
             )}
           </dl>

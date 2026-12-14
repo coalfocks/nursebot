@@ -23,7 +23,9 @@ import { useAuthStore } from '../../../stores/authStore';
 import { isSuperAdmin } from '../../../lib/roles';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { selectLatestVitals } from '../lib/vitalSelection';
-import { describeWeightSource, formatResolvedWeight, resolvePatientWeight } from '../lib/patientWeight';
+import { describeWeightSource, formatResolvedWeight } from '../lib/patientWeight';
+import { publishChartVitals } from '../lib/chartVitalsRead';
+import { useResolvedPatientWeight } from '../../../hooks/useResolvedPatientWeight';
 import { VitalsFlowsheet } from './VitalsFlowsheet';
 import { dataTableUpdateToCorrectionValues, type FlowsheetObservation } from '../lib/vitalFlowsheet';
 import {
@@ -56,6 +58,8 @@ interface VitalSignsProps {
 export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) {
   const [vitals, setVitals] = useState<VitalSigns[]>([]);
   const [isLoadingVitals, setIsLoadingVitals] = useState(true);
+  // The list read failed (distinct from a confirmed read with no rows): show an error + Retry, never "No data".
+  const [vitalsLoadFailed, setVitalsLoadFailed] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [editingVital, setEditingVital] = useState<VitalSigns | null>(null);
   const [editValues, setEditValues] = useState<VitalEditValues>({});
@@ -112,17 +116,52 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
     setIsGenerating(false);
   }, [requestIdentity]);
 
+  // Weight: the shared, cutoff-scoped read for this chart (same entry as the EMR header and the learner banner).
+  const { weight: sharedWeight, retry: retrySharedWeight } = useResolvedPatientWeight(patient, assignmentId, patient.roomId ?? null);
+
+  /**
+   * This view's vitals (throwing, cutoff-scoped read). Ok: rows shown and shared with the header/banner weight.
+   * Failure: rows cleared and flagged; nothing is published, so a failed read never looks like "no vitals".
+   */
+  const readVitalsList = async (request: ReturnType<typeof requestIdentity.capture>): Promise<boolean> => {
+    let data: VitalSigns[];
+    try {
+      data = sortVitalsLatestFirst(await emrApi.listFlowsheetVitals(patient.id, assignmentId, patient.roomId ?? null));
+    } catch (error) {
+      if (!requestIdentity.isCurrent(request)) return false;
+      console.error('Error fetching vitals', error);
+      setVitals([]);
+      setVitalsLoadFailed(true);
+      setIsLoadingVitals(false);
+      return false;
+    }
+    if (!requestIdentity.isCurrent(request)) return false; // late read for another chart
+    setVitals(data);
+    setVitalsLoadFailed(false);
+    setIsLoadingVitals(false);
+    publishChartVitals({ patientId: patient.id, assignmentId, roomId: patient.roomId ?? null }, data);
+    return true;
+  };
+
   useEffect(() => {
     const request = requestIdentity.capture();
     setVitals([]);
+    setVitalsLoadFailed(false);
     setIsLoadingVitals(true);
-    void (async () => {
-      const data = await emrApi.listVitals(patient.id, assignmentId, patient.roomId ?? null);
-      if (!requestIdentity.isCurrent(request)) return;
-      setVitals(data);
-      setIsLoadingVitals(false);
-    })();
+    void readVitalsList(request);
+    // readVitalsList only uses the identity-scoped values listed here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [patient.id, patient.roomId, assignmentId, requestIdentity]);
+
+  /** Retry after a failed read: re-read the list and the shared weight (header + banner recover too). */
+  const retryVitalsRead = () => {
+    const request = requestIdentity.capture();
+    if (vitalsLoadFailed) {
+      setIsLoadingVitals(true);
+      void readVitalsList(request);
+    }
+    retrySharedWeight();
+  };
 
   useEffect(() => {
     const request = requestIdentity.capture();
@@ -248,7 +287,10 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
       }));
 
       if (requestIdentity.isCurrent(request)) setVitals([...rangedVitals, ...vitals]); // never onto another chart
-      void emrApi.addVitals(rangedVitals, isAdmin ? null : roomIdForScope);
+      // Weight follows what the server stored (shared read), not the unsaved local rows.
+      void emrApi.addVitals(rangedVitals, isAdmin ? null : roomIdForScope).then(() => {
+        if (requestIdentity.isCurrent(request)) retrySharedWeight();
+      });
     } catch (error) {
       console.error('Error generating vitals:', error);
     } finally {
@@ -257,7 +299,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
   };
 
   const latestVitals = selectLatestVitals(vitals, assignmentId);
-  const resolvedWeight = resolvePatientWeight({ patientWeightKg: patient.weightKg, vitals });
+  const resolvedWeight = sharedWeight;
 
   const openVitalEditor = (vital: VitalSigns) => {
     if (editInFlight.current || editConfirm) return; // an unconfirmed save keeps its editor
@@ -269,9 +311,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
 
   const reloadVitals = async (request = requestIdentity.capture()) => {
     if (!requestIdentity.isCurrent(request)) return;
-    const data = await emrApi.listVitals(patient.id, assignmentId, patient.roomId ?? null);
-    if (!requestIdentity.isCurrent(request)) return; // late read for another chart
-    setVitals(data);
+    await readVitalsList(request);
   };
 
   const handleSaveVitalEdit = async () => {
@@ -348,8 +388,14 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
 
   const showConfirmedRows = async (rows: FlowsheetObservation[] | undefined, request: ReturnType<typeof requestIdentity.capture>) => {
     if (!rows) return;
-    if (!assignmentId) setVitals(sortVitalsLatestFirst(rows)); // the confirming read IS this view's read
-    else await reloadVitals(request); // attempt view: keep its own (cutoff) read
+    if (!assignmentId) {
+      // The confirming read IS this view's read (same chart: shared with the header weight too).
+      setVitals(sortVitalsLatestFirst(rows));
+      setVitalsLoadFailed(false);
+      if (requestIdentity.isCurrent(request)) publishChartVitals({ patientId: patient.id, assignmentId, roomId: patient.roomId ?? null }, rows);
+    } else {
+      await reloadVitals(request); // attempt view: keep its own (cutoff) read
+    }
   };
 
   const runDataTableWrite = async (
@@ -464,8 +510,11 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
     }
   };
 
-  // Same resolver as the banner/header: latest charted weight in this view, else patient record, else Not recorded.
+  // Same shared read + resolver as the banner/header: latest charted weight in this view, else (only after a successful
+  // read) the patient record, else Not recorded. A failed read shows Unavailable + Retry.
   // Rendered even when no vitals are charted yet, so the Vitals tab never leaves weight blank while the header shows one.
+  const weightIsKnown = resolvedWeight !== 'loading' && resolvedWeight?.status === 'known';
+  const weightUnavailable = resolvedWeight !== 'loading' && resolvedWeight?.status === 'unavailable';
   const weightCard = (
     <Card>
       <CardContent className="p-4">
@@ -473,12 +522,17 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
           <Activity className="h-4 w-4 text-purple-500" />
           <span className="text-sm font-medium">Weight</span>
         </div>
-        <div data-testid="vitals-weight" className={`text-2xl font-bold ${resolvedWeight.status === 'known' ? '' : 'text-muted-foreground'}`}>
-          {formatResolvedWeight(resolvedWeight)}
+        <div data-testid="vitals-weight" className={`text-2xl font-bold ${weightIsKnown ? '' : 'text-muted-foreground'}`}>
+          {resolvedWeight === 'loading' ? '…' : formatResolvedWeight(resolvedWeight)}
         </div>
         <p data-testid="vitals-weight-source" className="mt-1 text-xs text-muted-foreground">
-          {describeWeightSource(resolvedWeight)}
+          {resolvedWeight === 'loading' ? 'Loading…' : describeWeightSource(resolvedWeight)}
         </p>
+        {weightUnavailable && (
+          <Button data-testid="vitals-weight-retry" variant="outline" size="sm" className="mt-2" onClick={retryVitalsRead}>
+            Retry
+          </Button>
+        )}
       </CardContent>
     </Card>
   );
@@ -488,7 +542,9 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-2xl font-bold">Vital Signs</h2>
-          <p className="text-muted-foreground">{isLoadingVitals ? 'Loading…' : latestVitals ? 'Latest vitals' : 'No data'}</p>
+          <p className="text-muted-foreground">
+            {isLoadingVitals ? 'Loading…' : vitalsLoadFailed ? 'Vitals could not be loaded' : latestVitals ? 'Latest vitals' : 'No data'}
+          </p>
         </div>
         {isAdmin && (
           <Button onClick={handleGenerateVitals} disabled={isGenerating} className="flex items-center gap-2">
@@ -547,6 +603,15 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
       )}
 
       {/* Current Vitals Overview */}
+      {vitalsLoadFailed && !isLoadingVitals && (
+        <div data-testid="vitals-load-error" role="alert" className="flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm">
+          <span>Vitals could not be loaded. The values shown may be incomplete.</span>
+          <Button data-testid="vitals-load-retry" variant="outline" size="sm" onClick={retryVitalsRead}>
+            Retry
+          </Button>
+        </div>
+      )}
+
       {!latestVitals && !isLoadingVitals && <div className="grid grid-cols-2 md:grid-cols-4 gap-4">{weightCard}</div>}
 
       {latestVitals && (
