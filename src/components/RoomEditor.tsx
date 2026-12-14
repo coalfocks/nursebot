@@ -16,6 +16,7 @@ import { mergePatientChatContext, normalizePatientResponseMode } from '../lib/pa
 import { buildContextOnlyEmrPayload, buildContextOnlyRoomUpdate, parseRoomEmrContext } from '../lib/roomEditorPersistence';
 import { buildConversationPromptPatch, resolveAuthoredConversationPrompt, type ConversationPromptKind } from '../lib/conversationPrompts';
 import { availabilityPatchValue, describeRoomAvailabilityChange } from '../lib/roomAvailability';
+import { describeCodeStatusConflict, resolveNewPatientCodeStatus, roomCaseTexts } from '../features/emr/lib/codeStatus';
 
 type Room = Database['public']['Tables']['rooms']['Row'];
 type Specialty = Database['public']['Tables']['specialties']['Row'];
@@ -891,10 +892,14 @@ export default function RoomEditor({ room, onSave, onCancel, onRoomPatch }: Room
           const lastName = rest.join(' ') || 'Patient';
           const mrn = `ROOM-${inserted.room_number}-${Date.now()}`;
 
+          // New simulated patient: Full Code unless the saved room's case text explicitly says otherwise (then left for review).
+          // The authored nurse text is scanned as typed too, so a merge problem can never hide a DNR/DNI behind a default.
+          const codeStatusDecision = resolveNewPatientCodeStatus({ caseTexts: [...roomCaseTexts(inserted), nurseContext] });
           const patientPayload = {
             room_id: inserted.id,
             school_id: inserted.school_id ?? finalSchoolId,
             mrn,
+            code_status: codeStatusDecision.codeStatus,
             first_name: firstName || 'Patient',
             last_name: lastName,
             date_of_birth: '1990-01-01',
@@ -913,6 +918,7 @@ export default function RoomEditor({ room, onSave, onCancel, onRoomPatch }: Room
             console.error('Failed to create patient for room', patientError);
             setError('Room saved, but failed to create EMR patient. Please link manually in Room Management.');
           } else {
+            if (codeStatusDecision.reason === 'conflict') alert(describeCodeStatusConflict(codeStatusDecision.conflicts));
             timelinePatientId = patientRecord.id;
             timelineRoomId = inserted.id;
             await supabase.from('rooms').update({ patient_id: patientRecord.id }).eq('id', inserted.id);

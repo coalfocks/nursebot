@@ -17,6 +17,7 @@ import { isAssignmentWindowOpen } from '../lib/assignmentWindow';
 import { CasePatientBanner } from '../components/CasePatientBanner';
 import { isCompactViewport, useVisualViewportHeight } from '../hooks/useVisualViewportHeight';
 import type { Patient } from '../features/emr/lib/types';
+import { useResolvedPatientWeight } from '../hooks/useResolvedPatientWeight';
 
 type Assignment = Database['public']['Tables']['student_room_assignments']['Row'] & {
   room: Database['public']['Tables']['rooms']['Row'] & {
@@ -35,6 +36,19 @@ export default function AssignmentView() {
   const [retryingFeedback, setRetryingFeedback] = useState(false);
   const [casePatient, setCasePatient] = useState<Patient | null>(null);
   const compactViewport = isCompactViewport(useVisualViewportHeight());
+  // Same read as the attempt's Vitals tab (Case Start cutoff applies), so banner and Vitals show one weight.
+  // Only once the loaded assignment is the one in the URL: an assignment switch never reads (or shows) the previous
+  // chart's weight, value or failure, under the new attempt.
+  const bannerChartPatient = assignment && assignment.id === assignmentId ? casePatient : null;
+  const { weight: casePatientWeight, retry: retryCasePatientWeight } = useResolvedPatientWeight(
+    bannerChartPatient,
+    assignment?.id,
+    assignment?.room?.id ?? null,
+  );
+  // Assignment switch: drop the previous case's patient until the chat links the new one.
+  useEffect(() => {
+    setCasePatient(null);
+  }, [assignmentId]);
 
   useEffect(() => {
     if (!user) {
@@ -273,6 +287,8 @@ export default function AssignmentView() {
         statusBadge={getStatusBadge(assignment.status)}
         caseContext={caseContext}
         patient={casePatient}
+        weight={casePatientWeight}
+        onRetryWeight={retryCasePatientWeight}
         compact={compactViewport}
         onBack={() => navigate('/assignments')}
       />

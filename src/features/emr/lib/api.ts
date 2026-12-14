@@ -19,6 +19,7 @@ import type {
 
 import { resolveOverrideScope, scopeMatchesContext, type RoomLineage } from './scope';
 import { normalizeTemperatureF } from './temperature';
+import { normalizeCodeStatus } from './codeStatus';
 import { sortVitalsLatestFirst } from './vitalSelection';
 import { resolveFlowsheetVitals, type FlowsheetObservation, type FlowsheetValues } from './vitalFlowsheet';
 import { mapManualMarPacket, type ManualMarPacket, type ManualMarPacketResult, type ManualMarReadiness } from './manualMar';
@@ -227,7 +228,8 @@ const mapPatient = (
   admissionDate: row.admission_date ?? undefined,
   attendingPhysician: row.attending_physician ?? undefined,
   allergies: row.allergies ?? [],
-  codeStatus: (row.code_status as Patient['codeStatus']) ?? undefined,
+  // Canonical spelling only ("Full code" -> "Full Code"); blank stays undocumented. Never defaulted on read.
+  codeStatus: normalizeCodeStatus(row.code_status),
   deletedAt: row.deleted_at,
   customOverviewSections:
     (row.custom_overview_sections as { sections?: CustomOverviewSection[] } | null | undefined)?.sections ??

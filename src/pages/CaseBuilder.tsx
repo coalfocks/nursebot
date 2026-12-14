@@ -18,6 +18,7 @@ import {
 import { DEFAULT_HOSPITAL_TIMELINE, mergeHospitalTimelineIntoNurseContext, parseHospitalTimeline, timelineTrend, validateHospitalTimeline, type EncounterType, type HospitalTimeline } from '../lib/hospitalTimeline';
 import { HospitalTimelineEditor } from '../components/HospitalTimelineEditor';
 import { normalizeAuthoredConversationPrompt } from '../lib/conversationPrompts';
+import { describeCodeStatusConflict, resolveNewPatientCodeStatus, roomCaseTexts } from '../features/emr/lib/codeStatus';
 
 type CaseBlueprint = Database['public']['Tables']['case_blueprints']['Row'];
 type BedsideRequirement = 'yes' | 'no' | 'situational';
@@ -729,6 +730,13 @@ export default function CaseBuilder() {
             blueprint.id,
             roomNumber,
           );
+          const newPatientCodeStatus = resolveNewPatientCodeStatus({
+            authored: patient.codeStatus,
+            caseTexts: roomCaseTexts(roomPayload),
+          });
+          if (newPatientCodeStatus.reason === 'conflict') {
+            console.warn('[CASE_CODE_STATUS_CONFLICT]', describeCodeStatusConflict(newPatientCodeStatus.conflicts));
+          }
           const patientPayload = {
             id: deterministicPatientId,
             room_id: roomRecord.id,
@@ -742,7 +750,9 @@ export default function CaseBuilder() {
             service: blueprint.specialty,
             attending_physician: null,
             allergies: asStringArray(patient.allergies),
-            code_status: asString(patient.codeStatus),
+            // Authored status kept (canonical spelling); otherwise Full Code unless the case text explicitly says
+            // otherwise, in which case it stays undocumented for review (never silently defaulted over a conflict).
+            code_status: newPatientCodeStatus.codeStatus,
           };
 
           const { data: existingPatient, error: existingPatientError } = await supabase

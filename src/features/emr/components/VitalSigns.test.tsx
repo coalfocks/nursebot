@@ -203,3 +203,15 @@ describe('VitalSigns chart isolation (Data Table editor)', () => {
     }
   });
 });
+
+describe('weight card without charted vitals', () => {
+  it('still shows the resolved weight (patient record, else Not recorded) when no vitals are charted', async () => {
+    api.listVitals.mockResolvedValue([]);
+    const { unmount } = render(<VitalSignsComponent patient={{ ...patient, weightKg: 58 }} />);
+    expect(await screen.findByTestId('vitals-weight')).toHaveTextContent('58 kg');
+    expect(screen.getByTestId('vitals-weight-source')).toHaveTextContent(/patient record/i);
+    unmount();
+    render(<VitalSignsComponent patient={{ ...patient, weightKg: undefined }} />);
+    expect(await screen.findByTestId('vitals-weight')).toHaveTextContent('Not recorded');
+  });
+});

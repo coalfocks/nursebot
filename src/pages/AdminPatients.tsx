@@ -6,6 +6,7 @@ import { isSuperAdmin } from '../lib/roles';
 import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
 import type { Database } from '../lib/database.types';
 import { Trash2, Edit } from 'lucide-react';
+import { resolveNewPatientCodeStatus } from '../features/emr/lib/codeStatus';
 
 type PatientRow = Database['public']['Tables']['patients']['Row'];
 
@@ -73,10 +74,13 @@ export default function AdminPatients() {
         attending_physician: null,
       };
       if (editingId) {
+        // Edits never touch code_status (existing charts keep whatever they have).
         const { error: updateError } = await supabase.from('patients').update(payload).eq('id', editingId);
         if (updateError) throw updateError;
       } else {
-        const { error: insertError } = await supabase.from('patients').insert([payload]);
+        // New patient (no linked case text yet): Full Code default.
+        const { codeStatus } = resolveNewPatientCodeStatus();
+        const { error: insertError } = await supabase.from('patients').insert([{ ...payload, code_status: codeStatus }]);
         if (insertError) throw insertError;
       }
       setForm({

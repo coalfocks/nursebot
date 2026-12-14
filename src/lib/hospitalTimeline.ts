@@ -144,9 +144,41 @@ export function renderHospitalTimelineForNurse(timeline: HospitalTimeline): stri
   return `${HOSPITAL_TIMELINE_NURSE_MARKER}\nVerified chart history and trends (answer only when asked; do not volunteer a data dump or hidden goals):\n${facts.join('\n')}`;
 }
 
+/** A line that is only a bracketed upper-case heading, e.g. `[AUTHORED HOSPITAL COURSE]` (surrounding spaces/CR allowed). */
+const STANDALONE_HEADING_LINE = /^[ \t]*\[[A-Z][A-Z0-9 &/_()'-]*\][ \t]*\r?$/;
+const isHospitalTimelineHeadingLine = (line: string) =>
+  STANDALONE_HEADING_LINE.test(line) && line.trim() === HOSPITAL_TIMELINE_NURSE_MARKER;
+
+/**
+ * Removes every previously rendered authored-course section from nurse text, keeping everything else verbatim.
+ *
+ * The section is the span the merge below appends: a line that is exactly `[AUTHORED HOSPITAL COURSE]` (leading/trailing
+ * spaces and a Windows `\r` tolerated) through the line before the next standalone bracketed heading line
+ * (`[SOMETHING]`) or the end of the text. The marker is compared as a literal string, never used as a pattern, and an
+ * inline mention of the phrase inside a sentence is not a heading and is kept.
+ */
+export function stripHospitalTimelineFromNurseContext(current: string | null | undefined): string {
+  const lines = (current ?? '').split('\n');
+  const kept: string[] = [];
+  let inTimeline = false;
+  for (const line of lines) {
+    if (isHospitalTimelineHeadingLine(line)) {
+      inTimeline = true;
+      continue;
+    }
+    if (inTimeline && STANDALONE_HEADING_LINE.test(line)) inTimeline = false;
+    if (!inTimeline) kept.push(line);
+  }
+  return kept.join('\n').trim();
+}
+
+/**
+ * Nurse text + exactly one authored-course block at the end. Idempotent: merging the same timeline again yields the
+ * same string (the old block is replaced, never duplicated; the authored text is never dropped).
+ */
 export function mergeHospitalTimelineIntoNurseContext(current: string | null | undefined, timeline: HospitalTimeline): string {
   const block = renderHospitalTimelineForNurse(timeline);
-  const withoutPrevious = (current ?? '').replace(new RegExp(`\\n?${HOSPITAL_TIMELINE_NURSE_MARKER}[\\s\\S]*$`), '').trim();
+  const withoutPrevious = stripHospitalTimelineFromNurseContext(current);
   return [withoutPrevious, block].filter(Boolean).join('\n\n');
 }
 

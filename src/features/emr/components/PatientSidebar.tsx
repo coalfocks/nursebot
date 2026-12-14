@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { Patient } from '../lib/types';
+import { codeStatusDisplay } from '../lib/codeStatus';
 import { Card } from './ui/Card';
 import { Badge } from './ui/Badge';
 import { Input } from './ui/Input';
@@ -62,9 +63,14 @@ export function PatientSidebar({ selectedPatient, onPatientSelect, patients }: P
             </div>
 
             <div className="mt-2 flex items-center justify-between">
-              <Badge variant={patient.codeStatus === 'Full Code' ? 'default' : 'destructive'} className="text-xs">
-                {patient.codeStatus}
-              </Badge>
+              {(() => {
+                const code = codeStatusDisplay(patient.codeStatus);
+                return (
+                  <Badge variant={!code.documented ? 'outline' : code.emphasis ? 'destructive' : 'default'} className="text-xs">
+                    {code.documented ? code.label : `Code: ${code.label}`}
+                  </Badge>
+                );
+              })()}
             </div>
           </Card>
         ))}
