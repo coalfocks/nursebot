@@ -234,7 +234,9 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback,
         </div>
       );
     }
-    return null;
+    // A completed review without component scores (e.g. a legacy grade-only row) still gets the single review entry
+    // point below; the case page no longer has a second banner button that used to cover this.
+    if (assignment.feedback_status !== 'completed') return null;
   }
 
   // The detailed v2 debrief is a dedicated page. Do not render the retired

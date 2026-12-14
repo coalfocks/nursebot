@@ -54,4 +54,9 @@ describe('failed feedback recovery', () => {
     expect(screen.getAllByRole('button')).toHaveLength(1);
     expect(screen.queryByText('Feedback ready')).toBeNull();
   });
+  it('a completed review without component scores (legacy) keeps its one review entry point', () => {
+    render(<FeedbackSidebar assignment={{ id: 'assignment', status: 'completed', feedback_status: 'completed', technical_incomplete: false, communication_score: null, mdm_score: null, grade: 4 } as never} />);
+    expect(screen.getAllByRole('button', { name: 'Review your feedback' })).toHaveLength(1);
+    expect(screen.queryByText('No score assigned')).toBeNull();
+  });
 });
