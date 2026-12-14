@@ -12,6 +12,7 @@ import type {
 import { emrApi } from '../features/emr/lib/api';
 import { PatientSidebar } from '../features/emr/components/PatientSidebar';
 import { ClinicalNotes } from '../features/emr/components/ClinicalNotes';
+import { isLearnerChartView, redactStaffIdentity } from '../features/emr/lib/staffIdentityRedaction';
 import { LabResults } from '../features/emr/components/LabResults';
 import { VitalSignsComponent } from '../features/emr/components/VitalSigns';
 import { formatVitalValue, selectLatestVitals, sortVitalsLatestFirst } from '../features/emr/lib/vitalSelection';
@@ -104,6 +105,8 @@ export default function EmrDashboard() {
     ? undefined
     : assignmentId ?? (selectedPatient?.roomId === derivedAssignmentRoomId ? derivedAssignmentId : undefined);
   const educatorAccess = hasAdminAccess(profile);
+  // Learner and sandbox/test-user chart: staff identity is hidden in what is shown (display only; stored data unchanged).
+  const learnerChartView = isLearnerChartView(profile);
   // Server-backed Monitoring: only for a learner's own assignment, only when the server says this room uses it.
   const monitoring = useEmrMonitoring(forceBaseline ? undefined : effectiveAssignmentId);
   const monitoringTab = monitoring.status === 'enabled';
@@ -922,12 +925,15 @@ export default function EmrDashboard() {
                   </CardHeader>
                   <CardContent>
                     <div className="space-y-2">
-                      <div className="flex justify-between" data-testid="overview-vitals-collected">
-                        <span className="text-sm text-muted-foreground">Collected</span>
-                        <span className="text-sm font-medium" title={overviewVitals?.timestamp ?? undefined}>
-                          {overviewVitals?.timestamp ? new Date(overviewVitals.timestamp).toLocaleString() : '—'}
-                        </span>
-                      </div>
+                      {/* The learner/sandbox card omits the redundant Collected row (the Vitals tab keeps every collection time). */}
+                      {!learnerChartView && (
+                        <div className="flex justify-between" data-testid="overview-vitals-collected">
+                          <span className="text-sm text-muted-foreground">Collected</span>
+                          <span className="text-sm font-medium" title={overviewVitals?.timestamp ?? undefined}>
+                            {overviewVitals?.timestamp ? new Date(overviewVitals.timestamp).toLocaleString() : '—'}
+                          </span>
+                        </div>
+                      )}
                       <div className="flex justify-between">
                         <span className="text-sm text-muted-foreground">Temperature</span>
                         <span className="text-sm font-medium" data-testid="overview-vitals-temperature">
@@ -1062,7 +1068,14 @@ export default function EmrDashboard() {
                     </CardHeader>
                     <CardContent>
                       {roomMeta?.delivery_note ? (
-                        <p className="text-sm text-muted-foreground whitespace-pre-wrap">{roomMeta.delivery_note}</p>
+                        <p className="text-sm text-muted-foreground whitespace-pre-wrap" data-testid="overview-delivery-note">
+                          {learnerChartView
+                            ? redactStaffIdentity(roomMeta.delivery_note, {
+                                staffNames: [selectedPatient.attendingPhysician],
+                                patientNames: [selectedPatient.firstName, selectedPatient.lastName],
+                              })
+                            : roomMeta.delivery_note}
+                        </p>
                       ) : (
                         <p className="text-sm text-muted-foreground">No delivery note documented.</p>
                       )}
