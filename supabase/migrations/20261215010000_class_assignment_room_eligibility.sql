@@ -243,9 +243,9 @@ create trigger zz_guard_teaching_case_eligibility
   for each row execute function public.guard_teaching_case_eligibility();
 
 revoke all on function public.guard_teaching_case_eligibility() from public;
-revoke all on function public.case_room_is_library(bigint, text) from public, anon;
+revoke all on function public.case_room_is_library(bigint, text) from public, anon, authenticated;
 revoke all on function public.class_assignment_room_ineligibility(bigint, uuid) from public, anon, authenticated;
 revoke all on function public.list_class_assignable_rooms(uuid) from public, anon;
-grant execute on function public.case_room_is_library(bigint, text) to authenticated, service_role;
+grant execute on function public.case_room_is_library(bigint, text) to service_role;
 grant execute on function public.class_assignment_room_ineligibility(bigint, uuid) to service_role;
 grant execute on function public.list_class_assignable_rooms(uuid) to authenticated, service_role;

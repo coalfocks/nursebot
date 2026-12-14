@@ -136,6 +136,11 @@ from (values ('00', 'ROOM_RESERVED_OR_QA', 'x'), ('0101', 'ROOM_RESERVED_OR_QA',
 lateral (select ca.attempt(:SUPER, ca.ins_sql(:LEARNA, room, :SA)) x) s;
 select ca.check('Super Admin learner A with school_id B refused (cross-school)', x, x like 'err:42501:ASSIGNMENT_SCHOOL_MISMATCH%')
   from (select ca.attempt(:SUPER, ca.ins_sql(:LEARNA, '204', :SB)) x) s;
+insert into public.profiles (id, email, full_name, role, school_id, study_year) values
+  ('c15c15c1-0000-4000-8000-0000000000f2', 'ca.noschool@example.test', 'No School Learner (synthetic)', 'student', null, 1)
+  on conflict (id) do nothing;
+select ca.check('Super Admin learner without a school refused', x, x like 'err:42501:ASSIGNMENT_LEARNER_SCHOOL_REQUIRED%')
+  from (select ca.attempt(:SUPER, ca.ins_sql('c15c15c1-0000-4000-8000-0000000000f2', '204', :SA)) x) s;
 select ca.check('Super Admin sandbox insert of 101 refused', x, x like 'err:42501:ASSIGNMENT_ROOM_INELIGIBLE%')
   from (select ca.attempt(:SUPER, ca.ins_sql(:LEARNA, '101', :SA, null, true)) x) s;
 select ca.check('Super Admin learner B -> B-PRIV allowed (rolled back)', x, x = 'ok:1')
@@ -194,3 +199,6 @@ select ca.check('Super Admin room edit still allowed (Case Builder path, rolled 
   from (select ca.attempt(:SUPER, format('update public.rooms set updated_at = now() where id = %s', ca.rid('204'))) x) s;
 select ca.check('anon cannot call the list RPC', x, x like 'err:42501%')
   from (select ca.attempt('nojwt', 'select (set_config(''role'', ''anon'', true) is not null)::text || (select count(*)::text from public.list_class_assignable_rooms(null))') x) s;
+select ca.check('authenticated cannot call internal eligibility helpers', x, x = 'false|false')
+  from (select has_function_privilege('authenticated', 'public.case_room_is_library(bigint, text)', 'execute')::text || '|' ||
+               has_function_privilege('authenticated', 'public.class_assignment_room_ineligibility(bigint, uuid)', 'execute')::text x) s;
