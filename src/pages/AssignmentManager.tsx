@@ -60,7 +60,8 @@ export default function AssignmentManager() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, profile, activeSchoolId } = useAuthStore();
   const hasAdmin = hasAdminAccess(profile);
-  const scopedSchoolId = isSuperAdmin(profile) ? activeSchoolId : profile?.school_id ?? null;
+  const superAdmin = isSuperAdmin(profile);
+  const scopedSchoolId = superAdmin ? activeSchoolId : profile?.school_id ?? null;
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -231,7 +232,7 @@ export default function AssignmentManager() {
       setChatEvidence({ status: 'loaded', ids: new Set() });
       try {
         // Scope check: a school admin must be bound to a school; never fall back to an unscoped list.
-        if (!isSuperAdmin(profile) && !scopedSchoolId) {
+        if (!superAdmin && !scopedSchoolId) {
           throw new Error('Your account is not linked to a school, so no assignments can be shown.');
         }
         const assignmentsQuery = buildAssignmentListQuery(supabase, scopedSchoolId);
@@ -299,9 +300,10 @@ export default function AssignmentManager() {
     };
 
     void loadData();
-    // profile is read only through isSuperAdmin/scopedSchoolId; reloadToken drives the explicit retry.
+    // reloadToken drives the explicit "Try again" after a fail-closed load error. loadChatEvidence only touches refs,
+    // state setters and the client, and its result is guarded by the load token, so it is not a dependency.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasAdmin, scopedSchoolId, reloadToken]);
+  }, [hasAdmin, superAdmin, scopedSchoolId, reloadToken]);
 
   useEffect(() => {
     if (loading || !requestedStudentId || showAssignModal || pendingAssignmentCreate) return;
