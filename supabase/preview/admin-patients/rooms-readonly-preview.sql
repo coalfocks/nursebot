@@ -1,7 +1,7 @@
 -- ISOLATED p91adm PREVIEW ONLY (rooms read-only item). Synthetic data only; never run against a shared database.
 -- Adds what Room Management / Assignment Manager / My Cases read, then (separately) the migration under review.
 -- Order: (stack/up.sh base) -> tests/fixtures/rooms-readonly-schema.sql -> this file -> rooms-readonly-preview-seed.sql
---        -> migrations/20261214230000_rooms_super_admin_only_writes.sql -> chat-evidence-preview.sql
+--        -> migrations/20261214230000_rooms_super_admin_only_writes.sql -> assignments-list-preview.sql
 \set ON_ERROR_STOP on
 alter table public.rooms
   add column if not exists specialty_id bigint,

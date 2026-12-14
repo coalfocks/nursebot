@@ -47,7 +47,7 @@ SQL
            "$R/supabase/preview/admin-patients/rooms-readonly-preview.sql" \
            "$R/supabase/preview/admin-patients/rooms-readonly-preview-seed.sql" \
            "$R/supabase/migrations/20261214230000_rooms_super_admin_only_writes.sql" \
-           "$R/supabase/preview/admin-patients/chat-evidence-preview.sql"; do
+           "$R/supabase/preview/admin-patients/assignments-list-preview.sql"; do
     run -1 < "$f" > /dev/null
   done
   # Preview reads only what the Admin > Patients screen needs.
