@@ -23,6 +23,7 @@ import { useAuthStore } from '../../../stores/authStore';
 import { isSuperAdmin } from '../../../lib/roles';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { selectLatestVitals } from '../lib/vitalSelection';
+import { describeWeightSource, formatResolvedWeight, resolvePatientWeight } from '../lib/patientWeight';
 import { VitalsFlowsheet } from './VitalsFlowsheet';
 import { dataTableUpdateToCorrectionValues, type FlowsheetObservation } from '../lib/vitalFlowsheet';
 import {
@@ -256,6 +257,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
   };
 
   const latestVitals = selectLatestVitals(vitals, assignmentId);
+  const resolvedWeight = resolvePatientWeight({ patientWeightKg: patient.weightKg, vitals });
 
   const openVitalEditor = (vital: VitalSigns) => {
     if (editInFlight.current || editConfirm) return; // an unconfirmed save keeps its editor
@@ -620,7 +622,13 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
                 <Activity className="h-4 w-4 text-purple-500" />
                 <span className="text-sm font-medium">Weight</span>
               </div>
-              <div className="text-2xl font-bold">{latestVitals.weight || 'N/A'}</div>
+              {/* Same resolver as the banner/header: latest charted weight in this view, else patient record, else Not recorded. */}
+              <div data-testid="vitals-weight" className={`text-2xl font-bold ${resolvedWeight.status === 'known' ? '' : 'text-muted-foreground'}`}>
+                {formatResolvedWeight(resolvedWeight)}
+              </div>
+              <p data-testid="vitals-weight-source" className="mt-1 text-xs text-muted-foreground">
+                {describeWeightSource(resolvedWeight)}
+              </p>
             </CardContent>
           </Card>
         </div>
