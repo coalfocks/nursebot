@@ -49,6 +49,7 @@ import { datetimeLocalToUtc } from '../features/emr/lib/labDisplayTime';
 import { normalizeTemperatureC } from '../features/emr/lib/temperature';
 import { testUserAssignmentRpcArgs, type AssignmentCreateRow } from '../lib/assignmentCreation';
 import { ageFromDateOfBirth } from '../lib/patientAge';
+import { LEARNER_PATIENT_BANNER_CLASS } from '../features/emr/learnerPatientBanner';
 
 type OverviewVitalsEditor = {
   id: number;
@@ -789,10 +790,10 @@ export default function EmrDashboard() {
       <PatientSidebar selectedPatient={selectedPatient} onPatientSelect={setSelectedPatient} patients={patients} />
 
       <div className="main-content relative">
-        {/* Patient Header (sticky inside the scrolling chart column) */}
+        {/* Patient Header (sticky inside the scrolling chart column; scrolls away on short viewports, see learnerPatientBanner.ts) */}
         <div
           data-testid="emr-patient-header"
-          className={showAdminLayout ? 'bg-card border-b border-border p-6' : 'sticky top-0 z-20 border-b border-slate-950/40 bg-[hsl(var(--banner))] px-4 py-3 text-white shadow-md sm:px-6'}
+          className={showAdminLayout ? 'bg-card border-b border-border p-6' : LEARNER_PATIENT_BANNER_CLASS}
         >
           <div className="flex items-center justify-between">
             <div className="min-w-0">

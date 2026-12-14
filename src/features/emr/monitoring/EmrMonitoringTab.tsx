@@ -118,6 +118,10 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
   const activeChannels = [...(fetalActive ? ['Fetal heart rate', 'External TOCO'] : []), 'Maternal pulse', ...(meta.oximetryEnabled ? ['SpO₂ with oxygen support'] : [])];
   const sliderMin = Math.min(VIEW_WINDOW_SEC, liveEnd);
   // Interval key for the top bar. The FHR part only when the fetal monitor is connected (FHR is drawn).
+  // Full-screen bar while reviewing history: the review controls (Return to live) join the 34 px bar, so the badge shows "Review",
+  // the clock drops its visible "Attempt time" label (kept for screen readers and in title) and the gaps tighten. That leaves room
+  // for the WHOLE interval key next to Exit full screen at 731x411 (1280x720 at 175% zoom). Presentation only.
+  const compactBar = fullScreen && reviewing;
   const intervalKey = fetalActive ? '10 s per division · 1 min bold · FHR 10 bpm/row' : '10 s per division · 1 min bold';
 
   const statusNotes = (
@@ -133,17 +137,17 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
 
   return (
     <section ref={sectionRef} className={fullScreen ? 'fixed inset-0 z-[100] overflow-y-auto bg-white' : 'space-y-3'} aria-label="Monitoring" data-testid="monitoring-section" data-fullscreen={fullScreen ? 'true' : 'false'} role={fullScreen ? 'dialog' : undefined} aria-modal={fullScreen ? true : undefined}>
-      <div className={fullScreen ? 'flex h-[34px] items-center justify-between gap-2 overflow-hidden border-b border-slate-200 px-2' : 'flex flex-wrap items-center justify-between gap-2'} data-testid="monitor-header">
-        <div className="flex min-w-0 items-center gap-3">
+      <div className={fullScreen ? 'flex h-[34px] items-center justify-between gap-2 overflow-hidden border-b border-slate-200 px-2' : 'flex flex-wrap items-center justify-between gap-2'} data-testid="monitor-header" data-compact={compactBar ? 'true' : 'false'}>
+        <div className={`flex min-w-0 items-center ${compactBar ? 'gap-2' : 'gap-3'}`}>
           <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${reviewing ? 'bg-amber-100 text-amber-900' : ended ? 'bg-slate-200 text-slate-800' : 'bg-green-100 text-green-800'}`} data-testid="live-badge">
-            <span className={`h-2 w-2 rounded-full ${reviewing ? 'bg-amber-500' : ended ? 'bg-slate-500' : 'animate-pulse bg-green-600'}`} />{reviewing ? 'Reviewing history' : completedCase ? 'Case completed' : ended ? 'Trace ended' : 'Live'}
+            <span className={`h-2 w-2 rounded-full ${reviewing ? 'bg-amber-500' : ended ? 'bg-slate-500' : 'animate-pulse bg-green-600'}`} />{reviewing ? (compactBar ? <><span aria-hidden="true">Review</span><span className="sr-only">Reviewing history</span></> : 'Reviewing history') : completedCase ? 'Case completed' : ended ? 'Trace ended' : 'Live'}
           </span>
-          <span className="shrink-0 whitespace-nowrap text-sm text-slate-700" data-testid="attempt-clock">Attempt time <strong className="tabular-nums">{formatElapsed(nowSec)}</strong></span>
+          <span className="shrink-0 whitespace-nowrap text-sm text-slate-700" data-testid="attempt-clock" title={compactBar ? 'Attempt time' : undefined}><span className={compactBar ? 'sr-only' : undefined}>Attempt time </span><strong className="tabular-nums">{formatElapsed(nowSec)}</strong></span>
           <span className="min-w-0 truncate text-xs text-slate-600" data-testid="interval-key" title={intervalKey}>{intervalKey}</span>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {reviewing && (
-            <button type="button" onClick={goLive} className={`rounded-md bg-green-600 font-medium text-white hover:bg-green-700 ${fullScreen ? 'px-2 py-0.5 text-xs' : 'px-3 py-1.5 text-sm'}`}>{ended ? 'Return to end of trace' : 'Return to live'}</button>
+            <button type="button" onClick={goLive} aria-label={ended ? 'Return to end of trace' : 'Return to live'} className={`rounded-md bg-green-600 font-medium text-white hover:bg-green-700 ${fullScreen ? 'px-2 py-0.5 text-xs' : 'px-3 py-1.5 text-sm'}`}>{compactBar && ended ? 'End of trace' : ended ? 'Return to end of trace' : 'Return to live'}</button>
           )}
           <button type="button" onClick={() => setFullScreen((f) => !f)} aria-pressed={fullScreen} data-testid="monitor-fullscreen-toggle" className="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-50">{fullScreen ? 'Exit full screen' : 'Full screen'}</button>
         </div>

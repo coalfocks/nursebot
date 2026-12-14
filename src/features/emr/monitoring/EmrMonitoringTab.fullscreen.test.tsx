@@ -63,4 +63,44 @@ describe('learner monitor full-screen view', () => {
     expect(top).toBe(0);
     expect(screen.getByTestId('live-badge').textContent).toMatch(/Live/);
   });
+  it('compacts the full-screen bar in review mode so the whole interval key fits, keeping Exit full screen and the review controls', async () => {
+    mount();
+    await waitFor(() => expect(screen.getByTestId('trace-fhr').getAttribute('d')).toMatch(/^M/));
+    const header = screen.getByTestId('monitor-header');
+    const KEY = '10 s per division · 1 min bold · FHR 10 bpm/row';
+    const visibleText = (el: Element) => [...el.querySelectorAll('*'), el].filter((n) => n.childNodes.length && [...n.childNodes].some((c) => c.nodeType === 3))
+      .filter((n) => !(n as HTMLElement).closest('.sr-only') && !(n as HTMLElement).closest('[aria-hidden="false"]')).map((n) => [...n.childNodes].filter((c) => c.nodeType === 3).map((c) => c.textContent).join('')).join('|');
+    // inline review: unchanged wording
+    fireEvent.click(screen.getByRole('button', { name: /^‹ 1 min$/ }));
+    expect(header.getAttribute('data-compact')).toBe('false');
+    expect(visibleText(header)).toMatch(/Reviewing history/);
+    expect(visibleText(header)).toMatch(/Attempt time/);
+    // full screen, live: unchanged wording
+    fireEvent.click(screen.getByRole('button', { name: 'Return to live' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Full screen' }));
+    expect(header.getAttribute('data-compact')).toBe('false');
+    expect(visibleText(header)).toMatch(/Attempt time/);
+    // full screen, reviewing: compact bar
+    fireEvent.click(screen.getByRole('button', { name: /^‹ 1 min$/ }));
+    expect(header.getAttribute('data-compact')).toBe('true');
+    const vis = visibleText(header);
+    expect(vis).not.toMatch(/Reviewing history/); expect(vis).toMatch(/Review/);
+    expect(vis).not.toMatch(/Attempt time/);
+    expect(screen.getByTestId('attempt-clock').getAttribute('title')).toBe('Attempt time');
+    // screen readers still get the full wording
+    expect(screen.getByTestId('live-badge').textContent).toMatch(/Reviewing history/);
+    expect(screen.getByTestId('attempt-clock').textContent).toMatch(/^Attempt time \d/);
+    // the key is whole (same text, same title) and nothing the learner needs is hidden
+    const key = screen.getByTestId('interval-key');
+    expect(key.textContent).toBe(KEY); expect(key.title).toBe(KEY); expect(header.contains(key)).toBe(true);
+    expect(screen.getByRole('button', { name: 'Exit full screen' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Return to live' })).toBeTruthy();
+    expect(screen.getByRole('slider', { name: 'Scroll tracing' })).toBeTruthy();
+    expect(screen.getByTestId('oximetry-readout').textContent).toMatch(/SpO₂.*Support:/);
+    expect(header.firstElementChild?.className).toMatch(/\bgap-2\b/);
+    // back to live: the normal bar returns
+    fireEvent.click(screen.getByRole('button', { name: 'Return to live' }));
+    expect(header.getAttribute('data-compact')).toBe('false');
+    expect(visibleText(header)).toMatch(/Attempt time/);
+  });
 });
