@@ -50,8 +50,8 @@ fi
 start() { # name, cmd...
   local n=$1; shift
   if [ -f "$B/$n.pid" ] && kill -0 "$(cat "$B/$n.pid")" 2> /dev/null; then return; fi
-  (cd "$B" && nohup "$@" > "$B/$n.log" 2>&1 & echo $! > "$B/$n.pid")
+  pushd "$B" > /dev/null; nohup "$@" > "$B/$n.log" 2>&1 < /dev/null & echo $! > "$B/$n.pid"; popd > /dev/null
 }
 start gateway node --experimental-transform-types --no-warnings "$B/gateway.mjs"
-[ -d "$B/dist" ] && DIST="$B/dist" start front env DIST="$B/dist" node "$B/front.mjs"
+if [ -d "$B/dist" ]; then start front env DIST="$B/dist" node "$B/front.mjs"; fi
 echo "stack up: fm-db 127.0.0.1:55761, fm-rest :55762, gateway :55763, front :55764 (dist: $([ -d "$B/dist" ] && echo yes || echo 'not built yet'))"
