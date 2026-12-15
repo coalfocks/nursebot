@@ -12,7 +12,7 @@ import type { OrderAttemptState, OrderWriteAccess } from './orderAccess';
 // Synthetic roles only.
 const p = (role: string, school_id: string | null = 'syn-school-a') => ({ id: `syn-${role}`, role, school_id }) as never;
 const decide = (role: string, over: { forceBaseline?: boolean; assignmentId?: string; attempt?: OrderAttemptState; readOnlyView?: boolean } = {}) =>
-  decideOrderWriteAccess({ profile: p(role), forceBaseline: role === 'super_admin', attempt: 'none', patientId: 'pt', roomId: 201, ...over });
+  decideOrderWriteAccess({ profile: p(role), forceBaseline: role === 'super_admin', attempt: 'none' as OrderAttemptState, assignmentId: undefined as string | undefined, patientId: 'pt', roomId: 201, ...over });
 
 describe('decideOrderWriteAccess', () => {
   it('school admins never write, with or without an attempt, owning school or not', () => {
@@ -69,7 +69,7 @@ describe('checkOrderWriteTarget', () => {
 });
 
 describe('useOrderWriteGate (forced calls)', () => {
-  const run = (access: OrderWriteAccess, id: string[]) => renderHook(({ a, i }) => useOrderWriteGate(a, i), { initialProps: { a: access, i: id } });
+  const run = (access: OrderWriteAccess, id: Array<string | number>) => renderHook(({ a, i }) => useOrderWriteGate(a, i), { initialProps: { a: access, i: id } });
 
   it('school admin: begin() refuses and nothing is sent', async () => {
     const { result } = run(decide('school_admin'), ['acct', 'pt']);

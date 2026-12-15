@@ -766,12 +766,12 @@ export function OrdersManagement({
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" disabled={!canWriteOrders} title={canWriteOrders ? undefined : readOnlyMessage} onClick={() => void handlePlaceIvOrder()}>
+          <Button variant="outline" disabled={!canWriteOrders} title={canWriteOrders ? undefined : readOnlyMessage ?? undefined} onClick={() => void handlePlaceIvOrder()}>
             Place IV order
           </Button>
           <Button
             disabled={!canWriteOrders}
-            title={canWriteOrders ? undefined : readOnlyMessage}
+            title={canWriteOrders ? undefined : readOnlyMessage ?? undefined}
             onClick={() => canWriteOrders && setShowOrderEntry(!showOrderEntry)}
             className="flex items-center gap-2"
           >
