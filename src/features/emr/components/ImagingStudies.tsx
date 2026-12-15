@@ -9,7 +9,8 @@ import type { ImagingImage, ImagingStudy, Patient } from '../lib/types';
 import { emrApi } from '../lib/api';
 import { supabase } from '../../../lib/supabase';
 import { useAuthStore } from '../../../stores/authStore';
-import { hasAdminAccess } from '../../../lib/roles';
+import { canEditCaseContent, hasAdminAccess } from '../../../lib/roles';
+import { CaseReadOnlyNotice } from '../../../components/admin/CaseReadOnlyNotice';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { firstRuntimeTime, formatStudentRelativeTime } from '../lib/studentDisplayTime';
 
@@ -52,7 +53,11 @@ const studyTypes = ['CT', 'MRI', 'Ultrasound', 'Echocardiogram', 'X-ray'];
 
 export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshToken, studentView = false }: ImagingStudiesProps) {
   const { profile } = useAuthStore();
-  const canEdit = hasAdminAccess(profile);
+  // Imaging on the case chart (no learner attempt) is teaching content: Super Admin only, incl. for the owning
+  // school. Inside an attempt the previous educator behaviour is unchanged.
+  const caseChart = !assignmentId;
+  const canEdit = caseChart ? canEditCaseContent(profile) : hasAdminAccess(profile);
+  const caseReadOnlyForRole = caseChart && hasAdminAccess(profile) && !canEditCaseContent(profile);
   const [studies, setStudies] = useState<ImagingStudy[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -332,6 +337,8 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
           </Button>
         )}
       </div>
+
+      {caseReadOnlyForRole && <CaseReadOnlyNotice />}
 
       {error && <p className="text-sm text-red-600">{error}</p>}
 

@@ -30,12 +30,14 @@ describe('manual MAR packet contract', () => {
     expect(() => validateManualMarEvents([event({ relativeOffsetHours: 0 })])).not.toThrow();
   });
 
-  it('gates manual authoring to educators and superadmins outside assignments', () => {
-    expect(manualMarCanEdit('school_admin', false, true)).toBe(true);
+  it('gates manual authoring to Super Admin outside assignments (teaching content is read-only for school admins)', () => {
+    expect(manualMarCanEdit('school_admin', false, true)).toBe(false);
     expect(manualMarCanEdit('super_admin', false, true)).toBe(true);
     expect(manualMarCanEdit('student', false, true)).toBe(false);
-    expect(manualMarCanEdit('school_admin', false, true, 'assignment-1')).toBe(false);
-    expect(manualMarCanEdit('school_admin', true, true)).toBe(false);
+    expect(manualMarCanEdit('test_user', false, true)).toBe(false);
+    expect(manualMarCanEdit('super_admin', false, true, 'assignment-1')).toBe(false);
+    expect(manualMarCanEdit('super_admin', true, true)).toBe(false);
+    expect(manualMarCanEdit('super_admin', false, false)).toBe(false);
   });
 
   it('keeps integer and fractional prior-hour events at distinct exact timeline positions', () => {

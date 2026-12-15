@@ -16,7 +16,7 @@ import {
   BarChart3,
 } from 'lucide-react';
 import { EMR_LABEL } from '../../lib/terminology';
-import { isSuperAdmin } from '../../lib/roles';
+import { canEditCaseContent, isSuperAdmin } from '../../lib/roles';
 import { useAuthStore } from '../../stores/authStore';
 
 interface AdminSidebarProps {
@@ -42,7 +42,8 @@ export default function AdminSidebar({ collapsed: collapsedProp, onToggle }: Adm
     { label: 'Overview', to: '/dashboard', icon: LayoutDashboard },
     { label: EMR_LABEL, to: '/ehr', icon: Activity },
     { label: 'Case Assignments', to: '/admin/assignments', icon: FileText },
-    { label: 'Case Builder', to: '/admin/case-builder', icon: NotebookPen },
+    // Teaching-content authoring: Super Admin only (same helper as Rooms; route is also guarded).
+    ...(canEditCaseContent(profile) ? [{ label: 'Case Builder', to: '/admin/case-builder', icon: NotebookPen }] : []),
     { label: 'Students', to: '/cases', icon: GraduationCap },
     { label: 'Analytics', to: '/admin/analytics', icon: BarChart3 },
     { label: 'Data Download', to: '/admin/data-download', icon: Download },

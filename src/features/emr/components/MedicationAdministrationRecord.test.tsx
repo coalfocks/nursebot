@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { MedicationAdministrationRecord } from './MedicationAdministrationRecord';
 import type { MarAdministrationEvent, Patient } from '../lib/types';
 
@@ -46,10 +47,12 @@ beforeEach(() => {
 });
 
 describe('admin MAR source selection and scoped editing', () => {
-  it.each([['super_admin', true], ['school_admin', false]] as const)('shows saved manual history to %s when both contracts are ready, without generating or saving', async (role, forceBaseline) => {
+  // Item 16: school admins view the case packet read-only (edit disabled); Super Admin edits it.
+  it.each([['super_admin', true, true], ['school_admin', false, false]] as const)('shows saved manual history to %s when both contracts are ready, without generating or saving', async (role, forceBaseline, editable) => {
     auth.profile.role = role;
-    render(<MedicationAdministrationRecord patient={patient} forceBaseline={forceBaseline} />);
-    expect(await screen.findByRole('button', { name: 'Edit Synthetic medication' })).toBeEnabled();
+    render(<MemoryRouter><MedicationAdministrationRecord patient={patient} forceBaseline={forceBaseline} /></MemoryRouter>);
+    const edit = await screen.findByRole('button', { name: 'Edit Synthetic medication' });
+    if (editable) expect(edit).toBeEnabled(); else expect(edit).toBeDisabled();
     expect(screen.getAllByText('18.5h prior').length).toBeGreaterThan(0);
     expect(api.readManualMarPacket).toHaveBeenCalledWith(patient.id, 24, null, 'room-24-mar-v1');
     expect(api.listMarEvents).not.toHaveBeenCalled();

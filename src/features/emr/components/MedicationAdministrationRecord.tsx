@@ -9,7 +9,8 @@ import { emrApi } from '../lib/api';
 import type { ManualMarPacketResult } from '../lib/manualMar';
 import { expandMarSchedule } from '../lib/marSchedule';
 import { useAuthStore } from '../../../stores/authStore';
-import { hasAdminAccess } from '../../../lib/roles';
+import { canEditCaseContent, hasAdminAccess } from '../../../lib/roles';
+import { CaseReadOnlyNotice } from '../../../components/admin/CaseReadOnlyNotice';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { projectMedicationRows } from '../lib/marProjection';
 import { marScopeKey } from '../lib/marScope';
@@ -57,6 +58,10 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
   const actorId = profile?.id ?? 'anonymous';
   const actorAvailable = Boolean(profile?.id);
   const adminContext = hasAdminAccess(profile) && !readOnly;
+  // The room's MAR (manual packet, saved history, Publish) is case teaching content: Super Admin only.
+  // School admins, incl. the owning school, can view it. Learner attempts never author MAR.
+  const caseAuthor = canEditCaseContent(profile);
+  const caseReadOnlyForRole = adminContext && !assignmentId && !caseAuthor;
   const [path, setPath] = useState<'automatic' | 'manual' | 'unavailable'>('unavailable');
   const [schemaReady, setSchemaReady] = useState(false);
   // Admin authoring may create the first immutable assignment snapshot. Learner
@@ -104,7 +109,7 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
   });
   const canEdit = path === 'manual'
     ? manualMarCanEdit(profile?.role, readOnly, schemaReady, assignmentId) && !pendingSave
-    : hasAdminAccess(profile) && !readOnly && schemaReady && forceBaseline && !assignmentId;
+    : caseAuthor && !readOnly && schemaReady && forceBaseline && !assignmentId;
 
   useEffect(() => {
     setPendingSave(readPendingMarSave(recoveryKey));
@@ -333,7 +338,7 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
   };
 
   const save = async () => {
-    const canResumeManual = path === 'manual' && Boolean(pendingSave) && !assignmentId;
+    const canResumeManual = path === 'manual' && Boolean(pendingSave) && !assignmentId && caseAuthor;
     const canWriteAutomaticBaseline = path === 'automatic' && forceBaseline && !assignmentId && canEdit;
     if (!patient.roomId || (!canEdit && !canResumeManual) || (path === 'automatic' && !canWriteAutomaticBaseline)) return;
     const request = capture();
@@ -375,7 +380,7 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
   const confirmedPublishFailure = (message: string) =>
     /^MANUAL_MAR_(HISTORY_REVISION_CONFLICT|HISTORY_NOT_FOUND|HISTORY_EMPTY|PACKET_ALREADY_EXISTS|ADMIN_REQUIRED|SCHOOL_SCOPE_MISMATCH|ROOM_NOT_FOUND|INVALID_REQUEST|RETRY_PAYLOAD_MISMATCH|EVENTS_ARRAY_REQUIRED|EVENT_OBJECT_REQUIRED|MEDICATION_REQUIRED|OCCURRENCE_REQUIRED|CATEGORY_INVALID|STATUS_INVALID|LEARNER_SOURCE_REJECTED|SOURCE_INVALID|ORDER_ID_NOT_ALLOWED|RELATIVE_HOURS_INVALID)/.test(message);
 
-  const canPublishFirstPacket = path === 'automatic' && firstPacketPublishable && adminContext && !assignmentId
+  const canPublishFirstPacket = path === 'automatic' && firstPacketPublishable && adminContext && caseAuthor && !assignmentId
     && schemaReady && !loading && revision > 0 && events.length > 0;
 
   const publishFirstPacket = async () => {
@@ -520,8 +525,9 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <CardTitle className="flex items-center gap-2"><Pill className="h-5 w-5" /> {adminContext ? 'Medication Administration Record' : 'Medications'}</CardTitle>
-            {(canEdit || (path === 'manual' && pendingSave && dirty)) && <div className="flex flex-wrap gap-2">{canEdit && <><Button variant="outline" onClick={() => setManualOpen((open) => !open)}><Edit3 className="mr-2 h-4 w-4" />Add medication/event</Button>{path === 'automatic' && <Button variant="outline" onClick={() => setPopulateOpen((open) => !open)}><History className="mr-2 h-4 w-4" />Populate MAR</Button>}</>}<Button onClick={() => void save()} disabled={!dirty}><Save className="mr-2 h-4 w-4" />{pendingSave ? 'Resume frozen save' : `Save ${path === 'manual' ? 'packet' : 'MAR history'}`}</Button></div>}
+            {(canEdit || (caseAuthor && path === 'manual' && pendingSave && dirty)) && <div className="flex flex-wrap gap-2">{canEdit && <><Button variant="outline" onClick={() => setManualOpen((open) => !open)}><Edit3 className="mr-2 h-4 w-4" />Add medication/event</Button>{path === 'automatic' && <Button variant="outline" onClick={() => setPopulateOpen((open) => !open)}><History className="mr-2 h-4 w-4" />Populate MAR</Button>}</>}<Button onClick={() => void save()} disabled={!dirty}><Save className="mr-2 h-4 w-4" />{pendingSave ? 'Resume frozen save' : `Save ${path === 'manual' ? 'packet' : 'MAR history'}`}</Button></div>}
           </div>
+          {caseReadOnlyForRole && !loading && <CaseReadOnlyNotice />}
           {canPublishFirstPacket && <div role="region" aria-label="Publish first MAR packet" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><span>This MAR history is saved but not published. Learners, Test Rooms and the Learning Library only use a published manual MAR packet.{dirty ? ' Save MAR history first; only saved history is published.' : ''}</span><Button onClick={() => void publishFirstPacket()} disabled={dirty || Boolean(pendingSave) || publishing}>{publishing ? 'Publishing…' : publishRequestId ? 'Retry publish' : 'Publish packet from saved history'}</Button></div>}
           <p className="text-sm text-muted-foreground">{adminContext ? 'Blank means undocumented. Learner medication orders do not become Given automatically.' : 'Medication history from the authored case. Blank means undocumented.'}</p>
           {setupBlocked && adminContext && <p role="status" className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Manual MAR authoring is unavailable until its reviewed packet contract is installed. Opening this view never generates administrations or writes medical orders.</p>}
