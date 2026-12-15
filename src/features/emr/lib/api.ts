@@ -1,3 +1,4 @@
+import { releasedStageAttempts, type LearnerStageOptions } from './learnerStages';
 import { supabase } from '../../../lib/supabase';
 import { resolveAssignmentRoom } from '../../../lib/assignmentBaseline';
 import type { Database } from '../../../lib/database.types';
@@ -747,47 +748,30 @@ export const emrApi = {
     };
   },
 
-  async listPatientsForStudent(studentId: string): Promise<Patient[]> {
+  async listPatientsForStudent(studentId: string, options: LearnerStageOptions = {}): Promise<Patient[]> {
     const { data, error } = await supabase
       .from('student_room_assignments')
-      .select(
-        `
-        id,
-        status,
-        room:room_id (
-          id,
-          room_number,
-          patient:patient_id (*)
-        )
-      `,
-      )
+      .select('id, room_id, student_id, school_id, status, created_at, effective_date, is_sandbox, case_key_version')
       .eq('student_id', studentId)
-      .in('status', ['assigned', 'in_progress', 'bedside', 'completed']);
-
-    if (error) {
-      console.error('Error fetching student patients', error);
-      return [];
-    }
-
-    const patients = (data ?? [])
-      .map((row) => {
-        const patientRow = row.room?.patient as Database['public']['Tables']['patients']['Row'] | null;
-        if (!patientRow) return null;
-        const roomId = row.room?.id ?? patientRow.room_id ?? null;
-        const patient = mapPatient(patientRow, roomId);
-        return {
-          ...patient,
-          room: row.room?.room_number ?? patient.room,
-        };
-      })
-      .filter(Boolean) as Patient[];
-
-    const seen = new Set<string>();
-    return patients.filter((p) => {
-      if (seen.has(p.id)) return false;
-      seen.add(p.id);
-      return true;
-    });
+      .in('status', ['assigned', 'in_progress', 'bedside', 'completed'])
+      .order('created_at', { ascending: false });
+    if (error || !Array.isArray(data)) throw new Error('Released stage assignments could not be loaded.');
+    const released = releasedStageAttempts(data.filter(row => row.student_id === studentId), options);
+    if (!released.length) return [];
+    // Fetch charts ONLY after selecting released stages. Future assignment metadata
+    // must not cause an unreleased patient's chart to be fetched into this browser.
+    const { data: rooms, error: roomsError } = await supabase.from('rooms')
+      .select('id, room_number, patient:patient_id (*)').in('id', released.map(row => row.room_id));
+    if (roomsError || !Array.isArray(rooms)) throw new Error('Released stage charts could not be loaded.');
+    // RLS and the owner query authorize rows; only the exact forward room->patient
+    // link supplies a stage. Never fall back to patients.room_id or create a retry.
+    return released.flatMap(row => {
+      const room = rooms.find(room => room.id === row.room_id);
+      if (!room?.patient) return [];
+      const patient = mapPatient(room.patient as Database['public']['Tables']['patients']['Row'], row.room_id);
+      return [{ ...patient, room: room.room_number, assignmentId: row.id,
+        assignmentStatus: row.status, caseVersion: row.case_key_version }];
+    }).sort((a, b) => (a.room ?? '').localeCompare(b.room ?? '', undefined, { numeric: true }));
   },
 
   async listClinicalNotes(patientId: string, assignmentId?: string, roomId?: number | null, includeAssignmentChain = true): Promise<ClinicalNote[]> {

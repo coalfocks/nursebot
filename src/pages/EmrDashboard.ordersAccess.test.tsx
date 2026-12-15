@@ -89,7 +89,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   seen.length = 0;
   api.listPatients.mockResolvedValue([PA]);
-  api.listPatientsForStudent.mockResolvedValue([PA]);
+  api.listPatientsForStudent.mockResolvedValue([{ ...PA, assignmentId: 'asg-1' }]);
   api.getMarAssignmentContext.mockResolvedValue({ assignmentId: 'asg-1', patientId: 'pA', roomId: 3102, status: 'in_progress', schoolId: 'school-1', caseVersion: null });
   api.getPatientByRoomId.mockResolvedValue(PA);
   api.listOrders.mockResolvedValue([]);

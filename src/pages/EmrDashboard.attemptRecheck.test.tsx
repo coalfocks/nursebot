@@ -105,7 +105,7 @@ beforeEach(() => {
   mounts.count = 0;
   timing.ms = 60_000;
   api.listPatients.mockResolvedValue([PA]);
-  api.listPatientsForStudent.mockResolvedValue([PA]);
+  api.listPatientsForStudent.mockResolvedValue([{ ...PA, assignmentId: 'asg-1' }]);
   api.getMarAssignmentContext.mockResolvedValue(ctx('in_progress'));
   api.getPatientByRoomId.mockResolvedValue(PA);
   api.listOrders.mockResolvedValue([]);

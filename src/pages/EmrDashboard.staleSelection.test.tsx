@@ -136,6 +136,7 @@ const expectNothingOpen = () => expect(header()).toBeNull();
 const GRADE_A = '/emr?assignmentId=asg-a&roomId=501&patientId=a-own';
 const GRADE_B = '/emr?assignmentId=asg-b&roomId=101&patientId=shared-1';
 const SCOPES: Record<string, Record<string, unknown>> = {
+  'learner-b': { assignmentId: 'learner-b', roomId: B_OWN.roomId, patientId: B_OWN.id, schoolId: SB, status: 'completed', caseVersion: null },
   'asg-a': { assignmentId: 'asg-a', roomId: 501, patientId: 'a-own', schoolId: SA, status: 'completed', caseVersion: null },
   'asg-b': { assignmentId: 'asg-b', roomId: 101, patientId: 'shared-1', schoolId: SA, status: 'completed', caseVersion: null },
 };
@@ -153,7 +154,7 @@ beforeEach(() => {
     return p ? { ...p, roomId } : null;
   });
   api.getMarAssignmentContext.mockImplementation(async (id: string) => SCOPES[id] ?? null);
-  api.listPatientsForStudent.mockResolvedValue([A_OWN]);
+  api.listPatientsForStudent.mockResolvedValue([{ ...A_OWN, assignmentId: 'asg-a' }]);
   api.listOrders.mockResolvedValue([]);
   api.listVitals.mockResolvedValue([]);
   api.listFlowsheetVitals.mockResolvedValue([]);
@@ -267,7 +268,7 @@ describe('(c) sign-out / sign-in as another account with a read in flight', () =
     signOut();
     view.rerender(ui('/emr'));
     signIn('student', SB, 'learner-2');
-    api.listPatientsForStudent.mockResolvedValueOnce([B_OWN]);
+    api.listPatientsForStudent.mockResolvedValueOnce([{ ...B_OWN, assignmentId: 'learner-b' }]);
     view.rerender(ui('/emr'));
     await waitFor(() => expectOpen('b-own'));
     await act(async () => first.resolve([A_OWN, A_PRIV]));

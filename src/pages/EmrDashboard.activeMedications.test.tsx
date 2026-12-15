@@ -165,6 +165,8 @@ describe('incomplete multi-stage history', () => {
 
   it('learners are not asked for the staff stage-history check', async () => {
     signIn('student', SA, 'learner-1');
+    api.listPatientsForStudent.mockResolvedValue([{...P201,assignmentId:'med-attempt'}]);
+    api.getMarAssignmentContext.mockResolvedValue({assignmentId:'med-attempt',patientId:P201.id,roomId:P201.roomId,schoolId:SA,status:'in_progress',caseVersion:null});
     api.listOrders.mockImplementation(ok([]) as never);
     render(ui('/emr'));
     await waitFor(() => expect(api.listOrders).toHaveBeenCalled());

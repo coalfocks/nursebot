@@ -3,6 +3,10 @@ export interface Patient {
   id: string;
   schoolId?: string | null;
   roomId?: number | null;
+  /** Learner directory: exact released stage attempt, never inferred by shared patient. */
+  assignmentId?: string;
+  assignmentStatus?: string | null;
+  caseVersion?: string | null;
   mrn: string; // Medical Record Number
   firstName: string;
   lastName: string;

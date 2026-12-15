@@ -348,15 +348,17 @@ describe('address, header and orders stay in sync (school admin)', () => {
 });
 
 describe('learners keep their own navigation', () => {
-  it('a learner picking another assigned chart switches charts without changing the address', async () => {
+  it('a learner picking another assigned chart pins its exact attempt in the address', async () => {
     signIn('student', SA, 'learner-1');
-    api.listPatientsForStudent.mockResolvedValue([P201, P205]);
+    api.listPatientsForStudent.mockResolvedValue([{...P201,assignmentId:'learner-201'},{...P205,assignmentId:'learner-205'}]);
+    api.getMarAssignmentContext.mockImplementation(async (id:string,_u:string,_r:string,_s:string,room:number)=>({assignmentId:id,roomId:room,patientId:room===201?P201.id:P205.id,schoolId:SA,status:'in_progress',caseVersion:null}));
     render(navUi('/emr'));
     await waitFor(() => expect(listed()).toEqual(['p201', 'p205']));
     const before = screen.getByTestId('loc').textContent;
     pickListed('p205');
     await waitFor(() => expect(header()).toHaveTextContent('Room 205'));
-    expect(screen.getByTestId('loc').textContent).toBe(before);
+    expect(screen.getByTestId('loc').textContent).not.toBe(before);
+    expect(screen.getByTestId('loc').textContent).toContain('assignmentId=learner-205');
   });
 });
 

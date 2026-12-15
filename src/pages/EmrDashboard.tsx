@@ -64,7 +64,6 @@ import { useEmrMonitoring } from '../features/emr/monitoring/useEmrMonitoring';
 import { resolveEmrTab } from '../features/emr/lib/emrTabs';
 import { datetimeLocalToUtc } from '../features/emr/lib/labDisplayTime';
 import { normalizeTemperatureC } from '../features/emr/lib/temperature';
-import { testUserAssignmentRpcArgs, type AssignmentCreateRow } from '../lib/assignmentCreation';
 import { ageFromDateOfBirth } from '../lib/patientAge';
 import { LEARNER_PATIENT_BANNER_CLASS } from '../features/emr/learnerPatientBanner';
 
@@ -80,10 +79,6 @@ type OverviewVitalsEditor = {
   pending?: PendingVitalWrite;
   unconfirmed?: UnconfirmedSaveState;
 };
-
-type GeneratedRpcResult = { data: unknown; error: { code?: string; message?: string } | null };
-const callGeneratedRpc = (name: string, args: Record<string, unknown>) =>
-  (supabase as unknown as { rpc: (rpcName: string, rpcArgs: Record<string, unknown>) => Promise<GeneratedRpcResult> }).rpc(name, args);
 
 const NO_PATIENTS: Patient[] = [];
 // Per-chart UI state empties (module constants: useEpochState needs referentially stable empties).
@@ -148,16 +143,18 @@ export default function EmrDashboard() {
   // Admins: the address IS the selection. A sidebar pick or stage choice pushes patientId (+ roomId when the chart has an
   // exact room; assignmentId and any previous roomId are dropped, `tab` is kept). The new address starts a new chart
   // context, which resolves it against the server-authorized directory like any direct link - so header, orders,
-  // refresh, Back and Forward can never disagree. Learners and assignment links keep the in-page selection.
+  // refresh, Back and Forward can never disagree. Learner cards also pin the exact attempt in the address.
   const pickChartFromSidebar = useCallback(
     (patient: Patient) => {
-      const sameChart = selectedPatient?.id === patient.id && (selectedPatient.roomId ?? null) === (patient.roomId ?? null);
-      if (showAdminLayout && !sameChart) {
+      if (isLearnerChartView(profile) && !patient.assignmentId) return;
+      const sameChart = selectedPatient?.id === patient.id && (selectedPatient.roomId ?? null) === (patient.roomId ?? null) && selectedPatient?.assignmentId === patient.assignmentId;
+      if ((showAdminLayout || patient.assignmentId) && !sameChart) {
         const next = new URLSearchParams();
         const tab = searchParams.get('tab');
         if (tab) next.set('tab', tab);
         next.set('patientId', patient.id);
         if (patient.roomId) next.set('roomId', String(patient.roomId));
+        if (patient.assignmentId) next.set('assignmentId', patient.assignmentId);
         if (next.toString() !== searchParams.toString()) {
           setSearchParams(next);
           return;
@@ -166,7 +163,7 @@ export default function EmrDashboard() {
       sidebarPickEpochRef.current = chartEpochRef.current;
       setSelectedPatient(patient);
     },
-    [chartEpochRef, searchParams, selectedPatient, setSearchParams, setSelectedPatient, showAdminLayout],
+    [chartEpochRef, searchParams, selectedPatient, setSearchParams, setSelectedPatient, showAdminLayout, profile],
   );
   // The last directory list loaded for THIS account/scope: shown (only) while the next address re-reads the directory,
   // so a pick does not blank the sidebar. Never shown for another account or school scope.
@@ -176,18 +173,15 @@ export default function EmrDashboard() {
   const [overviewVitalsState, setOverviewVitals] = useState<{ key: string; vital: VitalSigns | null } | null>(null);
   // The tab the learner clicked (null until they click). What actually shows is resolved below, once Monitoring's availability is known.
   const [userTab, setActiveTab] = useState<string | null>(null);
-  const [derivedAssignmentId, setDerivedAssignmentId] = useEpochState<string | undefined>(chartEpochRef, chartEpoch, undefined);
-  const [derivedAssignmentRoomId, setDerivedAssignmentRoomId] = useEpochState<number | null>(chartEpochRef, chartEpoch, null);
   const [assignmentStatus, setAssignmentStatus] = useState<string | null>(null);
   const [assignmentStatusKey, setAssignmentStatusKey] = useState<string | null>(null);
   const [assignmentCaseVersion, setAssignmentCaseVersion] = useState<string | null>(null);
-  const [, setIsEnsuringAssignment] = useState(false);
   const [testAssignmentError, setTestAssignmentError] = useEpochState<string | null>(chartEpochRef, chartEpoch, null);
   const forceBaseline = isSuperAdmin(profile);
   const isTestUserProfile = isTestUser(profile);
   const effectiveAssignmentId = forceBaseline
     ? undefined
-    : assignmentId ?? (selectedPatient?.roomId === derivedAssignmentRoomId ? derivedAssignmentId : undefined);
+    : isLearnerChartView(profile) ? selectedPatient?.assignmentId : assignmentId;
   const educatorAccess = hasAdminAccess(profile);
   // Learner and sandbox/test-user chart: staff identity is hidden in what is shown (display only; stored data unchanged).
   const learnerChartView = isLearnerChartView(profile);
@@ -322,6 +316,44 @@ export default function EmrDashboard() {
     void (async () => {
       if (!user) return; // signed out: the epoch changed, so list/selection/denial already read as empty
       if (!chartLink.ok) setTestAssignmentError(linkRejectedMessage);
+      if (isLearnerChartView(profile)) {
+        try {
+          const data = await emrApi.listPatientsForStudent(user.id, {
+            sandboxOnly: isTestUserProfile, schoolId: profile?.school_id,
+            pinnedAssignmentId: chartLink.ok ? chartLink.assignmentId : null,
+          });
+          if (stale()) return;
+          setPatients(data);
+          setDirectory({ ids: new Set(data.map(patient => patient.id)) });
+          if (!chartLink.ok) { setSelectedPatient(null); return; }
+          const matches = chartLink.hasTarget ? data.filter(patient =>
+            (!chartLink.patientId || patient.id === chartLink.patientId)
+            && (chartLink.roomId === null || patient.roomId === chartLink.roomId)
+            && (!chartLink.assignmentId || patient.assignmentId === chartLink.assignmentId)) : data.slice(0, 1);
+          // Assignment links must still provide their exact room. Patient-only
+          // links shared by stages are ambiguous, never "first chart wins".
+          if ((chartLink.assignmentId && chartLink.roomId === null) || matches.length !== 1) {
+            setSelectedPatient(null);
+            if (chartLink.hasTarget) setTestAssignmentError(LEARNER_LINK_DENIED_MESSAGE);
+          } else {
+            const target = matches[0];
+            const scope = target.assignmentId && target.roomId ? await emrApi.getMarAssignmentContext(
+              target.assignmentId, user.id, profile?.role, profile?.school_id, target.roomId,
+            ) : null;
+            if (stale()) return;
+            if (!scope || scope.assignmentId !== target.assignmentId || scope.patientId !== target.id
+              || scope.roomId !== target.roomId || (profile?.school_id && scope.schoolId !== profile.school_id)) {
+              setSelectedPatient(null); setTestAssignmentError(LEARNER_LINK_DENIED_MESSAGE);
+            } else { setSelectedPatient(target); setTestAssignmentError(null); }
+          }
+        } catch (error) {
+          if (stale()) return;
+          console.error('Error loading released stage attempts', error);
+          setPatients([]); setSelectedPatient(null);
+          setTestAssignmentError('Released stage assignments could not be loaded. Reload to try again.');
+        }
+        return;
+      }
       // Assignment routes are scoped by the assignment, room, patient, and
       // school before the chart is allowed to render. This prevents a shared
       // stage URL or a stale broad list from selecting another patient's room.
@@ -423,7 +455,7 @@ export default function EmrDashboard() {
 
   // Chart links (patientId / roomId without an assignment): resolve exactly one chart or show why none opened.
   useEffect(() => {
-    if (!chartLink.ok || chartLink.assignmentId) return; // rejected above / assignment scope handles it
+    if (!chartLink.ok || chartLink.assignmentId || isLearnerChartView(profile)) return; // exact learner attempts resolve above
     const { patientId: patientIdParam, roomId: roomIdParam } = chartLink;
     if (!patientIdParam && roomIdParam === null) return;
     if (isLinkSuperseded()) return; // the user already picked a chart from the sidebar in this context
@@ -666,97 +698,9 @@ export default function EmrDashboard() {
     return () => controller.abort();
   }, [vitalsKey, loadOverviewVitals, setVitalsEditor, setVitalsNotice]);
 
-  useEffect(() => {
-    if (!selectedPatient || !user || forceBaseline) {
-      setDerivedAssignmentId(undefined);
-      setDerivedAssignmentRoomId(null);
-      setIsEnsuringAssignment(false);
-      // No chart open: keep the link/denial message that explains why (it belongs to this chart context).
-      if (selectedPatient) setTestAssignmentError(null);
-      return;
-    }
-    const fetchAssignmentForPatient = async () => {
-      const request = capturePatientRequest();
-      if (assignmentId) {
-        setDerivedAssignmentId(undefined);
-        setDerivedAssignmentRoomId(null);
-        setIsEnsuringAssignment(false);
-        setTestAssignmentError(null);
-        return;
-      }
-      if (!selectedPatient.roomId) {
-        setDerivedAssignmentId(undefined);
-        setDerivedAssignmentRoomId(null);
-        setIsEnsuringAssignment(false);
-        setTestAssignmentError(null);
-        return;
-      }
-      if (isTestUserProfile) {
-        setIsEnsuringAssignment(true);
-      }
-      setTestAssignmentError(null);
-      const { data, error } = await supabase
-        .from('student_room_assignments')
-        .select('id, case_key_version')
-        .eq('student_id', user.id)
-        .eq('room_id', selectedPatient.roomId)
-        .in('status', ['assigned', 'in_progress', 'bedside', 'completed']);
-      if (!isCurrentPatientRequest(request)) return;
-      if (error) {
-        console.error('Failed to fetch assignment for patient', error);
-        setDerivedAssignmentId(undefined);
-        setIsEnsuringAssignment(false);
-        setTestAssignmentError('Unable to load the test session.');
-        return;
-      }
-      let assignmentRecord = data?.find((assignment) => Boolean(assignment.case_key_version)) ?? null;
-      if (!assignmentRecord && isTestUserProfile) {
-        const { data: published, error: publishedError } = await callGeneratedRpc('get_mar_eligible_case_version', {
-          p_room_id: selectedPatient.roomId,
-        });
-        const caseVersion = typeof (published as { caseVersion?: unknown } | null)?.caseVersion === 'string'
-          ? (published as { caseVersion: string }).caseVersion.trim()
-          : '';
-        if (publishedError || !caseVersion || !profile?.school_id) {
-          console.error('Failed to resolve immutable MAR case version', publishedError);
-          setIsEnsuringAssignment(false);
-          setTestAssignmentError('This test room is not ready for an immutable MAR session.');
-          return;
-        }
-        const assignment: AssignmentCreateRow = {
-          id: crypto.randomUUID(),
-          student_id: user.id,
-          room_id: selectedPatient.roomId,
-          assigned_by: user.id,
-          status: 'assigned',
-          effective_date: new Date().toISOString(),
-          window_start: new Date().toISOString(),
-          window_end: null,
-          school_id: profile.school_id,
-          case_key_version: caseVersion,
-        };
-        const { error: insertError } = await callGeneratedRpc(
-          'create_test_user_assignment_with_manual_snapshot',
-          testUserAssignmentRpcArgs(assignment),
-        );
-        if (!isCurrentPatientRequest(request)) return;
-        if (insertError) {
-          console.error('Failed to create test assignment', insertError);
-          setDerivedAssignmentId(undefined);
-          setIsEnsuringAssignment(false);
-          setTestAssignmentError('Unable to start a test session for this room.');
-          return;
-        }
-        assignmentRecord = { id: assignment.id, case_key_version: assignment.case_key_version };
-      }
-      if (!isCurrentPatientRequest(request)) return;
-      setDerivedAssignmentId(assignmentRecord?.id ?? undefined);
-      setDerivedAssignmentRoomId(selectedPatient.roomId);
-      setIsEnsuringAssignment(false);
-    };
-    void fetchAssignmentForPatient();
-  }, [selectedPatient, user, forceBaseline, assignmentId, isTestUserProfile, profile?.school_id, capturePatientRequest, isCurrentPatientRequest, setDerivedAssignmentId, setDerivedAssignmentRoomId, setTestAssignmentError]);
-
+  // Learner attempts come only from the verified released-stage directory or
+  // its explicitly pinned historical link. Browsing never resolves by patient,
+  // prefers a MAR-versioned retry, or creates a sandbox assignment.
   const testAssignmentPending = Boolean(
     isTestUserProfile && selectedPatient?.roomId && !effectiveAssignmentId,
   );
