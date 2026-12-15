@@ -96,14 +96,6 @@ describe('listPatientDirectory resolves authorized active room links (42 schools
     }
   });
 
-  it('keeps an existing patients.room_id link untouched and only looks up the unresolved charts', async () => {
-    const world = buildSchool(0);
-    world.patients[0] = patientRow('p-0-201', 0, { room_id: 7, room: { id: 7, room_number: '7' } });
-    install(world);
-    const list = await emrApi.listPatientDirectory(world.schoolId);
-    expect(list.find((p) => p.id === 'p-0-201')).toMatchObject({ roomId: 7, room: '7' });
-  });
-
   it('resolves in chunks for large directories', async () => {
     const patients: PatientRow[] = [];
     const rooms: RoomRow[] = [];
@@ -125,3 +117,84 @@ describe('listPatientDirectory resolves authorized active room links (42 schools
     await expect(emrApi.listPatientDirectory(world.schoolId)).rejects.toThrow(/room links|rooms read failed/i);
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The FULL authorized stage set of a shared chart, whatever patients.room_id says; unverifiable sets pick no stage.
+// ---------------------------------------------------------------------------------------------------------------------
+describe('shared L&D charts: full stage set, never a default, unverified when it cannot be proven', () => {
+  const stageWorld = (s: number, over: { pointRoomIdAtC?: boolean; drop?: string[]; duplicate?: string; archive?: string[] } = {}) => {
+    const schoolId = `sch-${s}`;
+    const base = s * 1000;
+    const patients: PatientRow[] = [];
+    const rooms: RoomRow[] = [];
+    const directory: World['directory'] = [];
+    const chart = (key: string, ld: string, first: number) => {
+      const id = `p-${s}-${key}`;
+      const labels = ['A', 'B', 'C'].map((st) => `${ld} ${st}`);
+      const cId = base + first + 2;
+      patients.push(patientRow(id, patients.length, over.pointRoomIdAtC ? { room_id: cId, room: { id: cId, room_number: `${ld} C` } } : {}));
+      directory.push(dirRow(id, labels));
+      labels.forEach((label, k) => {
+        if (over.drop?.includes(label)) return;
+        rooms.push(room(base + first + k, label, id, { school_id: schoolId, is_active: over.archive?.includes(label) ? false : true }));
+      });
+      if (over.duplicate && labels.includes(over.duplicate)) rooms.push(room(base + first + 50, over.duplicate, id, { school_id: schoolId }));
+    };
+    chart('ld04', 'L&D 04', 100);
+    chart('ld05', 'L&D 05', 110);
+    // another chart that must stay usable in the same directory
+    const okId = `p-${s}-201`;
+    patients.push(patientRow(okId, 9));
+    directory.push(dirRow(okId, ['201']));
+    rooms.push(room(base + 1, '201', okId, { school_id: schoolId }));
+    return { schoolId, patients, rooms, directory };
+  };
+  const stageIds = (s: number, first: number) => ['A', 'B', 'C'].map((_st, k) => s * 1000 + first + k);
+
+  it.each(Array.from({ length: 42 }, (_v, s) => [s]))('school %i: patients.room_id pointing at stage C still yields A/B/C with no default', async (s) => {
+    const world = stageWorld(s, { pointRoomIdAtC: true });
+    install(world);
+    const list = await emrApi.listPatientDirectory(world.schoolId);
+    for (const [key, ld, first] of [['ld04', 'L&D 04', 100], ['ld05', 'L&D 05', 110]] as const) {
+      const p = list.find((x) => x.id === `p-${s}-${key}`)!;
+      expect(p.roomId ?? null).toBeNull();
+      expect(p.roomChoices).toEqual(['A', 'B', 'C'].map((st, k) => ({ id: stageIds(s, first)[k], label: `${ld} ${st}` })));
+      expect(p.room).toBe(`${ld} A / ${ld} B / ${ld} C`);
+      expect(p.roomStagesUnverified).toBeUndefined();
+    }
+    expect(list.find((x) => x.id === `p-${s}-201`)).toMatchObject({ roomId: s * 1000 + 1, room: '201' });
+  });
+
+  it.each([
+    ['only stage C comes back', { drop: ['L&D 04 A', 'L&D 04 B'], pointRoomIdAtC: true }, /could not be found/i],
+    ['stage B is missing', { drop: ['L&D 04 B'] }, /L&D 04 B could not be found/i],
+    ['stage A is archived (not eligible)', { archive: ['L&D 04 A'] }, /L&D 04 A could not be found/i],
+    ['two rooms share a stage label', { duplicate: 'L&D 04 B' }, /more than one room is labelled L&D 04 B/i],
+  ])('%s: unverified, no stage chosen or offered, other charts still resolve', async (_label, over, reason) => {
+    const world = stageWorld(3, over);
+    install(world);
+    const list = await emrApi.listPatientDirectory(world.schoolId);
+    const p = list.find((x) => x.id === 'p-3-ld04')!;
+    expect(p.roomId ?? null).toBeNull();
+    expect(p.roomChoices).toBeUndefined();
+    expect(p.roomStagesUnverified).toMatch(reason);
+    expect(p.room).toBe('L&D 04 A / L&D 04 B / L&D 04 C');
+    // the sibling shared chart is unaffected, and so is an ordinary chart
+    expect(list.find((x) => x.id === 'p-3-ld05')!.roomChoices).toHaveLength(3);
+    expect(list.find((x) => x.id === 'p-3-201')).toMatchObject({ roomId: 3001, room: '201' });
+  });
+
+  it('a single-label chart: the authorized link wins over a stale patients.room_id; a duplicate label is unverified', async () => {
+    const world = stageWorld(4);
+    world.patients[2] = patientRow('p-4-201', 9, { room_id: 7, room: { id: 7, room_number: '7' } });
+    install(world);
+    expect((await emrApi.listPatientDirectory(world.schoolId)).find((x) => x.id === 'p-4-201')).toMatchObject({ roomId: 4001, room: '201' });
+    const dup = stageWorld(4);
+    dup.rooms.push(room(4999, '201', 'p-4-201', { school_id: 'sch-4' }));
+    install(dup);
+    const p = (await emrApi.listPatientDirectory(dup.schoolId)).find((x) => x.id === 'p-4-201')!;
+    expect(p.roomId ?? null).toBeNull();
+    expect(p.roomStagesUnverified).toMatch(/more than one room is labelled 201/i);
+  });
+});
+

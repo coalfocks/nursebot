@@ -15,6 +15,11 @@ export interface Patient {
    * `roomId` stays null until the user picks one explicitly; `room` is the combined label meanwhile.
    */
   roomChoices?: Array<{ id: number; label: string }>;
+  /**
+   * School directory only: the server names several stages for this shared chart but they could not all be verified here
+   * (a stage missing, or duplicate labels). No stage is chosen or offered; the value says why.
+   */
+  roomStagesUnverified?: string;
   service?: string;
   admissionDate?: string;
   attendingPhysician?: string;

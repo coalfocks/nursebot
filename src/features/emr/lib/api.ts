@@ -618,22 +618,26 @@ export const emrApi = {
         byId.set(patient.id, patient);
       }
     }
-    // A chart linked only by rooms.patient_id (patients.room_id blank) would open with no room label or standing orders:
-    // resolve its AUTHORIZED active room links. The server list already names the eligible rooms (room_labels); a room
-    // counts only if it is also eligible for this school here (active, not reserved/QA, visible, chart in directory).
+    // The room links of a chart come from rooms.patient_id, NOT from patients.room_id (which may be blank, or point at just
+    // one stage of a shared chart). The server list names the eligible linking rooms (room_labels); a room counts only if it is
+    // also eligible for this school here (active, not reserved/QA, visible, chart in directory). The FULL authorized set is
+    // resolved for every chart that has labels:
+    //   one label  -> the exact room (when found exactly once);
+    //   several    -> explicit stage choices, never a default - but only when every named stage was found exactly once;
+    //   otherwise (a stage missing, e.g. only C came back, or two rooms with the same label) the stages are UNVERIFIED:
+    //   no stage is chosen or guessed and the chart says so.
     const labelsById = new Map(rows.map((row) => [row.id, new Set(row.room_labels.map((label) => label.trim()).filter(Boolean))]));
-    // Only charts the server says have eligible linking rooms can resolve: others need no room lookup at all.
-    const unresolved = ids.filter((id) => {
-      const patient = byId.get(id);
-      return patient && !patient.roomId && (labelsById.get(id)?.size ?? 0) > 0;
-    });
-    if (unresolved.length) {
+    // Only charts the server says have eligible linking rooms need a room lookup.
+    const toResolve = ids.filter((id) => byId.has(id) && (labelsById.get(id)?.size ?? 0) > 0);
+    if (toResolve.length) {
       const directoryIds = new Set(ids);
-      for (let i = 0; i < unresolved.length; i += DIRECTORY_ID_CHUNK) {
+      const byLabel = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+      for (let i = 0; i < toResolve.length; i += DIRECTORY_ID_CHUNK) {
+        const chunk = toResolve.slice(i, i + DIRECTORY_ID_CHUNK);
         const { data, error } = await supabase
           .from('rooms')
           .select('id, room_number, patient_id, school_id, available_school_ids, is_active, school:school_id(name)')
-          .in('patient_id', unresolved.slice(i, i + DIRECTORY_ID_CHUNK));
+          .in('patient_id', chunk);
         // Fail closed like the rest of the directory: a failed link lookup must not pass as "no room".
         if (error || !Array.isArray(data)) throw new Error(error?.message || 'Failed to load room links.');
         const linked = new Map<string, Array<{ id: number; label: string }>>();
@@ -655,16 +659,34 @@ export const emrApi = {
           if (!list.some((choice) => choice.id === room.id)) list.push({ id: room.id, label });
           linked.set(room.patient_id, list);
         }
-        for (const [patientId, choices] of linked) {
+        for (const patientId of chunk) {
           const patient = byId.get(patientId);
-          if (!patient) continue;
-          choices.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' }));
-          if (choices.length === 1) {
-            patient.roomId = choices[0].id;
-            patient.room = choices[0].label;
-          } else if (choices.length > 1) {
-            patient.roomChoices = choices;
-            patient.room = choices.map((choice) => choice.label).join(' / ');
+          const expected = labelsById.get(patientId);
+          if (!patient || !expected) continue;
+          const found = (linked.get(patientId) ?? []).sort((a, b) => byLabel(a.label, b.label));
+          const expectedSorted = Array.from(expected).sort(byLabel);
+          const duplicated = expectedSorted.filter((label) => found.filter((choice) => choice.label === label).length > 1);
+          const missing = expectedSorted.filter((label) => !found.some((choice) => choice.label === label));
+          if (expected.size === 1) {
+            if (found.length === 1) {
+              patient.roomId = found[0].id;
+              patient.room = found[0].label;
+            } else if (duplicated.length) {
+              patient.roomId = null;
+              patient.room = expectedSorted.join(' / ');
+              patient.roomStagesUnverified = `more than one room is labelled ${duplicated.join(', ')}`;
+            }
+            continue; // none found: unchanged (as before)
+          }
+          // Shared chart: patients.room_id (maybe just one stage) is never a default.
+          patient.roomId = null;
+          patient.room = expectedSorted.join(' / ');
+          if (!missing.length && !duplicated.length && found.length === expected.size) {
+            patient.roomChoices = found;
+          } else {
+            patient.roomStagesUnverified = duplicated.length
+              ? `more than one room is labelled ${duplicated.join(', ')}`
+              : `stage${missing.length === 1 ? '' : 's'} ${missing.join(', ')} could not be found`;
           }
         }
       }

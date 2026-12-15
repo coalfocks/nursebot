@@ -61,7 +61,7 @@ export function PatientSidebar({ selectedPatient, onPatientSelect, patients }: P
                 </div>
               </div>
               <Badge variant="outline" className="text-xs">
-                {patient.room ? `Room ${patient.room}` : 'No room link'}
+                {patient.roomStagesUnverified ? `Room ${patient.room} · stages unverified` : patient.room ? `Room ${patient.room}` : 'No room link'}
               </Badge>
             </div>
 

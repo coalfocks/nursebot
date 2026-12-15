@@ -427,8 +427,11 @@ export default function EmrDashboard() {
     };
     const open = (found: Patient) => {
       // A room link into a chart shared by several stages keeps the stage choices of the directory entry.
-      const listedChoices = patients.find((p) => p.id === found.id)?.roomChoices;
-      const patient = listedChoices && !found.roomChoices ? { ...found, roomChoices: listedChoices } : found;
+      const listed = patients.find((p) => p.id === found.id);
+      const patient =
+        listed && (listed.roomChoices || listed.roomStagesUnverified)
+          ? { ...found, roomChoices: found.roomChoices ?? listed.roomChoices, roomStagesUnverified: found.roomStagesUnverified ?? listed.roomStagesUnverified }
+          : found;
       setTestAssignmentError(null);
       setPatients((prev) => (prev.some((p) => p.id === patient.id) ? prev : [...prev, patient]));
       setSelectedPatient(patient);
@@ -1028,6 +1031,11 @@ export default function EmrDashboard() {
                 <span>{selectedPatient.gender}</span>
                 <span>{selectedPatient.room ? `Room ${selectedPatient.room}` : 'No room link'}</span>
               </div>
+              {selectedPatient.roomStagesUnverified && (
+                <p data-testid="emr-stages-unverified" role="alert" className="mt-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                  The stages of this shared chart could not be verified ({selectedPatient.roomStagesUnverified}). No stage is selected{selectedPatient.roomId ? ' except the one in the link' : ''}; stage standing orders are not shown for a guessed stage.
+                </p>
+              )}
               {(selectedPatient.roomChoices?.length ?? 0) > 1 && (
                 <div data-testid="emr-stage-choices" role="group" aria-label="Choose a stage" className="mt-2 flex flex-wrap items-center gap-2 text-sm">
                   <span className="text-muted-foreground">

@@ -76,9 +76,10 @@ const stages = (prefix: string, first: number) => ['A', 'B', 'C'].map((st, k) =>
 const LD04 = base('pld04', 'Delta', { room: 'L&D 04 A / L&D 04 B / L&D 04 C', roomChoices: stages('L&D 04', 4401) });
 const LD05 = base('pld05', 'Echo', { room: 'L&D 05 A / L&D 05 B / L&D 05 C', roomChoices: stages('L&D 05', 4501) });
 const UNLINKED = base('punlinked', 'Foxtrot');
-const DIRECTORY = [P201, P205, LD04, LD05, UNLINKED];
+const LD06_UNVERIFIED = base('pld06', 'Golf', { room: 'L&D 06 A / L&D 06 B / L&D 06 C', roomStagesUnverified: 'stage L&D 06 B could not be found' });
+const DIRECTORY = [P201, P205, LD04, LD05, UNLINKED, LD06_UNVERIFIED];
 const ROOMS: Record<number, Record<string, unknown>> = Object.fromEntries([
-  [201, 'p201', '201'], [205, 'p205', '205'],
+  [201, 'p201', '201'], [205, 'p205', '205'], [4602, 'pld06', 'L&D 06 B'],
   ...stages('L&D 04', 4401).map((c) => [c.id, 'pld04', c.label]), ...stages('L&D 05', 4501).map((c) => [c.id, 'pld05', c.label]),
 ].map(([id, patient_id, room_number]) => [id, { id, room_number, patient_id, school_id: SA, available_school_ids: [], is_active: true, school_name: 'School A' }]));
 
@@ -115,7 +116,7 @@ describe('room label, search and exact room for a single link', () => {
   it('the sidebar shows each label and the directory is searchable by label (case-insensitive, incl. stage labels)', async () => {
     signIn('school_admin', SA);
     render(ui('/emr'));
-    await waitFor(() => expect(listed()).toHaveLength(5));
+    await waitFor(() => expect(listed()).toHaveLength(6));
     const text = (id: string) => screen.getAllByTestId('emr-patient-item').find((el) => el.getAttribute('data-patient-id') === id)!.textContent;
     expect(text('p201')).toContain('Room 201');
     expect(text('pld04')).toContain('L&D 04 A / L&D 04 B / L&D 04 C');
@@ -123,13 +124,13 @@ describe('room label, search and exact room for a single link', () => {
     search('205'); expect(listed()).toEqual(['p205']);
     search('l&d 05 b'); expect(listed()).toEqual(['pld05']);
     search('L&D 04'); expect(listed()).toEqual(['pld04']);
-    search('l&d'); expect(listed()).toEqual(['pld04', 'pld05']);
+    search('l&d'); expect(listed()).toEqual(['pld04', 'pld05', 'pld06']);
   });
 
   it.each([['p201', '201', 201], ['p205', '205', 205]])('opening %s (room %s) opens exactly room %i with its standing orders, read-only, no attempt', async (id, label, roomId) => {
     signIn('school_admin', SA);
     render(ui('/emr'));
-    await waitFor(() => expect(listed()).toHaveLength(5));
+    await waitFor(() => expect(listed()).toHaveLength(6));
     fireEvent.click(screen.getAllByTestId('emr-patient-item').find((el) => el.getAttribute('data-patient-id') === id)!);
     await waitFor(() => expect(screen.getByTestId('emr-patient-header')).toHaveTextContent(`Room ${label}`));
     await openOrdersTab();
@@ -153,7 +154,7 @@ describe('shared L&D charts: explicit stage choices (04 and 05, A-C)', () => {
   it.each([['pld04', 'L&D 04', 4401], ['pld05', 'L&D 05', 4501]])('%s: no stage guessed; choosing A, B, C opens exactly that room; read-only; no attempt rows', async (id, ld, first) => {
     signIn('school_admin', SA);
     render(ui('/emr'));
-    await waitFor(() => expect(listed()).toHaveLength(5));
+    await waitFor(() => expect(listed()).toHaveLength(6));
     fireEvent.click(screen.getAllByTestId('emr-patient-item').find((el) => el.getAttribute('data-patient-id') === id)!);
     const group = await screen.findByTestId('emr-stage-choices');
     expect(group).toHaveTextContent(/choose a stage/i);
@@ -187,7 +188,7 @@ describe('shared L&D charts: explicit stage choices (04 and 05, A-C)', () => {
   it('an unlinked chart shows "No room link"-free service text and no stage choices; Super Admin permissions are unchanged', async () => {
     signIn('super_admin', null);
     render(ui('/emr'));
-    await waitFor(() => expect(listed()).toHaveLength(5));
+    await waitFor(() => expect(listed()).toHaveLength(6));
     fireEvent.click(screen.getAllByTestId('emr-patient-item').find((el) => el.getAttribute('data-patient-id') === 'punlinked')!);
     await waitFor(() => expect(screen.getByTestId('emr-patient-header')).toHaveTextContent('Room Synthetic Service'));
     expect(screen.queryByTestId('emr-stage-choices')).not.toBeInTheDocument();
@@ -325,14 +326,14 @@ describe('address, header and orders stay in sync (school admin)', () => {
   it('the sidebar keeps its search text and list across picks', async () => {
     signIn('school_admin', SA);
     render(navUi('/emr'));
-    await waitFor(() => expect(listed()).toHaveLength(5));
+    await waitFor(() => expect(listed()).toHaveLength(6));
     search('l&d');
-    expect(listed()).toEqual(['pld04', 'pld05']);
+    expect(listed()).toEqual(['pld04', 'pld05', 'pld06']);
     pickListed('pld05');
     await waitFor(() => expect(loc().get('patientId')).toBe('pld05'));
     await waitFor(() => expect(header()).toHaveTextContent('L&D 05 A / L&D 05 B / L&D 05 C'));
     expect(screen.getByPlaceholderText('Search patients...')).toHaveValue('l&d');
-    expect(listed()).toEqual(['pld04', 'pld05']);
+    expect(listed()).toEqual(['pld04', 'pld05', 'pld06']);
   });
 
   it('Super Admin picks update the address the same way', async () => {
@@ -356,5 +357,63 @@ describe('learners keep their own navigation', () => {
     pickListed('p205');
     await waitFor(() => expect(header()).toHaveTextContent('Room 205'));
     expect(screen.getByTestId('loc').textContent).toBe(before);
+  });
+});
+
+
+describe('shared stages that cannot be verified, and links into verified sets', () => {
+  it('a patient link to a verified shared chart has NO default stage: choices offered, orders show the chart level only', async () => {
+    signIn('school_admin', SA);
+    render(ui('/emr?patientId=pld05'));
+    expect(await screen.findByTestId('emr-stage-choices')).toHaveTextContent(/choose a stage/i);
+    for (const st of ['A', 'B', 'C']) expect(screen.getByRole('button', { name: `L&D 05 ${st}` })).toHaveAttribute('aria-pressed', 'false');
+    await openOrdersTab();
+    expect(probe()).toHaveAttribute('data-room', 'none');
+    expect(probe()).toHaveAttribute('data-writable', 'false');
+  });
+
+  it.each([['4501', 'A'], ['4502', 'B'], ['4503', 'C']])('an explicit valid stage link (roomId=%s) is honored: L&D 05 %s', async (roomId, st) => {
+    signIn('school_admin', SA);
+    render(ui(`/emr?patientId=pld05&roomId=${roomId}`));
+    await waitFor(() => expect(screen.getByTestId('emr-patient-header')).toHaveTextContent(`Room L&D 05 ${st}`));
+    expect(screen.getByRole('button', { name: `L&D 05 ${st}` })).toHaveAttribute('aria-pressed', 'true');
+    await openOrdersTab();
+    expect(probe()).toHaveAttribute('data-room', roomId);
+  });
+
+  it('unverified stages: sidebar says so, the chart opens at chart level with a notice, no stage is offered or guessed; other charts work', async () => {
+    signIn('school_admin', SA);
+    render(ui('/emr'));
+    await waitFor(() => expect(listed()).toHaveLength(6));
+    const item = screen.getAllByTestId('emr-patient-item').find((el) => el.getAttribute('data-patient-id') === 'pld06')!;
+    expect(item.textContent).toContain('stages unverified');
+    fireEvent.click(item);
+    expect(await screen.findByTestId('emr-stages-unverified')).toHaveTextContent(/could not be verified.*L&D 06 B could not be found/i);
+    expect(screen.queryByTestId('emr-stage-choices')).not.toBeInTheDocument();
+    await openOrdersTab();
+    expect(probe()).toHaveAttribute('data-room', 'none');
+    expect(probe()).toHaveAttribute('data-writable', 'false');
+    // an ordinary chart is still usable
+    fireEvent.click(screen.getAllByTestId('emr-patient-item').find((el) => el.getAttribute('data-patient-id') === 'p201')!);
+    await waitFor(() => expect(screen.getByTestId('emr-patient-header')).toHaveTextContent('Room 201'));
+    expect(screen.queryByTestId('emr-stages-unverified')).not.toBeInTheDocument();
+  });
+
+  it('unverified stages + an explicit stage in the link (valid room of that chart): that stage opens, the notice stays', async () => {
+    signIn('school_admin', SA);
+    render(ui('/emr?roomId=4602'));
+    await waitFor(() => expect(screen.getByTestId('emr-patient-header')).toHaveTextContent('Room L&D 06 B'));
+    expect(screen.getByTestId('emr-stages-unverified')).toBeInTheDocument();
+    await openOrdersTab();
+    expect(probe()).toHaveAttribute('data-room', '4602');
+  });
+
+  it('learner assignments are unchanged by stage resolution (no choices, no notice)', async () => {
+    signIn('student', SA, 'learner-9');
+    api.listPatientsForStudent.mockResolvedValue([P201]);
+    render(ui('/emr'));
+    await waitFor(() => expect(listed()).toEqual(['p201']));
+    expect(screen.queryByTestId('emr-stage-choices')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('emr-stages-unverified')).not.toBeInTheDocument();
   });
 });
