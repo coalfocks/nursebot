@@ -118,6 +118,8 @@ select tp.expect(:ph, 'LEARNER update UNLINKED (gap, unchanged)',      tp.attemp
 select tp.expect(:ph, 'SUPER update name+allergies, chart 301',        tp.attempt(:SUP, format($q$update public.patients set first_name = 'x', allergies = '{y}' where id = %L$q$, :'owned')), 'ok:1', 'ok:1');
 select tp.expect(:ph, 'SUPER update shared L&D 05 chart',              tp.attempt(:SUP, format($q$update public.patients set last_name = 'x' where id = %L$q$, :'ld5')), 'ok:1', 'ok:1');
 select tp.expect(:ph, 'SUPER Admin>Patients delete (unlink + soft delete)', tp.attempt(:SUP, format($q$with u as (update public.rooms set patient_id = null where patient_id = %L returning 1) update public.patients set deleted_at = now(), room_id = null where id = %L$q$, :'owned', :'owned')), 'ok:1', 'ok:1');
+select tp.expect(:ph, 'SUPER soft delete linked chart w/o unlink (flag)', tp.attempt(:SUP, format($q$update public.patients set deleted_at = now() where id = %L$q$, :'ld4')), 'ok:1', 'ok:1');
+select tp.expect(:ph, 'ADMIN A bulk update own school (linked+unlinked)', tp.attempt(:ADMA, $q$update public.patients set service = 'x' where school_id = 'a0000000-0000-4000-8000-00000000000a'$q$), 'ok:%', :'REF');
 select tp.expect(:ph, 'SUPER hard delete linked chart (FK, unchanged)', tp.attempt(:SUP, format($q$delete from public.patients where id = %L$q$, :'owned')), 'err:23503%', 'err:23503%');
 select tp.expect(:ph, 'SUPER replace room 301 patient (sync trigger)', tp.attempt(:SUP, format($q$update public.rooms set patient_id = %L where id = %s$q$, :'unl', :r301)), 'ok:1', 'ok:1');
 select tp.expect(:ph, 'SUPER delete ARCH-1 room (clear_patient_room_id trigger)', tp.attempt(:SUP, format($q$delete from public.rooms where id = %s$q$, :rarch)), 'ok:1', 'ok:1');
