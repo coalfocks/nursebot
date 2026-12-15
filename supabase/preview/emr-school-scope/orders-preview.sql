@@ -29,7 +29,7 @@ values
   ('95e0de00-0000-4000-8000-000000000005', (select patient_id from public.rooms where room_number = '201'), null, 53, '95e00000-0000-4000-8000-0000000000a1', 'assignment', 'Nursing', 'Synthetic learner order (completed attempt)', 'Active', 'Routine', 'Student', now() - interval '70 minutes', null, null),
   ('95e0de00-0000-4000-8000-000000000006', (select patient_id from public.rooms where room_number = '205'), null, 3, null, 'room', 'Lab', 'CBC with differential', 'Active', 'STAT', 'Synthetic Attending', now() - interval '2 hours', 'generating', now() - interval '1 hour'),
   ('95e0de00-0000-4000-8000-000000000007', (select patient_id from public.rooms where room_number = '205'), null, 3, null, 'room', 'Nursing', 'Synthetic case order T-205', 'Active', 'Routine', 'Synthetic Attending', now() - interval '2 hours', null, null),
-  ('95e0de00-0000-4000-8000-000000000008', (select patient_id from public.rooms where room_number = '212'), null, 212, '16160000-0000-4000-8000-0000000000a1', 'assignment', 'Nursing', 'Synthetic learner order (active attempt)', 'Active', 'Routine', 'Student', now() - interval '30 minutes', null, null)
+  ('95e0de00-0000-4000-8000-000000000008', (select patient_id from public.rooms where room_number = 'A-LOCAL-1' and id = 212), null, 212, '16160000-0000-4000-8000-0000000000a1', 'assignment', 'Nursing', 'Synthetic learner order (active attempt)', 'Active', 'Routine', 'Student', now() - interval '30 minutes', null, null)
 on conflict (id) do nothing;
 
 -- The Orders tab reads the room's prompt context before stale-lab recovery runs; the fixture rooms table lacked these
