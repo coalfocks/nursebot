@@ -86,6 +86,8 @@ SQL
   [ "$P0" = "$P1" ]
   # p95emr: synthetic grading/learner assignments (no extra patients; keeps the 76 / 65 / 60 chart counts).
   run -1 < "$R/supabase/preview/emr-school-scope/seed.sql" > /dev/null
+  # p95emr Orders QA: app order columns on the fixture medical_orders table + synthetic stale/failed lab orders (no policy changes).
+  run -1 < "$R/supabase/preview/emr-school-scope/orders-preview.sql" > /dev/null
   # Preview reads only what the Admin > Patients screen needs.
   run -c "grant select on public.profiles to authenticated; notify pgrst, 'reload schema'" > /dev/null
 fi
