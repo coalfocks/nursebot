@@ -43,13 +43,13 @@ const SESSION_COLUMNS = 'id, room_id, status, created_at, case_key_version, is_s
 const VERIFY_COLUMNS = `${SESSION_COLUMNS}, student_id`;
 
 /** Same statuses the attempt-orders guard treats as writable (assigned, in_progress, bedside). */
-export const WRITABLE_TEST_SESSION_STATUSES = ['assigned', 'in_progress', 'bedside'] as const;
+const WRITABLE_TEST_SESSION_STATUSES = ['assigned', 'in_progress', 'bedside'] as const;
 
-export const isWritableTestSession = (session: Pick<AssignmentSummary, 'status' | 'completed_at'>) =>
+const isWritableTestSession = (session: Pick<AssignmentSummary, 'status' | 'completed_at'>) =>
   (WRITABLE_TEST_SESSION_STATUSES as readonly string[]).includes(String(session.status ?? '')) && !session.completed_at;
 
 /** Attempt rows cleared by the destructive reset of an ACTIVE sandbox session, in order. */
-export const TEST_SESSION_RESET_TABLES = [
+const TEST_SESSION_RESET_TABLES = [
   'lab_results',
   'medical_orders',
   'vital_signs',
@@ -58,10 +58,10 @@ export const TEST_SESSION_RESET_TABLES = [
   'chat_messages',
 ] as const;
 
-export const RESET_ACTIVE_CONFIRM = 'Reset this room? This clears labs, orders, vitals, notes, imaging, and chat for your test session.';
-export const RESET_COMPLETED_CONFIRM = 'Start a fresh session? Your completed session, grades, feedback and MAR history stay unchanged.';
-export const STATUS_UNCONFIRMED_MESSAGE = 'Could not confirm the session status. Nothing was changed.';
-export const COMPLETED_NOTE = 'Completed sessions are kept; Reset starts a new one.';
+const RESET_ACTIVE_CONFIRM = 'Reset this room? This clears labs, orders, vitals, notes, imaging, and chat for your test session.';
+const RESET_COMPLETED_CONFIRM = 'Start a fresh session? Your completed session, grades, feedback and MAR history stay unchanged.';
+const STATUS_UNCONFIRMED_MESSAGE = 'Could not confirm the session status. Nothing was changed.';
+const COMPLETED_NOTE = 'Completed sessions are kept; Reset starts a new one.';
 
 export default function TestRooms() {
   const { user, profile } = useAuthStore();

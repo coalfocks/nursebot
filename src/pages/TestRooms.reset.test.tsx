@@ -12,7 +12,6 @@ type RpcReply = { data: unknown; error: { code?: string; message: string } | nul
 
 const T1 = 'syn-test-user-1';
 const T2 = 'syn-test-user-2';
-const SCHOOL = 'syn-school';
 
 const fake = vi.hoisted(() => ({
   db: {} as Record<string, Row[]>,
