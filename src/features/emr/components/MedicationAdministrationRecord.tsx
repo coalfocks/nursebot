@@ -9,7 +9,7 @@ import { emrApi } from '../lib/api';
 import type { ManualMarPacketResult } from '../lib/manualMar';
 import { expandMarSchedule } from '../lib/marSchedule';
 import { useAuthStore } from '../../../stores/authStore';
-import { canEditCaseContent, hasAdminAccess } from '../../../lib/roles';
+import { canEditCaseContent, hasAdminAccess, MAR_PUBLISH_SUPER_ADMIN_ONLY_MESSAGE } from '../../../lib/roles';
 import { CaseReadOnlyNotice } from '../../../components/admin/CaseReadOnlyNotice';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { projectMedicationRows } from '../lib/marProjection';
@@ -338,6 +338,11 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
   };
 
   const save = async () => {
+    // Defensive client guard: the editor is hidden for non-Super-Admins; never send their write.
+    if (!caseAuthor) {
+      setSaveError(MAR_PUBLISH_SUPER_ADMIN_ONLY_MESSAGE);
+      return;
+    }
     const canResumeManual = path === 'manual' && Boolean(pendingSave) && !assignmentId && caseAuthor;
     const canWriteAutomaticBaseline = path === 'automatic' && forceBaseline && !assignmentId && canEdit;
     if (!patient.roomId || (!canEdit && !canResumeManual) || (path === 'automatic' && !canWriteAutomaticBaseline)) return;
@@ -357,6 +362,13 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
       : await emrApi.saveMarHistory(patient.id, patient.roomId, scopeAssignmentId, effectiveCaseVersion, expectedRevision, envelope.events, requestId);
     if (!isCurrent(request)) return;
     if (!result.ok) {
+      if (result.error === MAR_PUBLISH_SUPER_ADMIN_ONLY_MESSAGE) {
+        // Server refusal (role): nothing was committed and a retry cannot succeed.
+        setPendingSave(null);
+        window.localStorage.removeItem(recoveryKey);
+        setSaveError(`${MAR_PUBLISH_SUPER_ADMIN_ONLY_MESSAGE} Nothing was saved or published.`);
+        return;
+      }
       if (path === 'manual' && isConfirmedManualMarConflict(result.error)) {
         // These errors are confirmed no-commit outcomes. Drop only this frozen
         // request; the effect reloads the authoritative packet and re-enables
@@ -384,6 +396,10 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
     && schemaReady && !loading && revision > 0 && events.length > 0;
 
   const publishFirstPacket = async () => {
+    if (!caseAuthor) {
+      setSaveError(MAR_PUBLISH_SUPER_ADMIN_ONLY_MESSAGE);
+      return;
+    }
     if (!patient.roomId || !canPublishFirstPacket || dirty || pendingSave || publishing) return;
     const request = capture();
     // Keep one request ID until the outcome is known so a retry can never
@@ -396,6 +412,11 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
     if (!isCurrent(request)) return;
     setPublishing(false);
     if (!result.ok) {
+      if (result.error === MAR_PUBLISH_SUPER_ADMIN_ONLY_MESSAGE) {
+        setPublishRequestId(null);
+        setSaveError(`${MAR_PUBLISH_SUPER_ADMIN_ONLY_MESSAGE} Nothing was published.`);
+        return;
+      }
       if (confirmedPublishFailure(result.error)) {
         setPublishRequestId(null);
         setSaveError(`${result.error} No manual MAR packet was published. Reloading the saved MAR history.`);
