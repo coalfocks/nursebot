@@ -10,3 +10,8 @@ Throwaway stack for the EMR school-scope fix. Synthetic data only; never points 
 - Gateway/front: copies of `../admin-patients/stack/{gateway,front}.mjs`, run as transient user units
   `p95emr-gateway` (55863) and `p95emr-front` (55864); Tailscale Funnel path `/p95emr`.
 - `qa.mjs`: headless Chrome QA (one flow at a time); reads accounts from the backend dir, prints no credentials.
+- Attempt orders write scope (draft migration `20261215050000`, preview DB only): `attempt-orders-preview.sql`
+  (QA rows `95e0ae00-*`, re-run to restore), `qa-attempt-orders-rest.mjs <label> [out.json]` (REST role matrix as real
+  sign-ins incl. the synthetic test user added to the backend accounts; 384 cases; prints a summary only),
+  `hash-attempt-orders.sql` (row hashes excluding QA rows). Apply the migration with plain psql as `postgres`
+  (no-JWT maintenance session); roll back with `supabase/rollbacks/20261215050000_attempt_orders_write_scope.rollback.sql`.

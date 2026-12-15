@@ -3,6 +3,7 @@
 -- project until it has had a separate live review AND Cole's express approval (this is a policy change). Production
 -- policy state has NOT been verified. Verified only on a throwaway local Postgres and the isolated p95emr preview DB.
 -- Apply AFTER 20261214230000, 20261215020000 (and the rest of the PR 93 series).
+-- Tests: supabase/tests/run-attempt-orders-write-scope.sh (pre/post/rollback/reapply, 600-case role matrix per phase).
 --
 -- Learner ATTEMPT order data (rows with assignment_id set) is writable only by the learner who owns the attempt,
 -- and only while that attempt is active. Everyone else is read-only on it, including school admins of the owning
