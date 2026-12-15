@@ -23,6 +23,7 @@ const sql = (q) => execFileSync('docker', ['exec', 'adm-db', 'psql', '-X', '-qAt
 const rid = (n) => Number(sql(`select id from public.rooms where room_number = '${n}'`));
 const R_LOCAL = rid('A-LOCAL-1'), R_AUTH2 = rid('A-AUTH-2'), R_204 = rid('204');
 const P_AUTH2 = sql(`select patient_id from public.rooms where id = ${R_AUTH2}`);
+const P_204 = sql(`select patient_id from public.rooms where id = ${R_204}`);
 const A2 = '18180000-0000-4000-8000-0000000000a2';
 const SA_V2 = `qa18-super-manual`;
 const vcount = () => Number(sql('select count(*) from public.mar_authored_case_versions'));
@@ -148,24 +149,25 @@ if (!process.argv.includes('--api-only')) {
     }
   }
   const go = async (page, path) => { await page.goto(APP + path); await page.waitForTimeout(3000); };
-  const marUi = async (page, who, expectAuthor) => {
-    await go(page, `/emr?patientId=${P_AUTH2}&roomId=${R_AUTH2}&tab=mar`);
+  const marUi = async (page, who, expectAuthor, [patientId, roomId, med] = [P_AUTH2, R_AUTH2, 'Synthetic heparin']) => {
+    await go(page, `/emr?patientId=${patientId}&roomId=${roomId}&tab=mar`);
     const body = await page.locator('body').innerText();
     const pub = await page.getByRole('button', { name: /Publish packet/ }).count();
     const save = await page.getByRole('button', { name: /Save packet|Add medication\/event/ }).count();
-    if (!body.includes('Synthetic heparin') && !pub && !save) { info(`UI ${who}: EMR MAR tab not rendered in preview (fixture gap) - covered by vitest`); return; }
+    if (!body.includes(med) && !pub && !save) { info(`UI ${who}: EMR MAR tab (${med}) not rendered in preview (fixture gap) - covered by vitest`); return; }
     if (!expectAuthor) check(`UI ${who}: MAR viewable, no Publish/Save packet/Add medication`, pub === 0 && save === 0, `pub=${pub} save=${save}`);
     else info(`UI ${who}: MAR authoring controls`, `publish=${pub} save/add=${save}`);
   };
   for (const [who, user] of [['adminA(owning)', 'admin.a'], ['adminB(other)', 'admin.b']]) {
     await flow(`${who} MAR`, user, async (page) => {
       await marUi(page, who, false);
+      await marUi(page, `${who} shared 204`, false, [P_204, R_204, 'Synthetic metoprolol']);
       await go(page, '/admin/rooms');
       check(`UI ${who}: Room Management read-only notice`, (await page.getByTestId('case-read-only-notice').count()) > 0);
     });
   }
   check('UI: no writes / publish RPCs from school-admin flows', writes.length === 0, writes.slice(0, 3).join(', '));
-  await flow('super MAR', 'superadmin', async (page) => { await marUi(page, 'super', true); }, true);
+  await flow('super MAR', 'superadmin', async (page) => { await marUi(page, 'super', true); await marUi(page, 'super shared 204', true, [P_204, R_204, 'Synthetic metoprolol']); }, true);
   await browser.close();
 }
 check('no version rows written by UI flows', vcount() === vApi, `${vApi} -> ${vcount()}`);
