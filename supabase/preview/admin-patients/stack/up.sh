@@ -58,6 +58,25 @@ SQL
   D1=$(run -At -c "$DIG")
   echo "saved assignments before/after 20261215010000: $D0 / $D1 unchanged=$([ "$D0" = "$D1" ] && echo true || echo false)"
   [ "$D0" = "$D1" ]
+  # Item 16 (NOT APPLIED elsewhere): teaching-content tables (same fixtures as run-teaching-content-readonly.sh), synthetic
+  # seed, then 20261215020000; prove it leaves every saved teaching-content row unchanged.
+  for f in tests/fixtures/teaching-content-schema.sql MFP migrations/20250314000000_create_case_blueprints.sql \
+           migrations/20260806190000_allow_test_users_to_write_assignment_orders.sql \
+           migrations/20261019100000_completed_assignment_emr_write_guard.sql \
+           migrations/20261210010000_manual_mar_publish_from_saved_history.sql tests/fixtures/teaching-content-seed.sql; do
+    if [ "$f" = MFP ]; then
+      sed -e '/^create table public.medical_orders (/,/^);/d' -e 's/, public.medical_orders from anon/ from anon/' \
+        "$R/supabase/tests/fixtures/mar-first-packet-schema.sql" | run -1 > /dev/null
+    else
+      run -1 < "$R/supabase/$f" > /dev/null
+    fi
+  done
+  TDIG="select md5(concat_ws('#', (select string_agg(t::text,'|' order by t::text) from public.clinical_notes t), (select string_agg(t::text,'|' order by t::text) from public.lab_results t), (select string_agg(t::text,'|' order by t::text) from public.vital_signs t), (select string_agg(t::text,'|' order by t::text) from public.medical_orders t), (select string_agg(t::text,'|' order by t::text) from public.imaging_studies t), (select string_agg(t::text,'|' order by t::text) from public.imaging_study_versions t), (select string_agg(t::text,'|' order by t::text) from public.case_blueprints t), (select string_agg(t::text,'|' order by t::text) from public.manual_mar_packets t), (select string_agg(t::text,'|' order by t::text) from public.mar_history_revisions t), (select string_agg(t::text,'|' order by t::text) from public.mar_administration_events t), (select string_agg(t::text,'|' order by t::text) from public.student_room_assignments t)))"
+  T0=$(run -At -c "$TDIG")
+  run -1 < "$R/supabase/migrations/20261215020000_teaching_content_super_admin_only_writes.sql" > /dev/null
+  T1=$(run -At -c "$TDIG")
+  echo "teaching content before/after 20261215020000: $T0 / $T1 unchanged=$([ "$T0" = "$T1" ] && echo true || echo false)"
+  [ "$T0" = "$T1" ]
   # Preview reads only what the Admin > Patients screen needs.
   run -c "grant select on public.profiles to authenticated; notify pgrst, 'reload schema'" > /dev/null
 fi
