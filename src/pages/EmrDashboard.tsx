@@ -524,7 +524,7 @@ export default function EmrDashboard() {
       const meds = orders.filter((order) => order.category === 'Medication' && order.status === 'Active');
       setMedicationOrders(meds);
     })();
-  }, [selectedPatient, effectiveAssignmentId, capturePatientRequest, isCurrentPatientRequest]);
+  }, [selectedPatient, effectiveAssignmentId, capturePatientRequest, isCurrentPatientRequest, setBaselineEditForm, setMedicationOrders, setRoomMeta]);
 
   const selectedPatientId = selectedPatient?.id ?? null;
   const selectedRoomId = selectedPatient?.roomId ?? null;
@@ -552,7 +552,7 @@ export default function EmrDashboard() {
     setOverviewVitals(null);
     void loadOverviewVitals(vitalsKey, controller.signal);
     return () => controller.abort();
-  }, [vitalsKey, loadOverviewVitals]);
+  }, [vitalsKey, loadOverviewVitals, setVitalsEditor, setVitalsNotice]);
 
   useEffect(() => {
     if (!selectedPatient || !user || forceBaseline) {
