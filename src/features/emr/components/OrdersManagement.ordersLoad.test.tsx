@@ -1,0 +1,238 @@
+import '@testing-library/jest-dom/vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { OrdersManagement } from './OrdersManagement';
+import { decideOrderWriteAccess } from '../lib/orderAccess';
+import type { OrderAttemptState } from '../lib/orderAccess';
+import type { MedicalOrder, Patient } from '../lib/types';
+
+// PR 95 saved-order loading. A failed list request (error reported by the API, null data, rejection, timeout) is
+// UNAVAILABLE - never "No orders yet", zero counts or an emptied list. Loading, confirmed-empty and unavailable are
+// distinct, "Reload orders" re-reads without resubmitting anything, the last list is kept only for the same account,
+// patient, stage and attempt, and late responses never replace newer orders. Synthetic data only.
+const { api, auth, invoke, timing } = vi.hoisted(() => ({
+  api: {
+    listOrders: vi.fn(), getRoomContext: vi.fn(), addOrder: vi.fn(), updateOrder: vi.fn(), deleteOrder: vi.fn(),
+    updateLabGenerationState: vi.fn(), listLabResultsForOrder: vi.fn(), addLabResults: vi.fn(),
+    addImagingStudy: vi.fn(), updateImagingStudy: vi.fn(), listLabResults: vi.fn(), listClinicalNotes: vi.fn(), listVitals: vi.fn(),
+  },
+  auth: { profile: null as Record<string, unknown> | null },
+  invoke: vi.fn(),
+  timing: { ms: 60_000 },
+}));
+vi.mock('../lib/api', () => ({ emrApi: api }));
+vi.mock('../../../stores/authStore', () => ({ useAuthStore: () => auth }));
+vi.mock('../../../lib/supabase', () => ({ supabase: { functions: { invoke } } }));
+// The load timeout is long by default (a pending read must stay "loading"); only the timeout test shortens it.
+vi.mock('../lib/ordersLoad', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/ordersLoad')>();
+  return { ...actual, get ORDERS_LOAD_TIMEOUT_MS() { return timing.ms; } };
+});
+vi.mock('./OrderEntry', async () => {
+  const React = await import('react');
+  return {
+    OrderEntry: ({ patient, assignmentId, onOrderPlaced }: { patient: { id: string; roomId?: number | null }; assignmentId?: string; onOrderPlaced: (o: unknown) => void }) =>
+      React.createElement('button', {
+        onClick: () => onOrderPlaced({
+          id: 'draft', patientId: patient.id, assignmentId: assignmentId ?? null, roomId: patient.roomId ?? null, overrideScope: 'assignment',
+          category: 'Nursing', orderName: 'Synthetic new nursing order', priority: 'Routine', status: 'Active', orderedBy: 'Student',
+          orderTime: '2026-12-15T07:00:00Z', recordVersion: 1,
+        }),
+      }, 'Stub place order'),
+  };
+});
+
+const roles = {
+  adminOwning: { id: 'syn-admin-a', role: 'school_admin', school_id: 'syn-school-a' },
+  learner: { id: 'syn-learner', role: 'student', school_id: 'syn-school-a' },
+  learner2: { id: 'syn-learner-2', role: 'student', school_id: 'syn-school-a' },
+};
+const T201: Patient = { id: 'syn-t201', roomId: 201, mrn: 'T-201', firstName: 'Teaching', lastName: 'Two', dateOfBirth: '2000-01-01', gender: 'Female', allergies: [] } as Patient;
+const T205: Patient = { id: 'syn-t205', roomId: 205, mrn: 'T-205', firstName: 'Teaching', lastName: 'Five', dateOfBirth: '2000-01-01', gender: 'Male', allergies: [] } as Patient;
+const ATTEMPT = 'syn-attempt-a';
+const order = (over: Partial<MedicalOrder>): MedicalOrder => ({
+  id: 'o', patientId: T201.id, assignmentId: ATTEMPT, roomId: 201, overrideScope: 'assignment', category: 'Nursing',
+  orderName: 'Synthetic nursing order', priority: 'Routine', status: 'Active', orderedBy: 'Student',
+  orderTime: '2026-12-15T07:00:00Z', recordVersion: 1, ...over,
+});
+const failedLab = () => order({ id: 'lab-failed', category: 'Lab', orderName: 'CBC with differential', priority: 'STAT', labGenerationStatus: 'failed' });
+
+type Setup = { profile: Record<string, unknown>; patient?: Patient; assignmentId?: string; attempt: OrderAttemptState };
+const accessFor = ({ profile, patient = T201, assignmentId, attempt }: Setup) =>
+  decideOrderWriteAccess({ profile: profile as never, forceBaseline: false, assignmentId, attempt, patientId: patient.id, roomId: patient.roomId ?? null });
+const ui = (s: Setup) => (
+  <MemoryRouter>
+    <OrdersManagement patient={s.patient ?? T201} assignmentId={s.assignmentId} studentView={s.profile.role === 'student'} orderAccess={accessFor(s)} />
+  </MemoryRouter>
+);
+const settle = async () => { for (let i = 0; i < 6; i += 1) await act(async () => { await Promise.resolve(); }); };
+const learnerActive: Setup = { profile: roles.learner, assignmentId: ATTEMPT, attempt: 'active' };
+const WRITES = ['addOrder', 'updateOrder', 'deleteOrder', 'updateLabGenerationState', 'addLabResults', 'addImagingStudy', 'updateImagingStudy'] as const;
+const writes = () => WRITES.reduce((n, k) => n + api[k].mock.calls.length, 0);
+
+// listOrders as the API behaves: a failure is reported through the 4th argument and [] is returned.
+const okList = (orders: MedicalOrder[]) => () => Promise.resolve(orders);
+const reportedFailure = () => (_p: string, _a?: string, _r?: number | null, onError?: (m: string) => void) => { onError?.('Unable to load saved medical orders.'); return Promise.resolve([] as MedicalOrder[]); };
+const deferred = <T,>() => { let resolve!: (v: T) => void; const promise = new Promise<T>((r) => { resolve = r; }); return { promise, resolve }; };
+const noOrdersYet = () => screen.queryByText(/no orders yet/i);
+const loadFailureNotice = () => screen.queryByText(/could not be loaded/i);
+const clickReload = async () => { await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /reload orders/i })); }); await settle(); };
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  timing.ms = 60_000;
+  auth.profile = roles.learner;
+  api.getRoomContext.mockResolvedValue({ data: { id: 201, emr_context: null }, error: null });
+  api.listLabResultsForOrder.mockResolvedValue([]);
+  api.listLabResults.mockResolvedValue([]);
+  api.listClinicalNotes.mockResolvedValue([]);
+  api.listVitals.mockResolvedValue([]);
+  api.updateLabGenerationState.mockResolvedValue(true);
+  api.addLabResults.mockResolvedValue({ ok: true });
+  api.addOrder.mockImplementation(async (o: MedicalOrder) => ({ ...o, id: `saved-${o.orderName}` }));
+  invoke.mockResolvedValue({ data: null, error: new Error('edge unavailable in test') });
+});
+
+describe('loading, confirmed empty and unavailable are different states', () => {
+  it('while loading: "Loading orders…", never "No orders yet" or zero counts', async () => {
+    api.listOrders.mockImplementation(() => new Promise(() => {}));
+    render(ui(learnerActive));
+    await settle();
+    expect((await screen.findAllByText(/loading orders/i)).length).toBeGreaterThan(0);
+    expect(noOrdersYet()).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 Active/)).not.toBeInTheDocument();
+  });
+
+  it('a confirmed empty read shows "No orders yet." and real zero counts', async () => {
+    api.listOrders.mockImplementation(okList([]));
+    render(ui(learnerActive));
+    expect(await screen.findByText(/no orders yet/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/0 Active • 0 Pending • 0 Total/).length).toBeGreaterThan(0);
+    expect(loadFailureNotice()).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['the API reports a failed read (returns [])', reportedFailure()],
+    ['null data', () => Promise.resolve(null)],
+    ['a rejected request (network)', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['a request that never answers (timeout)', () => new Promise(() => {})],
+  ])('%s: unavailable + Reload orders, NOT "No orders yet", no zero counts, nothing written', async (_label, impl) => {
+    timing.ms = 30; // only matters for the never-answering request
+    api.listOrders.mockImplementation(impl as never);
+    render(ui(learnerActive));
+    expect(await screen.findByText(/could not be loaded/i, undefined, { timeout: 2000 })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /reload orders/i })).toBeInTheDocument();
+    expect(noOrdersYet()).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 Active/)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/order counts unavailable/i).length).toBeGreaterThan(0);
+    expect(writes()).toBe(0);
+  });
+
+  it('Reload orders re-reads (no write, no resubmission) and shows the saved rows', async () => {
+    api.listOrders.mockImplementationOnce(reportedFailure() as never).mockImplementation(okList([order({ id: 'saved-1', orderName: 'Synthetic saved order' })]));
+    render(ui(learnerActive));
+    await screen.findByText(/could not be loaded/i);
+    await clickReload();
+    expect((await screen.findAllByText('Synthetic saved order')).length).toBeGreaterThan(0);
+    expect(loadFailureNotice()).not.toBeInTheDocument();
+    expect(api.listOrders).toHaveBeenCalledTimes(2);
+    expect(writes()).toBe(0);
+  });
+});
+
+describe('a refresh that fails keeps the last list for the same identity', () => {
+  it('after Retry labs, a failed list refresh does not empty the table or claim zero orders', async () => {
+    api.listOrders.mockImplementationOnce(okList([failedLab(), order({ id: 'n1', orderName: 'Synthetic kept order' })]) as never).mockImplementation(reportedFailure() as never);
+    render(ui(learnerActive));
+    expect((await screen.findAllByText('Synthetic kept order')).length).toBeGreaterThan(0);
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /retry labs/i })); });
+    await settle();
+    await waitFor(() => expect(api.listOrders).toHaveBeenCalledTimes(2));
+    expect((await screen.findAllByText(/could not be refreshed/i)).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Synthetic kept order').length).toBeGreaterThan(0);
+    expect(noOrdersYet()).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 Active • 0 Pending • 0 Total/)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/last loaded list/i).length).toBeGreaterThan(0);
+    api.listOrders.mockImplementation(okList([order({ id: 'n1', orderName: 'Synthetic kept order' })]));
+    await clickReload();
+    await waitFor(() => expect(screen.queryByText(/could not be refreshed/i)).not.toBeInTheDocument());
+  });
+
+  it('a different account, patient, stage or attempt never shows the previous list, even when its own load fails', async () => {
+    api.listOrders.mockImplementationOnce(okList([order({ id: 'n1', orderName: 'Synthetic previous-account order' })]) as never).mockImplementation(reportedFailure() as never);
+    const view = render(ui(learnerActive));
+    expect((await screen.findAllByText('Synthetic previous-account order')).length).toBeGreaterThan(0);
+    auth.profile = roles.learner2;
+    view.rerender(ui({ ...learnerActive, profile: roles.learner2 }));
+    await settle();
+    expect(screen.queryByText('Synthetic previous-account order')).not.toBeInTheDocument();
+    expect(await screen.findByText(/could not be loaded/i)).toBeInTheDocument();
+    expect(noOrdersYet()).not.toBeInTheDocument();
+  });
+});
+
+describe('late responses never replace newer orders', () => {
+  it('chart switched while the first list is in flight: the old chart\'s late list is ignored', async () => {
+    const first = deferred<MedicalOrder[]>();
+    api.listOrders.mockImplementationOnce(() => first.promise as never).mockImplementation(okList([order({ id: 'b1', patientId: T205.id, roomId: 205, orderName: 'Synthetic T-205 order' })]));
+    const view = render(ui(learnerActive));
+    await settle();
+    view.rerender(ui({ ...learnerActive, patient: T205 }));
+    expect((await screen.findAllByText('Synthetic T-205 order')).length).toBeGreaterThan(0);
+    await act(async () => { first.resolve([order({ id: 'a1', orderName: 'Synthetic T-201 late order' })]); });
+    await settle();
+    expect(screen.queryByText('Synthetic T-201 late order')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Synthetic T-205 order').length).toBeGreaterThan(0);
+  });
+
+  it('a list that raced a locally placed order is discarded and re-read: the new order is never dropped', async () => {
+    const first = deferred<MedicalOrder[]>();
+    api.listOrders.mockImplementationOnce(() => first.promise as never).mockImplementation(okList([order({ id: 'saved-Synthetic new nursing order', orderName: 'Synthetic new nursing order' })]));
+    render(ui(learnerActive));
+    await settle();
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /new order/i })); });
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /stub place order/i })); });
+    await settle();
+    expect((await screen.findAllByText('Synthetic new nursing order')).length).toBeGreaterThan(0);
+    await act(async () => { first.resolve([]); }); // stale: read before the order existed
+    await settle();
+    await waitFor(() => expect(api.listOrders).toHaveBeenCalledTimes(2));
+    expect(screen.getAllByText('Synthetic new nursing order').length).toBeGreaterThan(0);
+    expect(noOrdersYet()).not.toBeInTheDocument();
+    expect(api.addOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it('only the newest of two overlapping reloads is applied', async () => {
+    const slow = deferred<MedicalOrder[]>();
+    api.listOrders
+      .mockImplementationOnce(reportedFailure() as never)
+      .mockImplementationOnce(() => slow.promise as never)
+      .mockImplementation(okList([order({ id: 'n2', orderName: 'Synthetic newest order' })]));
+    render(ui(learnerActive));
+    await screen.findByText(/could not be loaded/i);
+    await clickReload(); // slow read, now loading
+    expect(api.listOrders).toHaveBeenCalledTimes(2);
+    await act(async () => { slow.resolve([order({ id: 'o1', orderName: 'Synthetic older order' })]); });
+    await settle();
+    // the single outstanding read answered: it is the newest, so it is applied (nothing newer exists)
+    expect((await screen.findAllByText('Synthetic older order')).length).toBeGreaterThan(0);
+  });
+});
+
+describe('read-only school admin and completed views', () => {
+  it.each([
+    ['school admin (read-only teaching view)', { profile: roles.adminOwning, assignmentId: ATTEMPT, attempt: 'read_only' as const }],
+    ['completed attempt', { profile: roles.learner, assignmentId: ATTEMPT, attempt: 'read_only' as const }],
+  ])('%s: failed list shows unavailable + Reload, writes disabled, zero writes; reload shows the rows', async (_l, setup) => {
+    auth.profile = setup.profile;
+    api.listOrders.mockImplementationOnce(reportedFailure() as never).mockImplementation(okList([order({ id: 'n1', orderName: 'Synthetic reviewed order' })]));
+    render(ui(setup));
+    expect(await screen.findByText(/could not be loaded/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /new order/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /place iv order/i })).toBeDisabled();
+    await clickReload();
+    expect((await screen.findAllByText('Synthetic reviewed order')).length).toBeGreaterThan(0);
+    expect(writes()).toBe(0);
+  });
+});

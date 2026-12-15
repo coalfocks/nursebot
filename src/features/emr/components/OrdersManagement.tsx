@@ -15,6 +15,7 @@ import { isSuperAdmin } from '../../../lib/roles';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { readSupabaseErrorDiagnostic } from '../../../lib/supabaseErrorDiagnostic';
 import { assessPersistedLabPanel, shouldGenerateLabForOrder, validateCompleteLabPanel } from '../lib/labGeneration';
+import { ORDERS_LOAD_TIMEOUT_MS, type OrdersLoadState } from '../lib/ordersLoad';
 import { LAB_GENERATION_TIMEOUT_MS, LAB_RESULT_LOOKUP_TIMEOUT_MS, canRetryLabGeneration, isStaleLabGeneration, withTimeout } from '../lib/labGenerationRecovery';
 import { firstRuntimeTime, formatStudentRelativeTime } from '../lib/studentDisplayTime';
 import { ORDER_READ_ONLY_MESSAGES, ORDER_WRITE_REFUSED, checkOrderWriteTarget, useOrderWriteGate } from '../lib/orderAccess';
@@ -102,17 +103,50 @@ export function OrdersManagement({
     status: 'Active' as MedicalOrder['status'],
     instructions: '',
   });
-  const requestIdentity = useRequestIdentity(`${patient.id}:${patient.roomId ?? 'none'}:${assignmentId ?? 'none'}`);
+  // Account, role, school, patient, stage and attempt: a list is only ever kept/applied for exactly this identity.
+  const requestIdentity = useRequestIdentity(`${profile?.id ?? 'anon'}:${profile?.role ?? 'none'}:${profile?.school_id ?? 'none'}:${patient.id}:${patient.roomId ?? 'none'}:${assignmentId ?? 'none'}`);
   const studentCaseClock = firstRuntimeTime(orders.filter((order) => (order.overrideScope ?? 'baseline') !== 'baseline').map((order) => order.orderTime)) ?? patient.admissionDate ?? null;
 
-  useEffect(() => {
+  // Loading the saved orders: loading / ready (confirmed, possibly empty) / unavailable (failed, null data or timeout).
+  // The last list is kept only while the identity is unchanged (a refresh that fails keeps it, flagged as not refreshed);
+  // a new identity starts empty and loading. Only the newest response for the current identity is applied, and a
+  // response that raced a local change (placed/edited/deleted order, lab status) is discarded and re-read.
+  const [ordersLoad, setOrdersLoad] = useState<OrdersLoadState>('loading');
+  const ordersLoadSeq = useRef(0);
+  const ordersMutations = useRef(0);
+  const noteOrdersMutation = () => { ordersMutations.current += 1; };
+  const loadOrdersList = async (mode: 'initial' | 'refresh'): Promise<boolean> => {
     const request = requestIdentity.capture();
-    setOrders([]);
-    void (async () => {
-      const data = await emrApi.listOrders(patient.id, assignmentId, patient.roomId ?? null);
-      if (!requestIdentity.isCurrent(request)) return;
+    const seq = ++ordersLoadSeq.current;
+    const mutationsAtStart = ordersMutations.current;
+    if (mode === 'initial') setOrdersLoad('loading');
+    try {
+      let reportedUnavailable = false;
+      const data = await withTimeout(
+        emrApi.listOrders(patient.id, assignmentId, patient.roomId ?? null, () => { reportedUnavailable = true; }),
+        ORDERS_LOAD_TIMEOUT_MS,
+        'Orders load',
+      );
+      if (!requestIdentity.isCurrent(request) || seq !== ordersLoadSeq.current) return false; // superseded or other identity
+      // [] after a reported failure, or anything that is not a list, is UNKNOWN - never "no orders".
+      if (reportedUnavailable || !Array.isArray(data)) throw new Error('Orders load was unavailable.');
+      if (mutationsAtStart !== ordersMutations.current) return loadOrdersList(mode); // raced a local change: read again
       setOrders(data);
-    })();
+      setOrdersLoad('ready');
+      return true;
+    } catch (error) {
+      if (!requestIdentity.isCurrent(request) || seq !== ordersLoadSeq.current) return false;
+      console.error('Could not load saved orders', error);
+      setOrdersLoad('unavailable'); // the last same-identity list (if any) stays; never an empty list from a failure
+      return false;
+    }
+  };
+  const reloadOrders = () => { void loadOrdersList(orders.length ? 'refresh' : 'initial'); };
+
+  useEffect(() => {
+    setOrders([]);
+    void loadOrdersList('initial');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [patient.id, patient.roomId, assignmentId, requestIdentity]);
 
   useEffect(() => {
@@ -326,6 +360,7 @@ export function OrdersManagement({
       // Show the confirmed status on THIS row now (a newly placed order is only in local state, so without this its
       // Retry labs / completed state would not appear until Orders is reopened). Same order id only.
       if (writeGate.isCurrent(token)) {
+        noteOrdersMutation();
         setOrders((prev) => prev.map((order) => (order.id === orderId ? {
           ...order,
           labGenerationStatus: state.labGenerationStatus ?? order.labGenerationStatus,
@@ -358,7 +393,6 @@ export function OrdersManagement({
     if (!('token' in started)) return;
     if (recoveringLabOrderIds.current.has(order.id)) return;
     recoveringLabOrderIds.current.add(order.id);
-    const request = requestIdentity.capture();
     try {
       await runLabGenerationForOrder(order, {
         contextualRoomId: order.roomId ?? patient.roomId ?? null,
@@ -371,8 +405,7 @@ export function OrdersManagement({
       recoveringLabOrderIds.current.delete(order.id);
     }
     if (!writeGate.isCurrent(started.token)) return;
-    const refreshed = await emrApi.listOrders(patient.id, assignmentId, patient.roomId ?? null);
-    if (requestIdentity.isCurrent(request)) setOrders(refreshed);
+    await loadOrdersList(orders.length ? 'refresh' : 'initial');
   };
 
   // Recover lab orders abandoned mid-generation (closed tab, lost status write). Runs once per
@@ -650,6 +683,7 @@ export function OrdersManagement({
       setOrderSaveError('Could not save this order. Please try again.');
       return;
     }
+    noteOrdersMutation();
     setOrders((prev) => [saved, ...prev]);
     setShowOrderEntry(false);
 
@@ -678,6 +712,7 @@ export function OrdersManagement({
     if (!('token' in started)) return;
     const updated = await writeGate.write(started.token, () => emrApi.updateOrder(orderId, { status: newStatus }, existing.recordVersion));
     if (updated === ORDER_WRITE_REFUSED || !writeGate.isCurrent(started.token)) return;
+    noteOrdersMutation();
     if (updated && 'conflict' in updated) {
       setOrders((prev) => prev.map((order) => (order.id === orderId ? updated.current : order)));
       setOrderSaveError('This order changed elsewhere. The newer server version is now shown.');
@@ -779,6 +814,7 @@ export function OrdersManagement({
 
     const updated = await writeGate.write(started.token, () => emrApi.updateOrder(editingOrder.id, updates, editingOrder.recordVersion));
     if (updated === ORDER_WRITE_REFUSED || !writeGate.isCurrent(started.token)) return;
+    noteOrdersMutation();
     if (updated && 'conflict' in updated) {
       setOrders((prev) => prev.map((o) => (o.id === editingOrder.id ? updated.current : o)));
       setOrderSaveError('This order changed elsewhere. The newer server version is now shown.');
@@ -794,6 +830,7 @@ export function OrdersManagement({
     if (!started || !('token' in started)) return;
     if ((await writeGate.write(started.token, () => emrApi.deleteOrder(orderId))) === ORDER_WRITE_REFUSED) return;
     if (!writeGate.isCurrent(started.token)) return;
+    noteOrdersMutation();
     setOrders((prev) => prev.filter((o) => o.id !== orderId));
   };
 
@@ -807,8 +844,23 @@ export function OrdersManagement({
 
   const readOnlyMessage = orderAccess.allowed ? null : ORDER_READ_ONLY_MESSAGES[orderAccess.reason];
   const filteredOrders = orders.filter((order) => matchesCategory(order));
+  // Counts are only claimed for a confirmed list (or a kept same-identity list); never 0 for loading/unavailable.
+  const ordersListShown = ordersLoad === 'ready' || orders.length > 0;
   const activeOrders = filteredOrders.filter((order) => order.status === 'Active');
   const pendingOrders = filteredOrders.filter((order) => order.status === 'Pending');
+  const countsLabel = ordersListShown
+    ? `${activeOrders.length} Active • ${pendingOrders.length} Pending • ${filteredOrders.length} Total${ordersLoad === 'unavailable' ? ' (last loaded list)' : ''}`
+    : ordersLoad === 'loading' ? 'Loading orders…' : 'Order counts unavailable';
+  const ordersLoadNotice = ordersLoad === 'loading' && !orders.length
+    ? <p className="text-sm text-muted-foreground" role="status">Loading orders…</p>
+    : ordersLoad === 'unavailable'
+      ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          <span>{orders.length ? 'Orders could not be refreshed — showing the last loaded list.' : 'Orders could not be loaded — saved orders may exist. Nothing has been changed.'}</span>
+          <Button size="sm" variant="outline" onClick={reloadOrders}>Reload orders</Button>
+        </div>
+      )
+      : null;
 
   const renderOrdersTable = (orderList: MedicalOrder[]) => (
     <div className="rounded-md border">
@@ -864,7 +916,7 @@ export function OrdersManagement({
         <div>
           <h2 className="text-2xl font-bold">Medical Orders</h2>
           <p className="text-muted-foreground">
-            {activeOrders.length} Active • {pendingOrders.length} Pending • {filteredOrders.length} Total
+            {countsLabel}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -922,11 +974,12 @@ export function OrdersManagement({
           <CardTitle>All Orders</CardTitle>
         </CardHeader>
         <CardContent>
+          {ordersLoadNotice}
           {filteredOrders.length ? (
             renderOrdersTable(filteredOrders)
-          ) : (
+          ) : ordersListShown ? (
             <p className="text-sm text-muted-foreground">No orders yet.</p>
-          )}
+          ) : null}
         </CardContent>
       </Card>
 
@@ -937,7 +990,7 @@ export function OrdersManagement({
             Active Orders
           </CardTitle>
           <p className="text-sm text-muted-foreground">
-            {activeOrders.length} Active • {pendingOrders.length} Pending • {filteredOrders.length} Total
+            {countsLabel}
           </p>
         </CardHeader>
         <CardContent>
@@ -1035,7 +1088,7 @@ export function OrdersManagement({
               </Table>
             </div>
           ) : (
-            <p className="text-sm text-muted-foreground">No active orders at the moment.</p>
+            ordersListShown ? <p className="text-sm text-muted-foreground">No active orders at the moment.</p> : null
           )}
         </CardContent>
       </Card>

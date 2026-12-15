@@ -23,6 +23,7 @@ import { fetchAdminPatients } from '../../../lib/adminPatients';
 import type { EmrRoomScope } from './emrChartScope';
 import { normalizeTemperatureF } from './temperature';
 import { LabResultLookupError } from './labGenerationRecovery';
+import { OrdersLoadError } from './ordersLoad';
 import { sortVitalsLatestFirst } from './vitalSelection';
 import { resolveFlowsheetVitals, type FlowsheetObservation, type FlowsheetValues } from './vitalFlowsheet';
 import { mapManualMarPacket, type ManualMarPacket, type ManualMarPacketResult, type ManualMarReadiness } from './manualMar';
@@ -191,7 +192,7 @@ const imagingOrderMatchesStudy = (orderName: string, studyName: string) => {
   return Boolean(modality);
 };
 
-const getRoomLineage = async (roomId?: number | null): Promise<RoomLineage | null> => {
+const getRoomLineage = async (roomId?: number | null, strict = false): Promise<RoomLineage | null> => {
   if (!roomId) return null;
   const visited = new Set<number>();
   const lineage: number[] = [];
@@ -207,6 +208,8 @@ const getRoomLineage = async (roomId?: number | null): Promise<RoomLineage | nul
       .maybeSingle();
     if (error) {
       console.error('Error fetching room continuity', error);
+      // A partial lineage would silently hide the orders of earlier stages: strict callers treat it as unavailable.
+      if (strict) throw new OrdersLoadError('Could not read the room continuity needed to list orders.', error);
       break;
     }
     current = data?.continues_from ?? null;
@@ -1407,8 +1410,19 @@ export const emrApi = {
     };
   },
 
+  // With `onError` the caller is told when the list is UNAVAILABLE (query error, null/non-array data, or a room-continuity
+  // read that failed so earlier stages might be missing): it must then not treat the returned [] as "no orders".
+  // Without `onError` the historical lenient behavior is unchanged for the other callers.
   async listOrders(patientId: string, assignmentId?: string, roomId?: number | null, onError?: (message: string) => void): Promise<MedicalOrder[]> {
-    const targetRooms = await getRoomLineage(roomId);
+    const unavailable = 'Unable to load saved medical orders. Refresh the chart and try again.';
+    let targetRooms: RoomLineage | null;
+    try {
+      targetRooms = await getRoomLineage(roomId, Boolean(onError));
+    } catch (lineageError) {
+      console.error('Error fetching order room continuity', lineageError);
+      onError?.(unavailable);
+      return [];
+    }
     const { data, error } = await supabase
       .from('medical_orders')
       .select('*')
@@ -1416,9 +1430,9 @@ export const emrApi = {
       .is('deleted_at', null)
       .order('order_time', { ascending: false });
 
-    if (error) {
+    if (error || (onError && !Array.isArray(data))) {
       console.error('Error fetching orders', error);
-      onError?.('Unable to load saved medical orders. Refresh the chart and try again.');
+      onError?.(unavailable);
       return [];
     }
 
