@@ -113,6 +113,12 @@ const hold = <T,>(fn: ReturnType<typeof vi.fn>) => {
   fn.mockImplementationOnce(() => d.promise);
   return d;
 };
+/** Every call of `fn` (including effect re-runs) waits on one promise the test settles. */
+const holdAll = <T,>(fn: ReturnType<typeof vi.fn>) => {
+  const d = deferred<T>();
+  fn.mockImplementation(() => d.promise);
+  return d;
+};
 const flush = () => act(async () => {
   for (let i = 0; i < 5; i += 1) await new Promise((r) => setTimeout(r, 0));
 });
@@ -135,6 +141,9 @@ const labInput = () => screen.queryByPlaceholderText('Lab name') as HTMLInputEle
 const typeLab = (value: string) => fireEvent.change(labInput() as HTMLInputElement, { target: { value } });
 const clickText = (text: string) => act(async () => {
   fireEvent.click(screen.getByText(text));
+});
+const clickButton = (name: string) => act(async () => {
+  fireEvent.click(screen.getByRole('button', { name }));
 });
 const tab = (name: string) => act(async () => {
   const trigger = screen.getByRole('tab', { name });
@@ -241,7 +250,7 @@ describe("Connor's repro: T-201 lab draft + Add custom section, then select T-20
 
 describe('dialogs and edit controls close on chart change', () => {
   it.each([
-    ['medication', async () => clickText('Add medication'), 'med'],
+    ['medication', async () => clickButton('Add medication'), 'med'],
     ['intake/output', async () => clickText('Edit intake/output'), 'io'],
     ['detail', async () => clickText('Detail text for 201'), 'detail'],
     ['vitals editor', async () => clickText('Edit vitals'), 'vitals'],
@@ -259,13 +268,13 @@ describe('dialogs and edit controls close on chart change', () => {
 
   it('medication and I&O form drafts do not carry over', async () => {
     await openSuper();
-    await clickText('Add medication');
+    await clickButton('Add medication');
     const medName = document.querySelector('.fixed input') as HTMLInputElement;
     await act(async () => {
       fireEvent.change(medName, { target: { value: 'Med-201-draft' } });
     });
     await pick('t-205');
-    await clickText('Add medication');
+    await clickButton('Add medication');
     expect(anyInputHas('Med-201-draft')).toBe(false);
   });
 
@@ -323,7 +332,7 @@ describe('same chart: tab switches keep drafts and dialogs', () => {
   it('an open medication dialog stays open across a tab switch; re-clicking the same chart keeps drafts', async () => {
     await openSuper();
     await act(async () => typeLab('Troponin-201-draft'));
-    await clickText('Add medication');
+    await clickButton('Add medication');
     await tab('MAR');
     expect(dialogsOpen().med).toBe(true);
     await tab('Overview');
@@ -337,7 +346,7 @@ describe('account / role / school changes clear drafts', () => {
   it('Super Admin school picker change', async () => {
     const view = await openSuper();
     await makeDrafts();
-    await clickText('Add medication');
+    await clickButton('Add medication');
     auth.activeSchoolId = SA;
     view.rerender(ui('/emr'));
     await waitFor(() => expectOpen('t-201'));
@@ -377,7 +386,7 @@ describe('account / role / school changes clear drafts', () => {
 describe('late direct-link response vs a later sidebar choice', () => {
   it('Super Admin room link resolving after the user picked T-205 does not override it', async () => {
     signIn('super_admin', null);
-    const link = hold<Patient | null>(api.getPatientByRoomId);
+    const link = holdAll<Patient | null>(api.getPatientByRoomId);
     render(ui('/emr?roomId=201'));
     await waitFor(() => expect(document.querySelector('[data-patient-id="t-205"]')).toBeTruthy());
     await pick('t-205');
@@ -390,7 +399,7 @@ describe('late direct-link response vs a later sidebar choice', () => {
   it('Super Admin patient link (not in list) resolving late after a pick; list re-render does not re-select the link', async () => {
     signIn('super_admin', null);
     const extra = chart('t-299', 299, 'Zulu', SA);
-    const link = hold<Patient | null>(api.getPatient);
+    const link = holdAll<Patient | null>(api.getPatient);
     render(ui('/emr?patientId=t-299'));
     await waitFor(() => expect(document.querySelector('[data-patient-id="t-205"]')).toBeTruthy());
     await pick('t-205');
@@ -401,7 +410,7 @@ describe('late direct-link response vs a later sidebar choice', () => {
 
   it('a late link denial after the pick does not close the picked chart', async () => {
     signIn('super_admin', null);
-    const link = hold<Patient | null>(api.getPatientByRoomId);
+    const link = holdAll<Patient | null>(api.getPatientByRoomId);
     render(ui('/emr?roomId=201'));
     await waitFor(() => expect(document.querySelector('[data-patient-id="t-205"]')).toBeTruthy());
     await pick('t-205');
@@ -413,7 +422,7 @@ describe('late direct-link response vs a later sidebar choice', () => {
 
   it('school admin room link (scope read late) after a sidebar pick', async () => {
     signIn('school_admin', SA);
-    const scope = hold<unknown>(api.getRoomScope);
+    const scope = holdAll<unknown>(api.getRoomScope);
     render(ui('/emr?roomId=201'));
     await waitFor(() => expect(document.querySelector('[data-patient-id="t-205"]')).toBeTruthy());
     await pick('t-205');
