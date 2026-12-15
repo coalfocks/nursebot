@@ -28,6 +28,7 @@ import {
   resolveRoomMarPlan,
   readBackAssignmentVersions,
   ASSIGNMENT_READBACK_CHUNK,
+  ASSIGNMENT_WRITE_CHUNK,
   type AssignmentVersionRow,
   type MarLookupRpc,
   type PendingAssignmentCreate,
@@ -520,12 +521,14 @@ export default function AssignmentManager() {
         // MAR_ASSIGNMENT_ALREADY_EXISTS: committed by an earlier attempt whose response was lost; verified by the read-back below.
         if (error && !/MAR_ASSIGNMENT_ALREADY_EXISTS/.test(error.message ?? '')) throw error;
       }
-      // Manual packet (pinned case version -> frozen snapshot trigger) and no-MAR rows: one direct insert.
+      // Manual packet (pinned case version -> frozen snapshot trigger) and no-MAR rows: direct inserts in batches of
+      // <=100 rows so a large bulk (e.g. 1,020 rows) never sends one oversized request body. Every row carries its
+      // pre-generated id, so if a later batch fails the retry reads back first and inserts only what is missing.
       const direct = beforeInsert.missing.filter((assignment) => assignment.mar_source !== 'automatic');
-      if (direct.length > 0) {
+      for (let from = 0; from < direct.length; from += ASSIGNMENT_WRITE_CHUNK) {
         const { error } = await supabase
           .from('student_room_assignments')
-          .insert(direct.map(pendingAssignmentInsert));
+          .insert(direct.slice(from, from + ASSIGNMENT_WRITE_CHUNK).map(pendingAssignmentInsert));
         if (error) throw error;
       }
     }

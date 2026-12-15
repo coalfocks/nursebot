@@ -197,6 +197,9 @@ export async function resolveRoomMarPlan(
 /** Upper bound on ids per read-back request and therefore on rows per response (well under PostgREST db-max-rows). */
 export const ASSIGNMENT_READBACK_CHUNK = 100;
 
+/** Upper bound on rows per direct insert request (bounded request bodies for large bulk runs). */
+export const ASSIGNMENT_WRITE_CHUNK = 100;
+
 export type AssignmentVersionRow = { id: string; case_key_version: string | null };
 export type AssignmentVersionChunkReader = (ids: string[]) => PromiseLike<{ data: AssignmentVersionRow[] | null; error: unknown }>;
 

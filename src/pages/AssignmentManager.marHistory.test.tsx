@@ -467,6 +467,9 @@ describe('Assign Cases: read-backs stay under a 1,000-row API cap (17 learners x
     expect(Math.max(...mocks.readInSizes)).toBeLessThanOrEqual(100);
     expect(Math.max(...mocks.readRowCounts)).toBeLessThanOrEqual(100);
     expect(mocks.rows.filter((row) => row.via === 'rpc')).toHaveLength(340);
+    // Writes are bounded too: no single insert request carries more than 100 rows.
+    expect(Math.max(...mocks.inserts.map((batch) => batch.length))).toBeLessThanOrEqual(100);
+    expect(mocks.inserts.flat()).toHaveLength(680);
   }, 60000);
 
   it('lost response on the large bulk: retry confirms all 1,020 with no duplicates and unchanged windows', async () => {
@@ -475,14 +478,21 @@ describe('Assign Cases: read-backs stay under a 1,000-row API cap (17 learners x
     await fill();
     submit();
     expect(await screen.findByText(/original request is retained/, undefined, { timeout: 20000 })).toBeInTheDocument();
-    const windowsBefore = new Map(mocks.rows.map((row) => [row.id, `${row.window_start}|${row.window_end}|${row.effective_date}`]));
+    // The frozen plan persisted with the pending request: every row (committed or not) and its window.
+    const pendingKey = Object.keys(window.localStorage).find((key) => key.startsWith('assignment-create-pending:'))!;
+    const planned = JSON.parse(window.localStorage.getItem(pendingKey)!) as { assignments: Array<Record<string, unknown>> };
+    expect(planned.assignments).toHaveLength(1020);
+    const windowsBefore = new Map(planned.assignments.map((row) => [row.id, `${row.window_start}|${row.window_end}|${row.effective_date}`]));
+    for (const row of mocks.rows) expect(`${row.window_start}|${row.window_end}|${row.effective_date}`).toBe(windowsBefore.get(row.id));
     const insertsBefore = mocks.inserts.length;
     submit();
     await screen.findByText(/ASSIGNMENT_CREATE_CONFIRMED/, undefined, { timeout: 20000 });
     expect(mocks.rows).toHaveLength(1020);
     expect(new Set(mocks.rows.map((row) => row.id)).size).toBe(1020);
     expect(new Set(mocks.rows.map((row) => `${row.student_id}:${row.room_id}`)).size).toBe(1020);
-    expect(mocks.inserts.length).toBe(insertsBefore);
+    // The retry inserted only rows that were missing (the mock rejects any duplicate id with 23505).
+    expect(mocks.inserts.flat()).toHaveLength(680);
+    expect(mocks.inserts.length).toBeGreaterThanOrEqual(insertsBefore);
     for (const row of mocks.rows) expect(`${row.window_start}|${row.window_end}|${row.effective_date}`).toBe(windowsBefore.get(row.id));
     expect(Math.max(...mocks.readInSizes)).toBeLessThanOrEqual(100);
   }, 60000);
