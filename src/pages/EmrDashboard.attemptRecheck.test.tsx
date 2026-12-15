@@ -1,6 +1,6 @@
 // PR 95: the learner EMR re-checks the assignment status on return, reconnect and a same-browser completion signal; order actions
 // are suspended while checking / offline / check failed; late replies are ignored. Synthetic data only.
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -258,3 +258,102 @@ describe('suspension, drafts, timeouts and late replies', () => {
     expect(checks()).toBe(0);
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Superseding and invalidating pending reads
+// ---------------------------------------------------------------------------------------------------------------------
+type Ctx = ReturnType<typeof ctx>;
+const setVisibility = (state: 'visible' | 'hidden') => Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+afterEach(() => setVisibility('visible'));
+
+describe('a pending read is superseded or invalidated; orders stay paused until the NEWEST reply matches', () => {
+  it('hold a read, finish remotely, focus again, then release the OLD reply: the old reply is ignored and orders stay read-only', async () => {
+    await settled();
+    const held = deferred<Ctx>();
+    api.getMarAssignmentContext.mockImplementationOnce(() => held.promise);
+    await fire(new Event('focus')); // read A held (the case is still active in A's view)
+    await waitFor(() => expect(last()?.suspended).toBe('checking'));
+    api.getMarAssignmentContext.mockResolvedValue(ctx('completed')); // finished remotely
+    await fire(new Event('focus')); // must start read B even though A is still pending
+    await waitFor(() => expect(last()).toMatchObject({ suspended: null, access: { allowed: false, reason: 'attempt_read_only' } }));
+    await act(async () => { held.resolve(ctx('in_progress')); }); // old reply released late
+    expect(last()).toMatchObject({ suspended: null, access: { allowed: false, reason: 'attempt_read_only' } });
+    expect(seen.slice(seen.findIndex((x) => (x as Seen).access.reason === 'attempt_read_only')).every((x) => !(x as Seen).access.allowed)).toBe(true);
+  });
+
+  it('a second return while the first read is pending starts a newer read (never skipped)', async () => {
+    await settled();
+    const held = deferred<Ctx>();
+    api.getMarAssignmentContext.mockImplementationOnce(() => held.promise);
+    const before = checks();
+    await fire(new Event('focus'));
+    await fire(new Event('focus'));
+    expect(checks()).toBe(before + 2);
+  });
+
+  it.each([
+    ['tab hidden', () => { setVisibility('hidden'); return fire(new Event('visibilitychange'), document); }],
+    ['pagehide', () => fire(new Event('pagehide'))],
+    ['offline', () => fire(new Event('offline'))],
+  ] as const)('%s invalidates a pending read: its reply is ignored, orders stay paused with Retry', async (_l, invalidate) => {
+    await settled();
+    const held = deferred<Ctx>();
+    api.getMarAssignmentContext.mockImplementationOnce(() => held.promise);
+    await fire(new Event('focus'));
+    await waitFor(() => expect(last()?.suspended).toBe('checking'));
+    await invalidate();
+    await waitFor(() => expect(last()?.suspended).not.toBe('checking'));
+    await act(async () => { held.resolve(ctx('in_progress')); }); // the old "still active" reply must NOT resume ordering
+    expect(last()?.suspended).not.toBeNull();
+    expect(last()?.suspended === 'check_failed' || last()?.suspended === 'offline').toBe(true);
+  });
+
+  it('pageshow (incl. back/forward-cache restore) re-checks and resumes only on a matching reply', async () => {
+    await settled();
+    await fire(new Event('pagehide'));
+    await waitFor(() => expect(last()?.suspended).toBe('check_failed'));
+    const before = checks();
+    await fire(new Event('pageshow'));
+    await waitFor(() => expect(checks()).toBe(before + 1));
+    await waitFor(() => expect(last()).toMatchObject({ suspended: null, access: { allowed: true } }));
+  });
+
+  it('coming back to a hidden tab (visible again) re-checks; Retry check works on an unconfirmed read', async () => {
+    await settled();
+    setVisibility('hidden');
+    await fire(new Event('visibilitychange'), document);
+    await waitFor(() => expect(last()?.suspended).toBe('check_failed'));
+    const before = checks();
+    await act(async () => { fireEvent.click(screen.getByTestId('retry-check')); });
+    await waitFor(() => expect(checks()).toBe(before + 1));
+    await waitFor(() => expect(last()).toMatchObject({ suspended: null, access: { allowed: true } }));
+  });
+
+  it.each([
+    ['another assignment', { assignmentId: 'asg-OTHER' }],
+    ['another school', { schoolId: 'school-OTHER' }],
+    ['another stage', { roomId: 9999 }],
+    ['another patient', { patientId: 'pOTHER' }],
+  ] as const)('a reply naming %s never resumes ordering (unresolved, read-only)', async (_l, over) => {
+    await settled();
+    api.getMarAssignmentContext.mockResolvedValue({ ...ctx('in_progress'), ...over });
+    await fire(new Event('focus'));
+    await waitFor(() => expect(last()?.suspended).toBeNull());
+    expect(last()?.access).toMatchObject({ allowed: false, reason: 'attempt_unresolved' });
+  });
+
+  it('the same active attempt keeps the Orders tab mounted through hide, return and reconnect (draft preserved)', async () => {
+    await settled();
+    const mountId = last()!.mountId;
+    await fire(new Event('offline'));
+    await fire(new Event('online'));
+    await waitFor(() => expect(last()).toMatchObject({ suspended: null, access: { allowed: true } }));
+    setVisibility('hidden');
+    await fire(new Event('visibilitychange'), document);
+    setVisibility('visible');
+    await fire(new Event('visibilitychange'), document);
+    await waitFor(() => expect(last()).toMatchObject({ suspended: null, access: { allowed: true } }));
+    expect(seen.every((x) => (x as Seen).mountId === mountId)).toBe(true);
+  });
+});
+

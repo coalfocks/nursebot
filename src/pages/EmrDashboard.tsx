@@ -765,10 +765,11 @@ export default function EmrDashboard() {
   // assignment id; the status is always re-read from the server). While a re-check runs, the browser is offline, or the check
   // failed, order actions are suspended (an open form and its draft stay for the same active attempt). Only the newest reply
   // for the open attempt applies; a stalled check times out and can be retried.
-  const [attemptCheck, setAttemptCheck] = useState<'idle' | 'checking' | 'failed'>('idle');
+  // idle = the newest read confirmed this attempt; checking = a read is in flight; failed = the read failed or timed out;
+  // stale = pending reads were invalidated (tab hidden, page hidden, offline) and no newer read has confirmed anything yet.
+  const [attemptCheck, setAttemptCheck] = useState<'idle' | 'checking' | 'failed' | 'stale'>('idle');
   const [offline, setOffline] = useState(() => typeof navigator !== 'undefined' && navigator.onLine === false);
   const attemptCheckSeq = useRef(0);
-  const attemptCheckBusy = useRef(false);
   const attemptCheckEnabled = Boolean(effectiveAssignmentId && !forceBaseline && selectedPatient?.roomId && user);
   const selectedPatientIdForCheck = selectedPatient?.id ?? null;
   const selectedRoomIdForCheck = selectedPatient?.roomId ?? null;
@@ -776,8 +777,7 @@ export default function EmrDashboard() {
     if (!effectiveAssignmentId || forceBaseline || !selectedPatientIdForCheck || !selectedRoomIdForCheck || !user) return;
     const seq = ++attemptCheckSeq.current;
     const assignmentKey = effectiveAssignmentId;
-    attemptCheckBusy.current = true;
-    setAttemptCheck('checking');
+    setAttemptCheck('checking'); // a newer read supersedes any read still pending (its reply is ignored)
     try {
       const scope = await withTimeout(
         emrApi.getMarAssignmentContext(assignmentKey, user.id, profile?.role, profile?.school_id, selectedRoomIdForCheck),
@@ -785,9 +785,14 @@ export default function EmrDashboard() {
         'Assignment status check',
       );
       if (seq !== attemptCheckSeq.current) return; // another attempt/chart or a newer check owns the result
-      attemptCheckBusy.current = false;
-      if (!scope || scope.patientId !== selectedPatientIdForCheck || scope.roomId !== selectedRoomIdForCheck) {
-        // Not this learner's verified attempt: unresolved (read-only), never "active".
+      // The newest reply must name THIS attempt, school, stage and patient; anything else is unresolved (read-only), never "active".
+      const matches = Boolean(scope)
+        && scope!.assignmentId === assignmentKey
+        && scope!.patientId === selectedPatientIdForCheck
+        && scope!.roomId === selectedRoomIdForCheck
+        && (!profile?.school_id || !scope!.schoolId || scope!.schoolId === profile.school_id);
+      if (!scope || !matches) {
+        // Not this learner's verified attempt.
         setAssignmentStatus(null);
         setAssignmentStatusKey(assignmentKey);
       } else {
@@ -800,7 +805,6 @@ export default function EmrDashboard() {
       setAttemptCheck('idle');
     } catch (error) {
       if (seq !== attemptCheckSeq.current) return;
-      attemptCheckBusy.current = false;
       console.error(mode === 'initial' ? 'Could not read the assignment status' : 'Could not re-check the assignment status', error);
       setAttemptCheck('failed'); // the last confirmed status stays; actions stay suspended until a check succeeds
     }
@@ -810,7 +814,6 @@ export default function EmrDashboard() {
     setAssignmentStatusKey(null);
     setAssignmentCaseVersion(null);
     setAttemptCheck('idle');
-    attemptCheckBusy.current = false;
     if (!attemptCheckEnabled) return;
     void readAttemptStatus('initial');
     return () => {
@@ -824,25 +827,43 @@ export default function EmrDashboard() {
   }, [attemptCheckEnabled, readAttemptStatus]);
   useEffect(() => {
     if (!attemptCheckEnabled) return;
+    // Returning (focus, visible, pageshow incl. back/forward-cache restore) or reconnecting ALWAYS starts a newer read, which
+    // supersedes any read still pending: the old reply is ignored whatever it says. Hiding the page or going offline
+    // invalidates pending reads at once; orders stay paused until a newer read confirms this attempt.
+    const invalidate = () => {
+      attemptCheckSeq.current += 1;
+      setAttemptCheck('stale');
+    };
     const onReturn = () => {
-      if (document.visibilityState === 'hidden' || attemptCheckBusy.current) return;
+      if (document.visibilityState === 'hidden') return;
       recheckAttempt();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') invalidate();
+      else recheckAttempt();
     };
     const onOnline = () => {
       setOffline(false);
       recheckAttempt();
     };
-    const onOffline = () => setOffline(true);
-    document.addEventListener('visibilitychange', onReturn);
+    const onOffline = () => {
+      setOffline(true);
+      invalidate();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', onReturn);
+    window.addEventListener('pageshow', onReturn);
+    window.addEventListener('pagehide', invalidate);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     const unsubscribe = subscribeAssignmentCompleted((completedId) => {
       if (completedId === effectiveAssignmentId) recheckAttempt();
     });
     return () => {
-      document.removeEventListener('visibilitychange', onReturn);
+      document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', onReturn);
+      window.removeEventListener('pageshow', onReturn);
+      window.removeEventListener('pagehide', invalidate);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       unsubscribe();
@@ -854,8 +875,8 @@ export default function EmrDashboard() {
       ? 'offline'
       : attemptCheck === 'checking' && assignmentStatusKey === effectiveAssignmentId
         ? 'checking'
-        : attemptCheck === 'failed'
-          ? 'check_failed'
+        : attemptCheck === 'failed' || attemptCheck === 'stale'
+          ? 'check_failed' // unconfirmed: Retry check is offered
           : null;
 
   const startEditCustomSections = () => {
