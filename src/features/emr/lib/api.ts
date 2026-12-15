@@ -1709,13 +1709,20 @@ export const emrApi = {
   // Returns false when the write fails so callers can tell a stuck order from a saved one.
   async updateLabGenerationState(orderId: string, state: Pick<MedicalOrder, 'labGenerationStatus' | 'labGenerationError' | 'labGenerationAttemptedAt'>): Promise<boolean> {
     const client = marSupabase;
-    const { error } = await client.from('medical_orders').update({
+    // An update that matches ZERO rows (wrong id, row hidden by RLS) reports no error, so success is only claimed when
+    // exactly this order's row comes back carrying the status that was requested.
+    const { data, error } = await client.from('medical_orders').update({
       lab_generation_status: state.labGenerationStatus,
       lab_generation_error: state.labGenerationError ?? null,
       lab_generation_attempted_at: state.labGenerationAttemptedAt ?? new Date().toISOString(),
-    }).eq('id', orderId);
+    }).eq('id', orderId).select('id, lab_generation_status');
     if (error) {
       console.error('Error updating lab generation state', error);
+      return false;
+    }
+    const saved = (Array.isArray(data) ? data : []) as Array<{ id?: string; lab_generation_status?: string | null }>;
+    if (saved.length !== 1 || saved[0].id !== orderId || (state.labGenerationStatus !== undefined && saved[0].lab_generation_status !== state.labGenerationStatus)) {
+      console.error('Lab generation state update was not confirmed', { orderId, requested: state.labGenerationStatus, returnedRows: saved.length });
       return false;
     }
     return true;

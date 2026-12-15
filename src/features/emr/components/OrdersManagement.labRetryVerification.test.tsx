@@ -7,7 +7,7 @@ import { assessPersistedLabPanel } from '../lib/labGeneration';
 import { resolveLabTemplates } from '../lib/aiLabGenerator';
 import { decideOrderWriteAccess } from '../lib/orderAccess';
 import type { OrderAttemptState } from '../lib/orderAccess';
-import type { MedicalOrder, Patient } from '../lib/types';
+import type { LabResult, MedicalOrder, Patient } from '../lib/types';
 
 // PR 95 lab retry verification. After an uncertain lab save the follow-up read must judge the EXACT panel: this order id,
 // this attempt, every requested test exactly once, each with a value (a valid zero counts). A row COUNT proves nothing
@@ -265,10 +265,34 @@ describe('unconfirmed order status save: generation pauses, the learner rechecks
   });
 });
 
+describe('assessPersistedLabPanel: result state and stage', () => {
+  const requested = templates().map((t) => ({ testName: t.testName, unit: t.unit, referenceRange: t.referenceRange }));
+  const stageScope = { orderId: 'o1', assignmentId: ATTEMPT, patientId: T201.id, roomId: 201 };
+  const typed = (over: (i: number) => Record<string, unknown> = () => ({})): LabResult[] => templates().map((_t, i) => row('o1', i, over(i))) as unknown as LabResult[];
+  it.each(['canceled', 'rejected', 'pending', 'ordered', 'collected', 'not_ordered'])('a %s row is not a result and blocks completion', (lifecycleStatus) => {
+    expect(assessPersistedLabPanel(requested, typed((i) => (i === 0 ? { lifecycleStatus } : {})), stageScope)).toMatchObject({ complete: false });
+  });
+  it('resulted / corrected / legacy (no lifecycle) rows complete the panel', () => {
+    expect(assessPersistedLabPanel(requested, typed(() => ({ lifecycleStatus: 'resulted' })), stageScope)).toEqual({ complete: true });
+    expect(assessPersistedLabPanel(requested, typed((i) => (i === 0 ? { lifecycleStatus: 'corrected' } : {})), stageScope)).toEqual({ complete: true });
+    expect(assessPersistedLabPanel(requested, typed(), stageScope)).toEqual({ complete: true });
+  });
+  it('status Pending, a deleted row, a sibling-stage row and a stage-less row are excluded', () => {
+    expect(assessPersistedLabPanel(requested, typed((i) => (i === 1 ? { status: 'Pending' } : {})), stageScope)).toMatchObject({ complete: false });
+    expect(assessPersistedLabPanel(requested, typed((i) => (i === 1 ? { deletedAt: '2026-12-15T00:00:00Z' } : {})), stageScope)).toMatchObject({ complete: false, reason: expect.stringMatching(/deleted/i) });
+    expect(assessPersistedLabPanel(requested, typed((i) => (i === 1 ? { roomId: 202 } : {})), stageScope)).toMatchObject({ complete: false, reason: expect.stringMatching(/different stage/i) });
+    expect(assessPersistedLabPanel(requested, typed((i) => (i === 1 ? { roomId: null } : {})), stageScope)).toMatchObject({ complete: false, reason: expect.stringMatching(/different stage/i) });
+  });
+  it('a case-level baseline scope (roomId null) accepts only stage-less rows', () => {
+    expect(assessPersistedLabPanel(requested, typed(() => ({ roomId: null })), { ...stageScope, roomId: null })).toEqual({ complete: true });
+    expect(assessPersistedLabPanel(requested, typed(), { ...stageScope, roomId: null })).toMatchObject({ complete: false });
+  });
+});
+
 describe('assessPersistedLabPanel (exact tests and values)', () => {
   const requested = templates().map((t) => ({ testName: t.testName, unit: t.unit, referenceRange: t.referenceRange }));
   const scope = { orderId: 'o1', assignmentId: ATTEMPT, patientId: T201.id };
-  const rows = (over: (i: number) => Record<string, unknown> = () => ({})) => templates().map((_t, i) => row('o1', i, over(i))) as never[];
+  const rows = (over: (i: number) => Record<string, unknown> = () => ({})): LabResult[] => templates().map((_t, i) => row('o1', i, over(i))) as unknown as LabResult[];
   it('complete panel, including valid zeros', () => {
     expect(assessPersistedLabPanel(requested, rows(), scope)).toEqual({ complete: true });
     expect(assessPersistedLabPanel(requested, rows(() => ({ value: 0 })), scope)).toEqual({ complete: true });
@@ -278,11 +302,74 @@ describe('assessPersistedLabPanel (exact tests and values)', () => {
     expect(assessPersistedLabPanel(requested, rows().slice(1), scope)).toMatchObject({ complete: false, reason: expect.stringMatching(/missing/i) });
     const dup = rows(); dup[1] = { ...dup[0] };
     expect(assessPersistedLabPanel(requested, dup, scope)).toMatchObject({ complete: false, reason: expect.stringMatching(/duplicate/i) });
-    expect(assessPersistedLabPanel(requested, [...rows(), { ...rows()[0], testName: 'Synthetic Unlisted Test' }] as never[], scope)).toMatchObject({ complete: false, reason: expect.stringMatching(/unexpected/i) });
+    expect(assessPersistedLabPanel(requested, [...rows(), { ...rows()[0], testName: 'Synthetic Unlisted Test' }], scope)).toMatchObject({ complete: false, reason: expect.stringMatching(/unexpected/i) });
     expect(assessPersistedLabPanel(requested, rows((i) => (i === 0 ? { value: '' } : {})), scope)).toMatchObject({ complete: false, reason: expect.stringMatching(/no value/i) });
     expect(assessPersistedLabPanel(requested, rows((i) => (i === 0 ? { value: undefined } : {})), scope)).toMatchObject({ complete: false });
     expect(assessPersistedLabPanel(requested, rows((i) => (i === 0 ? { sourceOrderId: 'x' } : {})), scope)).toMatchObject({ complete: false, reason: expect.stringMatching(/different order/i) });
     expect(assessPersistedLabPanel(requested, rows((i) => (i === 0 ? { assignmentId: 'x' } : {})), scope)).toMatchObject({ complete: false, reason: expect.stringMatching(/different attempt/i) });
     expect(assessPersistedLabPanel(requested, rows((i) => (i === 0 ? { patientId: 'x' } : {})), scope)).toMatchObject({ complete: false, reason: expect.stringMatching(/different patient/i) });
+  });
+});
+
+describe('result state, stage, bounded re-read and stale alerts (component)', () => {
+  it.each([
+    ['canceled', { lifecycleStatus: 'canceled' }],
+    ['rejected', { lifecycleStatus: 'rejected' }],
+    ['pending lifecycle', { lifecycleStatus: 'pending' }],
+    ['Pending status', { status: 'Pending' }],
+    ['wrong stage (sibling room)', { roomId: 202 }],
+  ])('uncertain insert whose re-read has one %s row: not completed, marked failed', async (_l, over) => {
+    uncertainInsert(panel('lab-failed', (i) => (i === 0 ? over : {})));
+    await renderOrders(learnerActive, [failedLab()]);
+    await clickButton(/retry labs/i);
+    await waitFor(() => expect(statusCalls('failed')).toBe(1));
+    expect(statusCalls('completed')).toBe(0);
+  });
+
+  it('the same state/stage rule applies to the FIRST read of an existing order', async () => {
+    api.listLabResultsForOrder.mockResolvedValue(panel('lab-failed', (i) => (i === 2 ? { lifecycleStatus: 'canceled' } : {})));
+    await renderOrders(learnerActive, [failedLab()]);
+    await clickButton(/retry labs/i);
+    await waitFor(() => expect(statusCalls('failed')).toBe(1));
+    expect(statusCalls('completed')).toBe(0);
+    expect(labWrites()).toBe(0);
+  });
+
+  it('the second read is bounded: a re-read that never answers does not hang, the order is marked failed (never completed)', async () => {
+    api.listLabResultsForOrder.mockReset();
+    api.listLabResultsForOrder.mockResolvedValueOnce([]).mockImplementation(() => new Promise(() => {}));
+    api.addLabResults.mockResolvedValue({ ok: false, error: 'response lost' });
+    await renderOrders(learnerActive, [failedLab()]);
+    await clickButton(/retry labs/i);
+    await waitFor(() => expect(statusCalls('failed')).toBe(1), { timeout: 3000 });
+    expect(statusCalls('completed')).toBe(0);
+  });
+
+  it('a successful retry clears the stale "could not check existing results" alert for that order', async () => {
+    api.listLabResultsForOrder.mockReset();
+    api.listLabResultsForOrder.mockRejectedValueOnce(Object.assign(new Error('PGRST 503'), { code: 'PGRST000' })).mockResolvedValue(panel('lab-failed'));
+    await renderOrders(learnerActive, [failedLab()]);
+    await clickButton(/retry labs/i);
+    expect((await screen.findAllByText(/could not check existing results/i)).length).toBeGreaterThan(0);
+    await clickButton(/retry labs/i);
+    await waitFor(() => expect(screen.queryByText(/could not check existing results/i)).not.toBeInTheDocument());
+    expect(statusCalls('completed')).toBe(1);
+  });
+
+  it('an alert for ANOTHER order is not cleared by a successful retry of this order', async () => {
+    api.listLabResultsForOrder.mockReset();
+    api.listLabResultsForOrder.mockImplementation(async (id: string) => {
+      if (id === 'cbc-2') throw Object.assign(new Error('PGRST 503'), { code: 'PGRST000' });
+      return panel('cbc-1');
+    });
+    await renderOrders(learnerActive, [failedLab({ id: 'cbc-2' }), failedLab({ id: 'cbc-1' })]);
+    const buttons = await screen.findAllByRole('button', { name: /retry labs/i });
+    await act(async () => { fireEvent.click(buttons[0]); });
+    await settle();
+    expect((await screen.findAllByText(/could not check existing results/i)).length).toBeGreaterThan(0);
+    const again = await screen.findAllByRole('button', { name: /retry labs/i });
+    await act(async () => { fireEvent.click(again[again.length - 1]); });
+    await settle();
+    expect((await screen.findAllByText(/could not check existing results/i)).length).toBeGreaterThan(0);
   });
 });

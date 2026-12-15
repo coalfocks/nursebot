@@ -331,6 +331,8 @@ export function OrdersManagement({
       return 'unconfirmed';
     }
   };
+  // The order whose failed lookup produced the current page alert, so a later successful lookup of THAT order clears it.
+  const lookupAlertOrderId = useRef<string | null>(null);
   const autoRecoveredLabOrderIds = useRef<Set<string>>(new Set());
 
   const retryLabGeneration = async (order: MedicalOrder) => {
@@ -396,11 +398,16 @@ export function OrdersManagement({
         if (!writeGate.isCurrent(token)) return;
         console.error('Lab result lookup failed; nothing generated', await readSupabaseErrorDiagnostic(error));
         setLabLookupFailed(saved.id, true);
+        lookupAlertOrderId.current = saved.id;
         setOrderSaveError(`${saved.orderName}: could not check existing results, so nothing was generated. Use Retry labs to try again.`);
         return;
       }
       if (!writeGate.isCurrent(token)) return;
       setLabLookupFailed(saved.id, false);
+      if (lookupAlertOrderId.current === saved.id) {
+        lookupAlertOrderId.current = null;
+        setOrderSaveError((current) => (current && current.includes('could not check existing results') ? null : current));
+      }
     }
     // The claim is the start of generation: if it is not confirmed, nothing is generated for this order (another tab or
     // a lost write may already own it). The learner rechecks the same order; a confirmed claim clears the warning.
@@ -422,7 +429,7 @@ export function OrdersManagement({
       expectedLabCount = requestedTests.length;
       if (existingResults.length) {
         // Exactly this order, this attempt, every requested test once with a value (a valid zero counts).
-        const assessment = assessPersistedLabPanel(requestedTests, existingResults, { orderId: saved.id, assignmentId: effectiveAssignmentId, patientId: patient.id });
+        const assessment = assessPersistedLabPanel(requestedTests, existingResults, { orderId: saved.id, assignmentId: effectiveAssignmentId, patientId: patient.id, roomId: effectiveRoomId });
         if (!assessment.complete) throw new Error(`Existing lab results are not a complete panel: ${assessment.reason}.`);
         validateCompleteLabPanel(requestedTests, existingResults);
         const completedSave = await saveLabStatus(saved.id, { labGenerationStatus: 'completed' }, token);
@@ -573,10 +580,10 @@ export function OrdersManagement({
       // a value (a valid zero counts). A failed re-read is unknown, never complete.
       let persistedAssessment: ReturnType<typeof assessPersistedLabPanel> = { complete: false, reason: 'results could not be re-read' };
       try {
-        const persisted = await emrApi.listLabResultsForOrder(saved.id);
+        const persisted = await withTimeout(emrApi.listLabResultsForOrder(saved.id), LAB_RESULT_LOOKUP_TIMEOUT_MS, 'Lab result re-read');
         const requestedForCheck = resolveLabTemplates(saved.orderName).map((template) => ({ testName: template.testName, unit: template.unit, referenceRange: template.referenceRange }));
         persistedAssessment = expectedLabCount > 0
-          ? assessPersistedLabPanel(requestedForCheck, persisted, { orderId: saved.id, assignmentId: effectiveAssignmentId, patientId: patient.id })
+          ? assessPersistedLabPanel(requestedForCheck, persisted, { orderId: saved.id, assignmentId: effectiveAssignmentId, patientId: patient.id, roomId: effectiveRoomId })
           : { complete: false, reason: 'no panel template' };
       } catch {
         // keep the unknown outcome

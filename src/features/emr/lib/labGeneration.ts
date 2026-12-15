@@ -70,7 +70,13 @@ export const validateCompleteLabPanel = (requested: RequestedLab[], generated: u
 // after an uncertain save a duplicate can stand in for a missing test, and a blank value is not a result.
 // A valid zero (0, "0") IS a result. Rows must be for exactly this order id and attempt (and patient when known).
 // ---------------------------------------------------------------------------------------------------------------
-export type LabPanelScope = { orderId: string; assignmentId: string | null; patientId?: string | null };
+export type LabPanelScope = {
+  orderId: string;
+  assignmentId: string | null;
+  patientId?: string | null;
+  /** Expected room/stage of the rows (null = case-level baseline). Omit only when no stage applies. */
+  roomId?: number | null;
+};
 export type LabPanelAssessment = { complete: true } | { complete: false; reason: string };
 
 export const hasLabResultValue = (value: unknown): boolean => {
@@ -87,6 +93,12 @@ export const assessPersistedLabPanel = (requested: RequestedLab[], persisted: re
     if (row.sourceOrderId !== scope.orderId) return { complete: false, reason: `a result belongs to a different order (${row.testName || 'unnamed'})` };
     if ((row.assignmentId ?? null) !== (scope.assignmentId ?? null)) return { complete: false, reason: `a result belongs to a different attempt (${row.testName || 'unnamed'})` };
     if (scope.patientId && row.patientId && row.patientId !== scope.patientId) return { complete: false, reason: `a result belongs to a different patient (${row.testName || 'unnamed'})` };
+    if (scope.roomId !== undefined && (row.roomId ?? null) !== (scope.roomId ?? null)) return { complete: false, reason: `a result belongs to a different stage (${row.testName || 'unnamed'})` };
+    // A canceled, rejected or pending row is not a result and never counts toward completion (nor does a deleted one).
+    if (row.deletedAt) return { complete: false, reason: `a result was deleted (${row.testName || 'unnamed'})` };
+    if (row.status === 'Pending' || (row.lifecycleStatus && !['resulted', 'corrected'].includes(row.lifecycleStatus))) {
+      return { complete: false, reason: `a result is ${row.lifecycleStatus ?? 'pending'}, not resulted (${row.testName || 'unnamed'})` };
+    }
     const key = canonicalLabKey(row.testName ?? '');
     if (!wantedKeys.has(key)) return { complete: false, reason: `unexpected test ${row.testName || 'unnamed'}` };
     if (seen.has(key)) return { complete: false, reason: `duplicate result for ${wantedKeys.get(key)}` };
