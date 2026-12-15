@@ -103,10 +103,9 @@ export type PendingAssignmentCreate = {
   /** Absent on requests persisted by a build before the MAR-preserving path (unversioned rows). */
   planVersion?: number;
   assignments: PendingAssignmentRow[];
-  /** Rooms whose MAR source could not be confirmed for this admin (assigned without MAR, warned). */
-  marUnconfirmedRooms?: number[];
 };
 
+/** unconfirmed: the packet could not be read by this admin; the row is pinned to the stable room case key. */
 export type RoomMarPlan = { source: AssignmentMarSource; caseVersion: string | null; unconfirmed: boolean };
 
 type RpcError = { code?: string; message?: string } | null;
@@ -144,10 +143,12 @@ export async function resolveRoomMarPlan(
   });
   if (packet.error) {
     if (isMissingRpc(packet.error)) return { source: 'none', caseVersion: null, unconfirmed: false };
-    // Manual packets are readable by the owning school's admins and Super Admin only. Another school's admin
-    // assigning a shared case without a published version cannot see whether it has a packet.
+    // Manual packets are readable by the owning school's admins and Super Admin only, so another school's admin
+    // assigning a shared case without a published version cannot see whether it has a packet. Pin the stable room
+    // case key anyway: the security-definer AFTER INSERT trigger freezes the packet if one exists; if none exists
+    // the learner sees the same "no MAR snapshot" state as an unversioned row (nothing reads the key for grading).
     if (/MANUAL_MAR_SCHOOL_SCOPE_MISMATCH/.test(packet.error.message ?? '')) {
-      return { source: 'none', caseVersion: null, unconfirmed: true };
+      return { source: 'manual', caseVersion, unconfirmed: true };
     }
     throw lookupFailure(room.id, packet.error);
   }

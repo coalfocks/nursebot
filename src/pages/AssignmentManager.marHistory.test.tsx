@@ -271,7 +271,7 @@ describe('Assign Cases keeps frozen MAR history for new assignments', () => {
     expect(materializeCalls()).toHaveLength(0);
   });
 
-  it('school admin of another school on a shared manual-only case: assigned, with a visible MAR warning', async () => {
+  it('school admin of another school on a shared case without a published version: pinned to the room case key', async () => {
     mocks.published = {};
     mocks.packetScopeRefused = new Set([204]);
     await openAssign();
@@ -280,8 +280,9 @@ describe('Assign Cases keeps frozen MAR history for new assignments', () => {
     setWindow();
     submit();
     await screen.findByText(/ASSIGNMENT_CREATE_CONFIRMED/);
-    expect(screen.getByText(/MAR history for Room 204 could not be confirmed/)).toBeInTheDocument();
     expect(mocks.rows).toHaveLength(1);
-    expect(mocks.rows[0]).toMatchObject({ via: 'insert', case_key_version: null });
+    // The server trigger freezes the packet if it exists; the admin never needs to read it.
+    expect(mocks.rows[0]).toMatchObject({ via: 'insert', case_key_version: 'room-204-mar-v1' });
+    expect(materializeCalls()).toHaveLength(0);
   });
 });

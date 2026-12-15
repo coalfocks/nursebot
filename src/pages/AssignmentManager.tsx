@@ -532,13 +532,6 @@ export default function AssignmentManager() {
     }
   };
 
-  const marWarning = (request: PendingAssignmentCreate) => {
-    const unconfirmed = request.marUnconfirmedRooms ?? [];
-    if (unconfirmed.length === 0) return '';
-    const labels = unconfirmed.map((roomId) => `Room ${rooms.find((room) => room.id === roomId)?.room_number ?? roomId}`).join(', ');
-    return ` MAR history for ${labels} could not be confirmed for your school (no published MAR version); if this case has a MAR, ask a Super Admin to publish it before learners start.`;
-  };
-
   const resetAssignmentDraft = () => {
     setSelectedStudent('');
     setStudentSearch('');
@@ -568,7 +561,7 @@ export default function AssignmentManager() {
       setCreateStatus({ kind: 'info', code: 'ASSIGNMENT_CREATE_RETRYING', message: `Checking the original request before retrying ${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}…`, requestId: request.requestId });
       try {
         await confirmAssignmentCreate(request);
-        setCreateStatus({ kind: 'success', code: 'ASSIGNMENT_CREATE_CONFIRMED', message: `Assignment creation confirmed (${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}). The student can now open the case when it becomes active.${marWarning(request)}`, requestId: request.requestId });
+        setCreateStatus({ kind: 'success', code: 'ASSIGNMENT_CREATE_CONFIRMED', message: `Assignment creation confirmed (${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}). The student can now open the case when it becomes active.`, requestId: request.requestId });
         clearPendingAssignmentCreate();
         setShowAssignModal(false);
         resetAssignmentDraft();
@@ -743,14 +736,13 @@ export default function AssignmentManager() {
         }
       }
 
-      const marUnconfirmedRooms = [...marPlans.entries()].filter(([, plan]) => plan.unconfirmed).map(([roomId]) => roomId);
-      const request: PendingAssignmentCreate = { requestId, planVersion: PENDING_ASSIGNMENT_PLAN_VERSION, assignments, marUnconfirmedRooms };
+      const request: PendingAssignmentCreate = { requestId, planVersion: PENDING_ASSIGNMENT_PLAN_VERSION, assignments };
       persistPendingAssignmentCreate(request);
       setCreateStatus({ kind: 'info', code: 'ASSIGNMENT_CREATE_PENDING', message: `Creating ${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}…`, requestId });
       setCreateInFlight(true);
       await confirmAssignmentCreate(request);
 
-      setCreateStatus({ kind: 'success', code: 'ASSIGNMENT_CREATE_CONFIRMED', message: `Assignment creation confirmed (${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}). The student can now open the case when it becomes active.${marWarning(request)}`, requestId });
+      setCreateStatus({ kind: 'success', code: 'ASSIGNMENT_CREATE_CONFIRMED', message: `Assignment creation confirmed (${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}). The student can now open the case when it becomes active.`, requestId });
       clearPendingAssignmentCreate();
       setShowAssignModal(false);
       resetAssignmentDraft();

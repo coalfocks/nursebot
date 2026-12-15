@@ -62,12 +62,12 @@ describe('Assign Cases MAR source resolution (read-only, frozen before any write
     await expect(resolveRoomMarPlan(none.rpc, { id: 13, patient_id: null })).resolves.toMatchObject({ source: 'none' });
   });
 
-  it('another school admin on a shared case without a published version: unconfirmed, not silent', async () => {
+  it('another school admin on a shared case without a published version: pinned to the stable room case key', async () => {
     const { rpc } = rpcWith({
       get_mar_published_case_version: { data: {}, error: null },
       get_manual_mar_packet: { data: null, error: { code: 'P0001', message: 'MANUAL_MAR_SCHOOL_SCOPE_MISMATCH' } },
     });
-    await expect(resolveRoomMarPlan(rpc, { id: 204, patient_id: 'p' })).resolves.toEqual({ source: 'none', caseVersion: null, unconfirmed: true });
+    await expect(resolveRoomMarPlan(rpc, { id: 204, patient_id: 'p' })).resolves.toEqual({ source: 'manual', caseVersion: 'room-204-mar-v1', unconfirmed: true });
   });
 
   it('any other lookup error fails closed', async () => {
