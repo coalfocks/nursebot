@@ -1811,6 +1811,7 @@ export default function EmrDashboard() {
           </Tabs>
           )}
         </div>
+        {/* end data-chart-draft-scope */}
       </div>
     </div>
   ) : (
