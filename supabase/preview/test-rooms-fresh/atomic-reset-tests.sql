@@ -253,6 +253,68 @@ begin
     raise exception 'PROBE_OK';
   exception when others then reset role; if sqlerrm <> 'PROBE_OK' then perform pg_temp.rec('library fail', false, sqlerrm); end if; end;
 
+
+  ---------------------------------------------------------------- 5. assessed work under the row lock
+  -- Each variant is applied to the otherwise ordinary ACTIVE session C (as postgres, the way a late grading write would),
+  -- then the reset is attempted. REFUSED variants must change nothing; ALLOWED variants are ordinary defaults and reset fine.
+  declare
+    v record;
+  begin
+    for v in select * from (values
+      ('grade 0',                                'grade = 0', true),
+      ('grade 87.5',                             'grade = 87.5', true),
+      ('communication_score 0',                  'communication_score = 0', true),
+      ('mdm_score 0',                            'mdm_score = 0', true),
+      ('saved feedback text',                    $q$feedback = 'Synthetic saved feedback'$q$, true),
+      ('feedback_generated_at',                  'feedback_generated_at = now()', true),
+      ('feedback_error text',                    $q$feedback_error = 'Synthetic generation error'$q$, true),
+      ('nurse_feedback json',                    $q$nurse_feedback = '{"summary":"x"}'::jsonb$q$, true),
+      ('feedback_status processing',             $q$feedback_status = 'processing'$q$, true),
+      ('feedback_status completed',              $q$feedback_status = 'completed'$q$, true),
+      ('feedback_status failed',                 $q$feedback_status = 'failed'$q$, true),
+      ('student_progress_note',                  $q$student_progress_note = 'Synthetic progress note'$q$, true),
+      ('completion_token_matched true',          'completion_token_matched = true', true),
+      ('communication_breakdown score 2',        $q$communication_breakdown = jsonb_set(communication_breakdown, '{information_sharing,score}', '2')$q$, true),
+      ('communication_breakdown feedback text',  $q$communication_breakdown = jsonb_set(communication_breakdown, '{responsive_communication,feedback}', '"good"')$q$, true),
+      ('communication_breakdown cau_count 1',    $q$communication_breakdown = jsonb_set(communication_breakdown, '{efficiency_deduction,cau_count}', '1')$q$, true),
+      ('mdm_breakdown score 3',                  $q$mdm_breakdown = jsonb_set(mdm_breakdown, '{safety_deduction,score}', '3')$q$, true),
+      ('ALLOWED: untouched real defaults',       'id = id', false),
+      ('ALLOWED: blank feedback / blank note',   $q$feedback = '  ', student_progress_note = ''$q$, false),
+      ('ALLOWED: feedback_status pending, token false', $q$feedback_status = 'pending', completion_token_matched = false$q$, false),
+      ('ALLOWED: null breakdowns and null status', 'communication_breakdown = null, mdm_breakdown = null, feedback_status = null', false)
+    ) as t(label, set_sql, refused)
+    loop
+      begin
+        execute format('update public.student_room_assignments set %s where id = %L', v.set_sql, c_act);
+        before_c := pg_temp.fp(c_act); before_others := pg_temp.fp_others(array[c_act]);
+        begin perform pg_temp.act_as(t1); r := public.reset_test_user_active_session(c_act, newid); err := null;
+        exception when others then err := sqlerrm; end;
+        reset role;
+        if v.refused then
+          perform pg_temp.rec('assessed work refused: ' || v.label,
+            err = 'TEST_RESET_ASSESSED_WORK' and pg_temp.fp(c_act) = before_c and pg_temp.fp_others(array[c_act]) = before_others
+            and not exists (select 1 from public.student_room_assignments where id = newid), coalesce(err, 'no error'));
+        else
+          perform pg_temp.rec('ordinary session still resets: ' || v.label,
+            err is null and not exists (select 1 from public.student_room_assignments where id = c_act)
+            and exists (select 1 from public.student_room_assignments where id = newid and status = 'assigned'), coalesce(err, 'ok'));
+        end if;
+        raise exception 'PROBE_OK';
+      exception when others then reset role; if sqlerrm <> 'PROBE_OK' then perform pg_temp.rec('assessed matrix ' || v.label, false, sqlerrm); end if; end;
+    end loop;
+
+    -- the seeded stale assessed row of T2 (grade 0, feedback, status completed) is refused as seeded
+    begin
+      before_others := pg_temp.fp_others(array[]::uuid[]);
+      begin perform pg_temp.act_as(t2); r := public.reset_test_user_active_session('c9620000-0000-4000-8000-000000000010', newid); err := null;
+      exception when others then err := sqlerrm; end;
+      reset role;
+      perform pg_temp.rec('seeded stale assessed row (grade 0 + feedback) is refused, nothing changed',
+        err = 'TEST_RESET_ASSESSED_WORK' and pg_temp.fp_others(array[]::uuid[]) = before_others, coalesce(err, 'no error'));
+      raise exception 'PROBE_OK';
+    exception when others then reset role; if sqlerrm <> 'PROBE_OK' then perform pg_temp.rec('seeded stale', false, sqlerrm); end if; end;
+  end;
+
   -- scratch fixtures are removed by the final rollback
 end
 $suite$;

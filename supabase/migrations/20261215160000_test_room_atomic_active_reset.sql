@@ -10,6 +10,15 @@
 -- (FOR UPDATE, serializing against completion) and refuses unless the row is the caller's own ACTIVE sandbox session
 -- (assigned / in_progress / bedside, completed_at null).
 --
+-- ASSESSED WORK: an ACTIVE-looking row can already carry assessment (a stale row whose completion/grading landed late or
+-- partly). The function refuses (TEST_RESET_ASSESSED_WORK) and deletes nothing when, under the same row lock, any of these
+-- is set: grade (including 0), communication_score / mdm_score (including 0), saved feedback text, feedback_generated_at,
+-- a non-blank feedback_error, nurse_feedback, feedback_status processing / completed / failed, student_progress_note,
+-- completion_token_matched = true, or a communication_breakdown / mdm_breakdown holding any non-zero score, non-zero
+-- cau_count or non-empty feedback. Ordinary sessions are unaffected: their real column defaults (checked against
+-- production) are feedback_status 'pending', completion_token_matched false and a zero-score template in both breakdowns,
+-- and none of those count as assessed. A grading write that commits first is seen here (the row lock is taken first);
+-- one that arrives later finds the row gone (0 rows) because the delete holds the lock.
 -- SCOPE: test_user only; only own is_sandbox rows; never classroom (is_sandbox = false) rows; never another user's rows.
 -- The replacement is created in the same transaction through the existing creation paths (so every existing check still
 -- applies): the Learning Library room (Room 101) through start_learning_library_test_room_practice (seven-video gate),
@@ -66,6 +75,23 @@ begin
   end if;
   if old_row.status not in ('assigned', 'in_progress', 'bedside') or old_row.completed_at is not null then
     raise exception using errcode = '42501', message = 'TEST_RESET_SESSION_NOT_ACTIVE';
+  end if;
+  if old_row.grade is not null
+     or old_row.communication_score is not null
+     or old_row.mdm_score is not null
+     or nullif(btrim(coalesce(old_row.feedback, '')), '') is not null
+     or old_row.feedback_generated_at is not null
+     or nullif(btrim(coalesce(old_row.feedback_error, '')), '') is not null
+     or (old_row.nurse_feedback is not null and old_row.nurse_feedback <> 'null'::jsonb)
+     or old_row.feedback_status::text in ('processing', 'completed', 'failed')
+     or nullif(btrim(coalesce(old_row.student_progress_note, '')), '') is not null
+     or old_row.completion_token_matched is true
+     or (old_row.communication_breakdown is not null and jsonb_path_exists(old_row.communication_breakdown,
+           '$.** ? (@.type() == "object" && (@.score != 0 || @.cau_count != 0 || @.feedback != ""))', '{}', true))
+     or (old_row.mdm_breakdown is not null and jsonb_path_exists(old_row.mdm_breakdown,
+           '$.** ? (@.type() == "object" && (@.score != 0 || @.cau_count != 0 || @.feedback != ""))', '{}', true))
+  then
+    raise exception using errcode = '42501', message = 'TEST_RESET_ASSESSED_WORK';
   end if;
   if exists (select 1 from public.student_room_assignments where id = p_new_assignment_id) then
     raise exception using errcode = '22023', message = 'TEST_RESET_REPLACEMENT_ID_IN_USE';

@@ -40,3 +40,18 @@ create table if not exists public.walkthrough_progress (
 -- The generated preview recreated medical_orders without client grants. Production (Supabase default privileges) grants
 -- table privileges to authenticated; RLS policies and the guards decide. Restore that so the PR 95 guard is what refuses.
 grant select, insert, update, delete on public.medical_orders to authenticated, service_role;
+-- Real column defaults of public.student_room_assignments (read from production, read-only): the zero-score breakdown
+-- templates, completion_token_matched false and feedback_status 'pending'. The generated preview schema had none of them,
+-- which would have made "ordinary session" tests meaningless for the assessed-work check.
+alter table public.student_room_assignments
+  alter column communication_breakdown set default '{"information_sharing": {"score": 0, "feedback": ""}, "efficiency_deduction": {"score": 0, "feedback": "", "cau_count": 0, "case_difficulty": "intermediate"}, "responsive_communication": {"score": 0, "feedback": ""}}'::jsonb,
+  alter column mdm_breakdown set default '{"safety_deduction": {"score": 0, "feedback": ""}, "labs_orders_quality": {"score": 0, "feedback": ""}, "note_thought_process": {"score": 0, "feedback": ""}}'::jsonb,
+  alter column completion_token_matched set default false,
+  alter column feedback_status set default 'pending';
+-- Existing synthetic rows get the same values production rows have (NULL -> default). Preview/synthetic data only.
+update public.student_room_assignments set
+  communication_breakdown = coalesce(communication_breakdown, '{"information_sharing": {"score": 0, "feedback": ""}, "efficiency_deduction": {"score": 0, "feedback": "", "cau_count": 0, "case_difficulty": "intermediate"}, "responsive_communication": {"score": 0, "feedback": ""}}'::jsonb),
+  mdm_breakdown = coalesce(mdm_breakdown, '{"safety_deduction": {"score": 0, "feedback": ""}, "labs_orders_quality": {"score": 0, "feedback": ""}, "note_thought_process": {"score": 0, "feedback": ""}}'::jsonb),
+  completion_token_matched = coalesce(completion_token_matched, false),
+  feedback_status = coalesce(feedback_status::text, 'pending')
+where communication_breakdown is null or mdm_breakdown is null or completion_token_matched is null or feedback_status is null;

@@ -51,6 +51,8 @@ const isWritableTestSession = (session: Pick<AssignmentSummary, 'status' | 'comp
 const RESET_ACTIVE_CONFIRM = 'Reset this room? This clears labs, orders, vitals, notes, imaging, and chat for your test session.';
 const RESET_COMPLETED_CONFIRM = 'Start a fresh session? Your completed session, grades, feedback and MAR history stay unchanged.';
 const STATUS_UNCONFIRMED_MESSAGE = 'Could not confirm the session status. Nothing was changed.';
+const RECONCILE_UNCONFIRMED_MESSAGE = 'Could not confirm whether the last reset went through. Nothing was opened or created; try again.';
+const RESET_ALREADY_DONE_NOTICE = 'The earlier reset had already gone through. Your fresh session is ready; nothing was created again.';
 const COMPLETED_NOTE = 'Completed sessions are kept; Reset starts a new one.';
 
 export default function TestRooms() {
@@ -60,6 +62,7 @@ export default function TestRooms() {
   const [assignmentsByRoom, setAssignmentsByRoom] = useState<Map<number, AssignmentSummary>>(new Map());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [openingRoomId, setOpeningRoomId] = useState<number | null>(null);
   const [resettingRoomIds, setResettingRoomIds] = useState<Set<number>>(new Set());
   const [marReadinessByRoom, setMarReadinessByRoom] = useState<Map<number, MarReadinessCheck>>(new Map());
@@ -296,6 +299,53 @@ export default function TestRooms() {
     return data;
   };
 
+  /**
+   * A reset whose reply was lost (or whose readback failed) may or may not have committed. Look at BOTH pending ids
+   * together, scoped to this tester, sandbox and room:
+   *  - replacement exists, original gone -> the reset went through: adopt the replacement (never create another);
+   *  - original exists, no replacement   -> nothing happened: the same ids can be retried safely;
+   *  - neither                           -> the session is gone; clear the stale cache;
+   *  - the read fails                    -> unknown: the caller must not open or create anything.
+   */
+  type PendingReset = { kind: 'none' } | { kind: 'original' } | { kind: 'replacement'; session: AssignmentSummary } | { kind: 'gone' } | { kind: 'unknown' };
+  const reconcilePendingReset = async (roomId: number): Promise<PendingReset> => {
+    const pending = pendingResetRef.current.get(roomId);
+    if (!pending || !user) return { kind: 'none' };
+    const { data, error: lookupError } = await supabase
+      .from('student_room_assignments')
+      .select(SESSION_COLUMNS)
+      .in('id', [pending.oldId, pending.newId])
+      .eq('student_id', user.id)
+      .eq('is_sandbox', true)
+      .eq('room_id', roomId);
+    if (lookupError || !Array.isArray(data)) {
+      if (lookupError) console.error('Failed to reconcile a pending reset', lookupError);
+      return { kind: 'unknown' };
+    }
+    const rows = data as AssignmentSummary[];
+    const original = rows.find((row) => row.id === pending.oldId);
+    const replacement = rows.find((row) => row.id === pending.newId);
+    if (original && replacement) return { kind: 'unknown' };
+    if (replacement) {
+      pendingResetRef.current.delete(roomId);
+      setRoomSession(roomId, replacement);
+      return { kind: 'replacement', session: replacement };
+    }
+    if (original) return { kind: 'original' };
+    pendingResetRef.current.delete(roomId);
+    setRoomSession(roomId, null);
+    return { kind: 'gone' };
+  };
+
+  /** After a reset whose outcome is unknown: look at both ids and tell the truth without opening or creating anything. */
+  const explainUnconfirmedReset = async (roomId: number) => {
+    const outcome = await reconcilePendingReset(roomId);
+    if (outcome.kind === 'replacement') setNotice(RESET_ALREADY_DONE_NOTICE);
+    else if (outcome.kind === 'original') setError('Reset could not be confirmed. Your test session is unchanged; click Reset again to retry safely.');
+    else if (outcome.kind === 'gone') setError('That test session no longer exists. Nothing was created; use Start session.');
+    else setError('Reset could not be confirmed. Nothing was opened or created; check again in a moment.');
+  };
+
   /** Runs one creation/reset action per room at a time; extra clicks while it runs are ignored. */
   const withRoomLock = async (roomId: number, action: () => Promise<void>) => {
     if (roomActionLockRef.current.has(roomId)) return;
@@ -374,7 +424,11 @@ export default function TestRooms() {
   const handleOpenRoom = (roomId: number) => withRoomLock(roomId, async () => {
     setOpeningRoomId(roomId);
     setError(null);
+    setNotice(null);
     try {
+      const pendingReset = await reconcilePendingReset(roomId);
+      if (pendingReset.kind === 'unknown') { setError(RECONCILE_UNCONFIRMED_MESSAGE); return; }
+      if (pendingReset.kind === 'replacement') { navigate(`/assignment/${pendingReset.session.id}`); return; }
       const assignment = await ensureTestAssignment(roomId);
       if (assignment) {
         navigate(`/assignment/${assignment.id}`);
@@ -387,7 +441,11 @@ export default function TestRooms() {
   const handleStartFreshRoom = (roomId: number) => withRoomLock(roomId, async () => {
     setOpeningRoomId(roomId);
     setError(null);
+    setNotice(null);
     try {
+      const pendingReset = await reconcilePendingReset(roomId);
+      if (pendingReset.kind === 'unknown') { setError(RECONCILE_UNCONFIRMED_MESSAGE); return; }
+      if (pendingReset.kind === 'replacement') { navigate(`/assignment/${pendingReset.session.id}`); return; }
       const assignment = await ensureTestAssignment(roomId, true);
       if (assignment) {
         navigate(`/assignment/${assignment.id}`);
@@ -414,8 +472,14 @@ export default function TestRooms() {
 
     setResettingRoomIds((prev) => new Set(prev).add(roomId));
     setError(null);
+    setNotice(null);
 
     try {
+      const pendingReset = await reconcilePendingReset(roomId);
+      if (pendingReset.kind === 'unknown') { setError(RECONCILE_UNCONFIRMED_MESSAGE); return; }
+      if (pendingReset.kind === 'replacement') { setNotice(RESET_ALREADY_DONE_NOTICE); return; }
+      if (pendingReset.kind === 'gone') { setError('That test session no longer exists. Nothing was changed; use Start session.'); return; }
+
       const { data, error: verifyError } = await supabase
         .from('student_room_assignments')
         .select(VERIFY_COLUMNS)
@@ -474,27 +538,35 @@ export default function TestRooms() {
           const current = await readSandboxSession(session.id);
           if (current) setRoomSession(roomId, current);
           setError('This session was completed before the reset could start, so it was kept unchanged. Click Reset again to start a fresh session.');
+        } else if (/TEST_RESET_ASSESSED_WORK/.test(message)) {
+          setError('This session already has saved grading or feedback, so it was not cleared. It is unchanged. Use "Start fresh (preserve history)" for a new attempt.');
         } else if (/PRACTICE_PLAYBACK_INCOMPLETE/.test(message)) {
           setError(`${PRACTICE_LOCKED_MESSAGE} Nothing was changed.`);
         } else if (definitive) {
           setError('Reset could not be done. Your test session was kept unchanged.');
         } else {
-          setError('Reset could not be confirmed. Your test session is unchanged unless it went through; click Reset again to retry safely.');
+          // The reply may have been lost after the reset committed. Check both ids before saying anything.
+          await explainUnconfirmedReset(roomId);
         }
         return;
       }
-      pendingResetRef.current.delete(roomId);
       const replacementId = String((reset as { assignmentId?: unknown } | null)?.assignmentId ?? ids.newId);
       const fresh = await readSandboxSession(replacementId);
       if (!fresh || fresh.room_id !== roomId) {
+        // Committed, but the readback failed. Keep both ids: the next Open / Start / Reset finds the replacement and
+        // opens it instead of creating another one. The deleted original is dropped from the page so Continue can
+        // never point at it.
+        pendingResetRef.current.set(roomId, ids);
         setRoomSession(roomId, null);
-        setError('The reset went through, but the new session could not be read back. Reload this page to see it.');
+        setError('The reset went through, but the new session could not be read back. Click "Start session" to open it (nothing will be created twice).');
         return;
       }
+      pendingResetRef.current.delete(roomId);
       setRoomSession(roomId, fresh);
     } catch (err) {
       console.error('Failed to reset test session', err);
-      setError('Reset failed. Please try again.');
+      if (pendingResetRef.current.has(roomId)) await explainUnconfirmedReset(roomId);
+      else setError('Reset failed. Please try again.');
     } finally {
       setResettingRoomIds((prev) => {
         const next = new Set(prev);
@@ -519,6 +591,12 @@ export default function TestRooms() {
             active test session only; completed sessions are kept and Reset starts a new one.
           </p>
         </div>
+
+        {notice && (
+          <div className="mb-6 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-700">
+            {notice}
+          </div>
+        )}
 
         {error && (
           <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">

@@ -19,6 +19,8 @@ const fake = vi.hoisted(() => ({
   rpcCalls: [] as RpcCall[],
   rowDeleteErrors: {} as Record<string, { message: string }>,
   verifyReadError: false,
+  reconcileReadError: false,
+  failReadbackOnce: false,
   createFailures: 0,
   resetReply: null as null | ((args: Record<string, unknown>) => RpcReply | null),
   libraryReply: null as null | ((args: Record<string, unknown>) => RpcReply),
@@ -53,6 +55,13 @@ vi.mock('../lib/supabase', () => {
       if (call.action === 'select') {
         if (table === 'student_room_assignments' && single && fake.verifyReadError && call.columns?.includes('student_id')) {
           return { data: null, error: { message: 'synthetic network failure' } };
+        }
+        if (table === 'student_room_assignments' && fake.reconcileReadError && call.filters.some((f) => f.op === 'in' && f.column === 'id')) {
+          return { data: null, error: { message: 'synthetic reconcile read failure' } };
+        }
+        if (table === 'student_room_assignments' && single && fake.failReadbackOnce && !call.columns?.includes('student_id')) {
+          fake.failReadbackOnce = false;
+          return { data: null, error: { message: 'synthetic readback failure' } };
         }
         const found = rows.filter((row) => matches(row, call.filters)).map((row) => ({ ...row }));
         return { data: single ? found[0] ?? null : found, error: null };
@@ -104,6 +113,10 @@ vi.mock('../lib/supabase', () => {
       if (!['assigned', 'in_progress', 'bedside'].includes(String(old.status)) || old.completed_at) {
         return { data: null, error: { code: '42501', message: 'TEST_RESET_SESSION_NOT_ACTIVE' } };
       }
+      const assessed = old.grade != null || old.communication_score != null || old.mdm_score != null
+        || (typeof old.feedback === 'string' && old.feedback.trim() !== '')
+        || ['processing', 'completed', 'failed'].includes(String(old.feedback_status));
+      if (assessed) return { data: null, error: { code: '42501', message: 'TEST_RESET_ASSESSED_WORK' } };
       for (const table of ROW_TABLES) fake.db[table] = (fake.db[table] ?? []).filter((row) => row.assignment_id !== oldId);
       fake.db.student_room_assignments = fake.db.student_room_assignments.filter((row) => row.id !== oldId);
       fake.db.student_room_assignments.push({
@@ -141,7 +154,11 @@ const session = (id: string, room: number, status: string, extra: Partial<Row> =
   id, student_id: T1, room_id: room, status, is_sandbox: true, created_at: '2026-12-01T10:00:00Z',
   case_key_version: 'syn-v1', completed_at: status === 'completed' ? '2026-12-02T10:00:00Z' : null,
   grade: status === 'completed' ? 'A' : null, feedback: status === 'completed' ? 'synthetic feedback' : null,
-  student_progress_note: status === 'completed' ? 'synthetic progress note' : null, ...extra,
+  student_progress_note: status === 'completed' ? 'synthetic progress note' : null,
+  // Real column defaults of an ordinary (unassessed) session (read from production): a zero-score template, false, 'pending'.
+  feedback_status: status === 'completed' ? 'completed' : 'pending', completion_token_matched: false,
+  communication_breakdown: { information_sharing: { score: 0, feedback: '' } }, mdm_breakdown: { safety_deduction: { score: 0, feedback: '' } },
+  ...extra,
 });
 
 const seed = () => {
@@ -193,6 +210,8 @@ beforeEach(() => {
   fake.rpcCalls = [];
   fake.rowDeleteErrors = {};
   fake.verifyReadError = false;
+  fake.reconcileReadError = false;
+  fake.failReadbackOnce = false;
   fake.createFailures = 0;
   fake.resetReply = null;
   fake.libraryReply = null;
@@ -362,18 +381,92 @@ describe('Test Rooms reset of an ACTIVE sandbox session (one atomic server call)
     await waitFor(() => expect(within(card('SYN-2')).getByText('Completed sessions are kept; Reset starts a new one.')).toBeInTheDocument());
   });
 
-  it('a readback failure after a committed reset does not strand the page on the deleted session', async () => {
+  it('a committed reset with a dropped reply: retry adopts the replacement, Continue never opens the deleted id, nothing is created twice', async () => {
     await renderPage();
     fake.resetReply = (args) => {
-      // Commit the reset (as the server would), then make the readback of the new session fail.
+      // The server committed (old removed, replacement created) but the reply never arrived.
       fake.resetReply = null;
       fake.db.student_room_assignments = fake.db.student_room_assignments.filter((row) => row.id !== 'syn-active-2');
-      void args;
-      return { data: { assignmentId: 'syn-missing-readback', replayed: false }, error: null };
+      for (const table of ROW_TABLES) fake.db[table] = fake.db[table].filter((row) => row.assignment_id !== 'syn-active-2');
+      fake.db.student_room_assignments.push(session(String(args.p_new_assignment_id), 2, 'assigned', { created_at: '2026-12-15T12:00:00Z' }));
+      return { data: null, error: { message: 'Failed to fetch' } };
     };
     fireEvent.click(button('SYN-2', /Reset session/));
-    expect(await screen.findByText(/new session could not be read back/)).toBeInTheDocument();
-    expect(within(card('SYN-2')).getByRole('button', { name: /Start session/ })).toBeInTheDocument();
+    expect(await screen.findByText(/earlier reset had already gone through/)).toBeInTheDocument();
+    const freshId = String(resets()[0].args.p_new_assignment_id);
+    await waitFor(() => expect(button('SYN-2', /Continue session/)).toBeInTheDocument());
+    fireEvent.click(button('SYN-2', /Continue session/));
+    await waitFor(() => expect(fake.navigate).toHaveBeenCalledWith(`/assignment/${freshId}`));
+    expect(fake.navigate).not.toHaveBeenCalledWith('/assignment/syn-active-2');
+    expect(resets()).toHaveLength(1);
+    expect(creates()).toHaveLength(0);
+    expect(fake.db.student_room_assignments.filter((row) => row.room_id === 2)).toHaveLength(1);
+    expect(writes()).toEqual([]);
+  });
+
+  it('while the outcome cannot be confirmed nothing is opened or created; once readable it opens the replacement', async () => {
+    await renderPage();
+    fake.resetReply = (args) => {
+      fake.resetReply = null;
+      fake.db.student_room_assignments = fake.db.student_room_assignments.filter((row) => row.id !== 'syn-active-2');
+      fake.db.student_room_assignments.push(session(String(args.p_new_assignment_id), 2, 'assigned', { created_at: '2026-12-15T12:00:00Z' }));
+      fake.reconcileReadError = true;
+      return { data: null, error: { message: 'Failed to fetch' } };
+    };
+    fireEvent.click(button('SYN-2', /Reset session/));
+    expect(await screen.findByText(/Nothing was opened or created/)).toBeInTheDocument();
+    // Start session / Continue while still unconfirmed: still nothing opened or created.
+    await waitFor(() => expect(button('SYN-2', /Reset session/)).not.toBeDisabled());
+    fireEvent.click(button('SYN-2', /(Continue|Start) session/));
+    await waitFor(() => expect(screen.getByText(/Could not confirm whether the last reset went through/)).toBeInTheDocument());
+    expect(fake.navigate).not.toHaveBeenCalled();
+    expect(creates()).toHaveLength(0);
+    // Readable again: the replacement is adopted and opened.
+    fake.reconcileReadError = false;
+    fireEvent.click(button('SYN-2', /(Continue|Start) session/));
+    await waitFor(() => expect(fake.navigate).toHaveBeenCalledWith(`/assignment/${String(resets()[0].args.p_new_assignment_id)}`));
+    expect(creates()).toHaveLength(0);
+    expect(fake.db.student_room_assignments.filter((row) => row.room_id === 2)).toHaveLength(1);
+  });
+
+  it('a failed readback after a committed reset: Start session opens the replacement instead of creating another', async () => {
+    await renderPage();
+    fake.failReadbackOnce = true;
+    fireEvent.click(button('SYN-2', /Reset session/));
+    expect(await screen.findByText(/could not be read back/)).toBeInTheDocument();
+    const freshId = String(resets()[0].args.p_new_assignment_id);
+    await waitFor(() => expect(within(card('SYN-2')).getByRole('button', { name: /Start session/ })).toBeInTheDocument());
+    fireEvent.click(within(card('SYN-2')).getByRole('button', { name: /Start session/ }));
+    await waitFor(() => expect(fake.navigate).toHaveBeenCalledWith(`/assignment/${freshId}`));
+    expect(fake.navigate).not.toHaveBeenCalledWith('/assignment/syn-active-2');
+    expect(creates()).toHaveLength(0);
+    expect(resets()).toHaveLength(1);
+    expect(fake.db.student_room_assignments.filter((row) => row.room_id === 2)).toHaveLength(1);
+  });
+
+  it('refuses to clear a stale active row that holds assessed work (grade 0), unchanged and with a clear message', async () => {
+    Object.assign(fake.db.student_room_assignments[1], { grade: 0, feedback: 'saved feedback', feedback_status: 'completed' });
+    await renderPage();
+    const before = snapshot();
+    fireEvent.click(button('SYN-2', /Reset session/));
+    expect(await screen.findByText(/already has saved grading or feedback/)).toBeInTheDocument();
+    expect(snapshot()).toBe(before);
+    expect(writes()).toEqual([]);
+    expect(creates()).toHaveLength(0);
+    await waitFor(() => expect(button('SYN-2', /Reset session/)).not.toBeDisabled());
+    fireEvent.click(button('SYN-2', /Reset session/));
+    await waitFor(() => expect(resets()).toHaveLength(2));
+    // A definitive refusal clears the pending ids: the second attempt uses a new replacement id.
+    expect(resets()[1].args.p_new_assignment_id).not.toBe(resets()[0].args.p_new_assignment_id);
+  });
+
+  it('an ordinary active session with the real column defaults (pending, false, zero-score template) still resets', async () => {
+    await renderPage();
+    expect(fake.db.student_room_assignments[1]).toMatchObject({ feedback_status: 'pending', completion_token_matched: false });
+    fireEvent.click(button('SYN-2', /Reset session/));
+    await waitFor(() => expect(resets()).toHaveLength(1));
+    await waitFor(() => expect(fake.db.student_room_assignments.some((row) => row.id === resets()[0].args.p_new_assignment_id)).toBe(true));
+    expect(fake.db.student_room_assignments.map((row) => row.id)).not.toContain('syn-active-2');
   });
 
   it('the Library gate refusing the replacement leaves the active Library session and rows untouched', async () => {

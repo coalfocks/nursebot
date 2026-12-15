@@ -62,3 +62,16 @@ update public.student_room_assignments a set status = 'completed', completed_at 
   grade = 87.5, feedback = '{"summary":"Synthetic graded feedback"}', feedback_status = 'completed',
   feedback_generated_at = now() - interval '11 hours', student_progress_note = 'Synthetic student progress note'
   from p96_sessions s where a.id = s.id and s.final_status = 'completed';
+
+-- T2: a STALE active-looking row that already carries assessed work (grade 0, feedback, feedback_status completed, scores).
+-- Reset must refuse to clear it. Room P96-B (9602), T2 only.
+insert into public.student_room_assignments(id, student_id, room_id, assigned_by, status, is_sandbox, school_id, case_key_version,
+  effective_date, window_start, created_at)
+values ('c9620000-0000-4000-8000-000000000010', 'c9600000-0000-4000-8000-000000000002', 9602, 'c9600000-0000-4000-8000-000000000002',
+  'assigned', true, '5c000000-0000-4000-8000-000000000001', 'syn-mar-v1', now() - interval '1 day', now() - interval '1 day', now() - interval '1 day');
+update public.student_room_assignments set status = 'in_progress', case_started_at = now() - interval '20 hours',
+  grade = 0, feedback = 'Synthetic saved feedback', feedback_status = 'completed', feedback_generated_at = now() - interval '19 hours',
+  communication_score = 0, mdm_score = 0
+  where id = 'c9620000-0000-4000-8000-000000000010';
+insert into public.chat_messages(id, assignment_id, school_id, role, content)
+values (gen_random_uuid(), 'c9620000-0000-4000-8000-000000000010', '5c000000-0000-4000-8000-000000000001', 'user', 'Synthetic chat line (stale assessed session)');
