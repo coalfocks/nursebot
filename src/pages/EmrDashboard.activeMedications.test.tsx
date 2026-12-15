@@ -6,7 +6,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom';
 import type { MedicalOrder, Patient } from '../features/emr/lib/types';
 
-const { api, auth } = vi.hoisted(() => ({
+const { api, auth, timing } = vi.hoisted(() => ({
   api: {
     listPatients: vi.fn(),
     listPatientDirectory: vi.fn(),
@@ -24,9 +24,15 @@ const { api, auth } = vi.hoisted(() => ({
     user: null as { id: string } | null,
     activeSchoolId: null as string | null,
   },
+  timing: { ms: 60_000 },
 }));
 
 vi.mock('../features/emr/lib/api', () => ({ emrApi: api }));
+// The load timeout is long by default; only the stalled-read tests shorten it.
+vi.mock('../features/emr/lib/ordersLoad', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../features/emr/lib/ordersLoad')>();
+  return { ...actual, get ORDERS_LOAD_TIMEOUT_MS() { return timing.ms; } };
+});
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => auth }));
 vi.mock('../lib/supabase', () => {
   const makeChain = () => {
@@ -88,6 +94,7 @@ const withIssue = (list: MedicalOrder[], reason: string) => (...a: Args) => { a[
 
 beforeEach(() => {
   vi.resetAllMocks();
+  timing.ms = 60_000;
   auth.activeSchoolId = null;
   api.listPatients.mockResolvedValue([P201, P205]);
   api.listPatientDirectory.mockResolvedValue([P201, P205]);
@@ -219,3 +226,64 @@ describe('returning to Overview and other charts', () => {
     expect(screen.queryByRole('button', { name: /manage orders/i })).not.toBeInTheDocument();
   });
 });
+
+describe('no false "none" while the stage history is incomplete (both staff roles)', () => {
+  const roles2 = [['school admin', () => signIn('school_admin', SA)], ['Super Admin', () => signIn('super_admin', null)]] as const;
+
+  it.each(roles2)('%s: meds only in stage A -> warning + Retry, NO "No active medications recorded"; Retry shows A', async (_who, login) => {
+    login();
+    api.listOrders
+      .mockImplementationOnce(withIssue([], 'a stage of this sequence was not found') as never)
+      .mockImplementation(ok([med('ma', 'Synthetic Med A', 4401)]) as never);
+    render(ui('/emr?patientId=p201'));
+    expect(await screen.findByTestId('meds-history-incomplete')).toBeInTheDocument();
+    expect(screen.queryByText(NO_MEDS)).not.toBeInTheDocument();
+    expect(screen.getByTestId('meds-unconfirmed')).toBeInTheDocument();
+    fireEvent.click(within(screen.getByTestId('meds-history-incomplete')).getByRole('button', { name: /retry/i }));
+    expect(await screen.findByText('Synthetic Med A')).toBeInTheDocument();
+    expect(screen.queryByTestId('meds-history-incomplete')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('meds-unconfirmed')).not.toBeInTheDocument();
+  });
+
+  it.each(roles2)('%s: found rows are kept with the warning', async (_who, login) => {
+    login();
+    api.listOrders.mockImplementation(withIssue([med('mb', 'Synthetic Med B', 4402)], 'the stage sequence loops back on itself') as never);
+    render(ui('/emr?patientId=p201'));
+    expect(await screen.findByText('Synthetic Med B')).toBeInTheDocument();
+    expect(screen.getByTestId('meds-history-incomplete')).toHaveTextContent(/loops back/i);
+    expect(screen.queryByText(NO_MEDS)).not.toBeInTheDocument();
+  });
+
+  it.each(roles2)('%s: a GENUINE empty chart still says "No active medications recorded."', async (_who, login) => {
+    login();
+    api.listOrders.mockImplementation(ok([]) as never);
+    render(ui('/emr?patientId=p201'));
+    expect(await screen.findByText(NO_MEDS)).toBeInTheDocument();
+    expect(screen.queryByTestId('meds-history-incomplete')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('meds-unconfirmed')).not.toBeInTheDocument();
+  });
+});
+
+describe('a stalled Overview read times out like Orders', () => {
+  it.each([['school admin', () => signIn('school_admin', SA)], ['Super Admin', () => signIn('super_admin', null)]] as const)(
+    '%s: error with Retry after the timeout; a late reply is ignored; Retry loads the medication',
+    async (_who, login) => {
+      login();
+      timing.ms = 30;
+      let late: (v: MedicalOrder[]) => void = () => undefined;
+      api.listOrders
+        .mockImplementationOnce(() => new Promise((r) => { late = r as never; }))
+        .mockImplementation(ok([med('m1', 'Synthetic Fresh Med')]) as never);
+      render(ui('/emr?patientId=p201'));
+      expect(await screen.findByTestId('meds-error', undefined, { timeout: 2000 })).toBeInTheDocument();
+      expect(screen.queryByText(NO_MEDS)).not.toBeInTheDocument();
+      await act(async () => { late([med('mX', 'Synthetic Late Med')]); });
+      expect(screen.queryByText('Synthetic Late Med')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /^retry$/i }));
+      expect(await screen.findByText('Synthetic Fresh Med')).toBeInTheDocument();
+      expect(screen.queryByTestId('meds-error')).not.toBeInTheDocument();
+      expect(screen.queryByText('Synthetic Late Med')).not.toBeInTheDocument();
+    },
+  );
+});
+

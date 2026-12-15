@@ -858,9 +858,14 @@ export function OrdersManagement({
   const filteredOrders = orders.filter((order) => matchesCategory(order));
   // Counts are only claimed for a confirmed list (or a kept same-identity list); never 0 for loading/unavailable.
   const ordersListShown = ordersLoad === 'ready' || orders.length > 0;
+  // While earlier stages could not be fully read, "nothing found" proves nothing: no empty message, no zero totals.
+  const historyIncomplete = Boolean(ordersHistoryIssue) && ordersLoad !== 'loading';
+  const confirmedNone = ordersListShown && !historyIncomplete;
   const activeOrders = filteredOrders.filter((order) => order.status === 'Active');
   const pendingOrders = filteredOrders.filter((order) => order.status === 'Pending');
-  const countsLabel = ordersListShown
+  const countsLabel = historyIncomplete && orders.length === 0
+    ? 'Order counts unavailable (history incomplete)'
+    : ordersListShown
     ? `${activeOrders.length} Active • ${pendingOrders.length} Pending • ${filteredOrders.length} Total${ordersLoad === 'unavailable' ? ' (last loaded list)' : ordersHistoryIssue ? ' (history incomplete)' : ''}`
     : ordersLoad === 'loading' ? 'Loading orders…' : 'Order counts unavailable';
   const ordersLoadNotice = ordersLoad === 'loading' && !orders.length
@@ -996,7 +1001,7 @@ export function OrdersManagement({
           {ordersLoadNotice}
           {filteredOrders.length ? (
             renderOrdersTable(filteredOrders)
-          ) : ordersListShown ? (
+          ) : confirmedNone ? (
             <p className="text-sm text-muted-foreground">No orders yet.</p>
           ) : null}
         </CardContent>
@@ -1107,7 +1112,7 @@ export function OrdersManagement({
               </Table>
             </div>
           ) : (
-            ordersListShown ? <p className="text-sm text-muted-foreground">No active orders at the moment.</p> : null
+            confirmedNone ? <p className="text-sm text-muted-foreground">No active orders at the moment.</p> : null
           )}
         </CardContent>
       </Card>

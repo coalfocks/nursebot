@@ -44,6 +44,8 @@ import { MedicationAdministrationRecord } from '../features/emr/components/Medic
 import { ImagingStudies } from '../features/emr/components/ImagingStudies';
 import { Card, CardContent, CardHeader, CardTitle } from '../features/emr/components/ui/Card';
 import { Button } from '../features/emr/components/ui/Button';
+import { ORDERS_LOAD_TIMEOUT_MS } from '../features/emr/lib/ordersLoad';
+import { withTimeout } from '../features/emr/lib/labGenerationRecovery';
 import { Badge } from '../features/emr/components/ui/Badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../features/emr/components/ui/Tabs';
 import Navbar from '../components/Navbar';
@@ -604,12 +606,17 @@ export default function EmrDashboard() {
     let unavailable = false;
     let incomplete: string | null = null;
     try {
-      const orders = await emrApi.listOrders(
-        selectedPatient.id,
-        effectiveAssignmentId,
-        selectedPatient.roomId ?? null,
-        () => { unavailable = true; },
-        educatorAccess ? (reason) => { incomplete = reason; } : undefined,
+      // Bounded like the Orders tab: a read that never answers becomes the error state with Retry (a later reply is ignored).
+      const orders = await withTimeout(
+        emrApi.listOrders(
+          selectedPatient.id,
+          effectiveAssignmentId,
+          selectedPatient.roomId ?? null,
+          () => { unavailable = true; },
+          educatorAccess ? (reason) => { incomplete = reason; } : undefined,
+        ),
+        ORDERS_LOAD_TIMEOUT_MS,
+        'Active medications load',
       );
       if (!isCurrentPatientRequest(request) || seq !== medsLoadSeq.current) return; // another chart / a newer read
       if (unavailable || !Array.isArray(orders)) throw new Error('Orders were unavailable.');
@@ -1411,6 +1418,8 @@ export default function EmrDashboard() {
                           </div>
                         )}
                       </div>
+                    ) : medsState.incomplete ? (
+                      <p className="text-sm text-muted-foreground" data-testid="meds-unconfirmed">Active medications cannot be confirmed until the earlier stage history is read.</p>
                     ) : (
                       <p className="text-sm text-muted-foreground">No active medications recorded.</p>
                     )}

@@ -281,3 +281,46 @@ describe('incomplete stage history is flagged with a retry (staff only)', () => 
     expect(api.listOrders.mock.calls[0][4]).toBeUndefined();
   });
 });
+
+describe('no false empty or zero totals while the stage history is incomplete', () => {
+  const superAdmin = { id: 'syn-super', role: 'super_admin', school_id: null };
+  const gap = (list: MedicalOrder[]) => (_p: string, _a?: string, _r?: number | null, _e?: (m: string) => void, onIncomplete?: (r: string) => void) => { onIncomplete?.('a stage of this sequence was not found'); return Promise.resolve(list); };
+  const staff = [['school admin', { profile: roles.adminOwning, assignmentId: undefined, attempt: 'read_only' as const }], ['Super Admin', { profile: superAdmin, assignmentId: undefined, attempt: 'active' as const }]] as const;
+
+  it.each(staff)('%s: orders only in stage A (nothing found) -> warning + Reload, NO "No orders yet", NO "No active orders", NO zero totals', async (_who, setup) => {
+    auth.profile = setup.profile;
+    api.listOrders.mockImplementationOnce(gap([]) as never).mockImplementation(okList([order({ id: 'oa', orderName: 'Synthetic stage A order', roomId: 4401 })]));
+    render(ui(setup));
+    expect(await screen.findByTestId('orders-history-incomplete')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /reload orders/i })).toBeInTheDocument();
+    expect(noOrdersYet()).not.toBeInTheDocument();
+    expect(screen.queryByText(/no active orders at the moment/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 Active • 0 Pending • 0 Total/)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/order counts unavailable \(history incomplete\)/i).length).toBeGreaterThan(0);
+    await clickReload();
+    expect((await screen.findAllByText('Synthetic stage A order')).length).toBeGreaterThan(0);
+    expect(screen.queryByTestId('orders-history-incomplete')).not.toBeInTheDocument();
+    expect(writes()).toBe(0);
+  });
+
+  it.each(staff)('%s: real rows are kept with the warning; "No active orders" is not claimed while history is incomplete', async (_who, setup) => {
+    auth.profile = setup.profile;
+    api.listOrders.mockImplementation(gap([order({ id: 'ob', orderName: 'Synthetic stage B order', roomId: 4402, status: 'Completed' })]) as never);
+    render(ui(setup));
+    expect((await screen.findAllByText('Synthetic stage B order')).length).toBeGreaterThan(0);
+    expect(screen.getByTestId('orders-history-incomplete')).toBeInTheDocument();
+    expect(screen.queryByText(/no active orders at the moment/i)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/history incomplete/i).length).toBeGreaterThan(0);
+  });
+
+  it.each(staff)('%s: a GENUINE empty chart (history complete) still says "No orders yet." with real zero totals', async (_who, setup) => {
+    auth.profile = setup.profile;
+    api.listOrders.mockImplementation(okList([]));
+    render(ui(setup));
+    expect(await screen.findByText(/no orders yet/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/0 Active • 0 Pending • 0 Total/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/no active orders at the moment/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('orders-history-incomplete')).not.toBeInTheDocument();
+  });
+});
+
