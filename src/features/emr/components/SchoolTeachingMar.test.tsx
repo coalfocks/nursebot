@@ -51,3 +51,13 @@ describe('read-only school teaching MAR', () => {
   await act(async () => old(ready('Late'))); expect(screen.queryByText('Late')).not.toBeInTheDocument();
  });
 });
+it('an invalid source is unavailable, never confirmed empty or partial rows', async () => {
+  read.mockResolvedValue({ status: 'unavailable', source: 'published', events: [] });
+  render(<SchoolTeachingMar patient={patient} />); await screen.findByRole('alert');
+  expect(screen.queryByText(/Confirmed empty/)).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Retry teaching MAR' })).toBeInTheDocument();
+});
+it('shows positive relative offsets as hours prior', async () => {
+  read.mockResolvedValue({ status: 'ready', source: 'manual', events: [{ medicationName: 'Synthetic prior care', relativeOffsetHours: 4 }] });
+  render(<SchoolTeachingMar patient={patient} />); await screen.findByText('4 h prior');
+});

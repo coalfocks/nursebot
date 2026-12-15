@@ -18,7 +18,7 @@ function TeachingHistory({ patient }: { patient: Patient }) {
     if (!patient.roomId) return;
     const timeout = window.setTimeout(() => { if (current) { current = false; setError(true); } }, 15000);
     readTeachingMar(patient.id, patient.roomId).then(value => {
-      if (current) { setHistory(value); window.clearTimeout(timeout); }
+      if (current) { if (value.status === 'unavailable') setError(true); else setHistory(value); window.clearTimeout(timeout); }
     }).catch(() => { if (current) { setError(true); window.clearTimeout(timeout); } });
     return () => { current = false; window.clearTimeout(timeout); };
   }, [patient.id, patient.roomId, retry]);
@@ -32,7 +32,7 @@ function TeachingHistory({ patient }: { patient: Patient }) {
           : history.source === 'published' ? 'Published classroom history' : history.source === 'manual' ? 'Accepted manual classroom history' : 'No teaching history source is available for this stage.'}</p>
         {history.status === 'empty' && <p>Confirmed empty teaching history.</p>}
         {history.status === 'ready' && <table className="w-full text-left"><thead><tr><th>Medication</th><th>Dose</th><th>Route</th><th>Status</th><th>Relative time</th></tr></thead><tbody>
-          {history.events.map((event, i) => <tr key={i}><td>{event.medicationName}</td><td>{[event.dose, event.unit].filter(Boolean).join(' ')}</td><td>{event.route}</td><td>{event.status}</td><td>{event.relativeOffsetHours == null ? '—' : `${event.relativeOffsetHours} h`}</td></tr>)}
+          {history.events.map((event, i) => <tr key={i}><td>{event.medicationName}</td><td>{[event.dose, event.unit].filter(Boolean).join(' ')}</td><td>{event.route}</td><td>{event.status}</td><td>{event.relativeOffsetHours == null ? '—' : `${event.relativeOffsetHours} h prior`}</td></tr>)}
         </tbody></table>}
       </>}
   </section>;

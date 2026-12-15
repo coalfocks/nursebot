@@ -24,12 +24,20 @@ try {
     if(await teaching.locator('tbody tr').count()!==1)throw Error('Wrong stage marker count');
     if(await teaching.getByRole('button').count())throw Error('Unexpected teaching control');
     if(room===60)await teaching.getByText(/Unpublished saved history/).waitFor();
+    await teaching.getByText(`${room===59?2:room===60?3:1} h prior`,{exact:true}).waitFor();
     checks++;
    }
    let fail=true;
    await page.route('**/rest/v1/rpc/get_school_teaching_mar',async route=>{if(fail){fail=false;await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'Synthetic unavailable'})});}else await route.continue();});
    await page.goto(`${app}/emr?roomId=53&tab=mar`);await page.getByRole('tab',{name:'MAR',exact:true}).click();
    await page.getByRole('button',{name:'Retry teaching MAR'}).waitFor();await page.getByRole('button',{name:'Retry teaching MAR'}).click();await page.getByText('Synthetic teaching marker 201',{exact:true}).waitFor();checks++;
+   await page.unroute('**/rest/v1/rpc/get_school_teaching_mar');
+   let invalid=true;
+   await page.route('**/rest/v1/rpc/get_school_teaching_mar',async route=>{if(invalid){invalid=false;await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({status:'unavailable',source:'published',events:[]})});}else await route.continue();});
+   await page.goto(`${app}/emr?roomId=53&tab=mar`);await page.getByRole('tab',{name:'MAR',exact:true}).click();
+   await page.getByRole('button',{name:'Retry teaching MAR'}).waitFor();
+   if(await page.getByText('Confirmed empty teaching history.',{exact:true}).count())throw Error('Invalid history called empty');
+   await page.getByRole('button',{name:'Retry teaching MAR'}).click();await page.getByText('Synthetic teaching marker 201',{exact:true}).waitFor();checks++;
    if(writes.length||authorReads.length)throw Error('Teaching view used writes or existing author/assignment reader');
    console.log('PASS',key,'7 exact stages, unpublished label, failed read/retry, no writes or author/assignment reader');
   }finally{await ctx.close();}

@@ -50,3 +50,20 @@ SQL
 run -f "$R/supabase/migrations/20261215171055_school_teaching_mar_reader.sql"
 run -f "$R/supabase/preview/emr-school-scope/teaching-mar-preview.sql"
 run -f "$R/supabase/tests/school-teaching-mar.integration.sql"
+run -c "create table teaching_manifest.teacher as select md5(pg_get_functiondef('public.get_school_teaching_mar(uuid,integer)'::regprocedure)) as hash"
+if [ "${TEACHING_PROVENANCE_OLD:-0}" != 1 ]; then
+  run -f "$R/supabase/migrations/20261215172940_school_teaching_mar_provenance.sql"
+fi
+run -f "$R/supabase/tests/school-teaching-mar-provenance.integration.sql"
+run -f "$R/supabase/rollbacks/20261215172940_school_teaching_mar_provenance_rollback.sql"
+run <<'SQL'
+do $$ begin if (select hash from teaching_manifest.teacher) <> md5(pg_get_functiondef('public.get_school_teaching_mar(uuid,integer)'::regprocedure)) then raise exception 'Rollback function hash mismatch'; end if; end $$;
+SQL
+run -f "$R/supabase/migrations/20261215172940_school_teaching_mar_provenance.sql"
+run <<'SQL'
+begin;
+select teaching_test.save_history(54,'room-54-mar-v1','[{"occurrenceKey":"reapply","medicationName":"Synthetic reapply learner","category":"scheduled","status":"Given","relativeOffsetHours":4,"source":"learner"}]'::jsonb);
+do $$ begin if teaching_test.read('b9100000-0000-4000-8000-000000000003',(select patient_id from rooms where id=54),54)->>'status' <> 'unavailable' then raise exception 'Reapply failed'; end if; end $$;
+rollback;
+SQL
+echo 'Rollback exact function hash + reapply: PASS'

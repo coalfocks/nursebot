@@ -15,3 +15,7 @@ it('does not turn server refusals or failures into empty history', async () => {
  rpc.mockResolvedValue({ data: null, error: { code: '42501', message: 'denied' } });
  await expect(readTeachingMar('patient', 51)).rejects.toThrow();
 });
+it('preserves an explicit unavailable response without relabeling it empty', async () => {
+ rpc.mockResolvedValue({ data: { status: 'unavailable', source: 'published', events: [] }, error: null });
+ expect((await readTeachingMar('patient', 51)).status).toBe('unavailable');
+});
