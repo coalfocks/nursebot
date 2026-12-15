@@ -20,3 +20,13 @@ Throwaway stack for the EMR school-scope fix. Synthetic data only; never points 
   restore), `qa-patient-room-scope-rest.mjs <label> <pre|post> [out.json]` (8 real sign-ins x 44 cases; prints a
   summary only), `hash-patient-room-scope.sql` (non-QA row hashes incl. MAR). Roll back with
   `supabase/rollbacks/20261215060000_attempt_orders_patient_room_scope.rollback.sql` (before the 050000 rollback).
+- Lab source-order scope (draft migration `20261215070000`, preview DB only) + duplicate-panel app fix:
+  `lab-source-order-preview-schema.sql` (SCHEMA PARITY: the preview `lab_results` stand-in predates the real
+  migrations; adds the real columns the app writes as nullable columns without defaults, the real
+  `source_order_id` FK and the real `lab_results_source_order_test_unique` index; existing rows read NULL, no data
+  rewrite), `lab-source-order-preview.sql` (QA rows `95e0b000-*`: chart-wide / own-stage / sibling-stage case-level
+  orders, stage A/B attempt orders, and failed BMP/BMP/CBC orders on learner A's active attempt; re-run to restore),
+  `lab-source-order-preview-reset.sql`, `qa-lab-source-order-rest.mjs <label> <pre|post> [out.json]` (8 real sign-ins
+  x 17 lab cases), `qa-labs.mjs <app-url> <label>` (browser: repeat panels separate, failed result lookups injected by
+  network interception = zero writes), `hash-lab-source-order.sql` (non-QA hashes, jsonb without the parity columns).
+  Roll back with `supabase/rollbacks/20261215070000_attempt_lab_source_order_scope.rollback.sql` (before 060000's).
