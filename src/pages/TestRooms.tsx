@@ -447,7 +447,9 @@ export default function TestRooms() {
         const fresh = await ensureTestAssignment(roomId, true);
         if (!fresh) {
           console.error('Failed to start a fresh test session');
-          setError((current) => `${current ?? 'A fresh session could not be started.'} Your completed session was not changed.`);
+          setError((current) => (current?.includes('Nothing was changed')
+            ? current
+            : `${current ?? 'A fresh session could not be started.'} Your completed session was not changed.`));
         }
         return;
       }
