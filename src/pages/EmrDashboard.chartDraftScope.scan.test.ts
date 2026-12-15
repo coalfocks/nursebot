@@ -19,6 +19,8 @@ const PLAIN_STATE_ALLOWLIST = new Set([
   'assignmentStatus',
   'assignmentStatusKey', // assignmentStatus is read only when this key matches the open attempt
   'assignmentCaseVersion',
+  'attemptCheck', // progress of the status re-check for the open attempt; reset with the attempt, replies are sequence-guarded
+  'offline', // browser connectivity, not chart content
   '', // [, setIsEnsuringAssignment]
 ]);
 // Reviewed: stateful components rendered outside the chart body on purpose.

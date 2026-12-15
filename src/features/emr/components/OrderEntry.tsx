@@ -20,9 +20,11 @@ interface OrderEntryProps {
   assignmentId?: string;
   forceBaseline?: boolean;
   onOrderPlaced: (order: MedicalOrder) => void;
+  /** Order actions are paused (assignment status being re-checked, or offline): the form and its draft stay, placing is disabled. */
+  suspended?: boolean;
 }
 
-export function OrderEntry({ patient, onOrderPlaced, assignmentId, forceBaseline }: OrderEntryProps) {
+export function OrderEntry({ patient, onOrderPlaced, assignmentId, forceBaseline, suspended = false }: OrderEntryProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<OrderCategory>('all');
   const [selectedOrder, setSelectedOrder] = useState<OrderItem | null>(null);
@@ -111,7 +113,7 @@ export function OrderEntry({ patient, onOrderPlaced, assignmentId, forceBaseline
 
   const handlePlaceOrder = () => {
     if (!selectedOrder) return;
-    if (cannotPlaceOrder) return;
+    if (cannotPlaceOrder || suspended) return;
     const instructions = isOtherOrder
       ? `Order for: ${orderFor}\nRequested action: ${orderAction}${orderDetails.instructions.trim() ? `\nNotes: ${orderDetails.instructions.trim()}` : ''}`
       : orderDetails.instructions.trim() || undefined;
@@ -437,11 +439,12 @@ export function OrderEntry({ patient, onOrderPlaced, assignmentId, forceBaseline
                 <Button
                   onClick={handlePlaceOrder}
                   className="w-full"
-                  disabled={cannotPlaceOrder}
+                  disabled={cannotPlaceOrder || suspended}
                 >
                   <Plus className="h-4 w-4 mr-2" />
                   Place Order
                 </Button>
+                {suspended && <p className="text-sm text-muted-foreground">Placing orders is paused while the assignment is checked or you are offline. Your entries are kept.</p>}
                 {cannotPlaceOrder && (
                   <p className="text-sm text-muted-foreground">
                     {missingPriority

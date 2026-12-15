@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Send, Loader2, User2, ChevronDown, ChevronUp, Lightbulb } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { announceAssignmentCompleted } from '../lib/assignmentSignal';
 import { findPersistedNurseReply, runRecoverableNurseTurn } from '../lib/nurseTurnRecovery';
 import { useNurseTurnScope } from '../hooks/useNurseTurnScope';
 import { resolveAssignmentRoom } from '../lib/assignmentBaseline';
@@ -757,6 +758,8 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
       const savedCompletedAt = savedCompletedAtFrom(savedRow);
 
       setStatus('completed');
+      // Confirmed (saved and read back): tell this browser's other windows (e.g. an open EMR) to re-check the assignment.
+      announceAssignmentCompleted(assignmentId);
       setAssignmentTimeline({
         status: 'completed',
         student_progress_note: progressNote,

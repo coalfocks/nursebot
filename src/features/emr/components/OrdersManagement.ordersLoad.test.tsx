@@ -32,8 +32,9 @@ vi.mock('../lib/ordersLoad', async (importOriginal) => {
 vi.mock('./OrderEntry', async () => {
   const React = await import('react');
   return {
-    OrderEntry: ({ patient, assignmentId, onOrderPlaced }: { patient: { id: string; roomId?: number | null }; assignmentId?: string; onOrderPlaced: (o: unknown) => void }) =>
+    OrderEntry: ({ patient, assignmentId, onOrderPlaced, suspended }: { patient: { id: string; roomId?: number | null }; assignmentId?: string; onOrderPlaced: (o: unknown) => void; suspended?: boolean }) =>
       React.createElement('button', {
+        'data-suspended': String(Boolean(suspended)),
         onClick: () => onOrderPlaced({
           id: 'draft', patientId: patient.id, assignmentId: assignmentId ?? null, roomId: patient.roomId ?? null, overrideScope: 'assignment',
           category: 'Nursing', orderName: 'Synthetic new nursing order', priority: 'Routine', status: 'Active', orderedBy: 'Student',
@@ -61,9 +62,9 @@ const failedLab = () => order({ id: 'lab-failed', category: 'Lab', orderName: 'C
 type Setup = { profile: Record<string, unknown>; patient?: Patient; assignmentId?: string; attempt: OrderAttemptState };
 const accessFor = ({ profile, patient = T201, assignmentId, attempt }: Setup) =>
   decideOrderWriteAccess({ profile: profile as never, forceBaseline: false, assignmentId, attempt, patientId: patient.id, roomId: patient.roomId ?? null });
-const ui = (s: Setup) => (
+const ui = (s: Setup, extra: { suspended?: 'checking' | 'offline' | 'check_failed' | null; onRetryAssignmentCheck?: () => void } = {}) => (
   <MemoryRouter>
-    <OrdersManagement patient={s.patient ?? T201} assignmentId={s.assignmentId} studentView={s.profile.role === 'student'} orderAccess={accessFor(s)} />
+    <OrdersManagement patient={s.patient ?? T201} assignmentId={s.assignmentId} studentView={s.profile.role === 'student'} orderAccess={accessFor(s)} {...extra} />
   </MemoryRouter>
 );
 const settle = async () => { for (let i = 0; i < 6; i += 1) await act(async () => { await Promise.resolve(); }); };
@@ -321,6 +322,75 @@ describe('no false empty or zero totals while the stage history is incomplete', 
     expect(screen.getAllByText(/0 Active • 0 Pending • 0 Total/).length).toBeGreaterThan(0);
     expect(screen.getByText(/no active orders at the moment/i)).toBeInTheDocument();
     expect(screen.queryByTestId('orders-history-incomplete')).not.toBeInTheDocument();
+  });
+});
+
+describe('order actions are suspended while the assignment is re-checked, offline or the check failed', () => {
+  const staleLab = order({ id: 'lab-stale', category: 'Lab', orderName: 'CBC with differential', priority: 'STAT', labGenerationStatus: 'generating', labGenerationAttemptedAt: '2026-12-15T06:00:00Z' });
+
+  it.each([
+    ['checking', /checking your assignment status/i],
+    ['offline', /appear to be offline/i],
+    ['check_failed', /could not confirm your assignment status/i],
+  ] as const)('%s: banner, New Order / Place IV disabled, automatic lab recovery makes NO read or write', async (suspended, text) => {
+    api.listOrders.mockImplementation(okList([staleLab]));
+    render(ui(learnerActive, { suspended }));
+    expect(await screen.findByTestId('orders-suspended')).toHaveTextContent(text);
+    expect(screen.getByRole('button', { name: /new order/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /place iv order/i })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /retry labs/i })).not.toBeInTheDocument();
+    await settle();
+    expect(api.listLabResultsForOrder).not.toHaveBeenCalled();
+    expect(writes()).toBe(0);
+  });
+
+  it('resuming (same active attempt) lets the automatic recovery of a stale lab run once', async () => {
+    api.listOrders.mockImplementation(okList([staleLab]));
+    const view = render(ui(learnerActive, { suspended: 'checking' }));
+    await screen.findByTestId('orders-suspended');
+    await settle();
+    expect(api.listLabResultsForOrder).not.toHaveBeenCalled();
+    view.rerender(ui(learnerActive, { suspended: null }));
+    await waitFor(() => expect(api.listLabResultsForOrder).toHaveBeenCalledWith('lab-stale'));
+    expect(screen.queryByTestId('orders-suspended')).not.toBeInTheDocument();
+  });
+
+  it('check_failed offers Retry check', async () => {
+    api.listOrders.mockImplementation(okList([]));
+    const retry = vi.fn();
+    render(ui(learnerActive, { suspended: 'check_failed', onRetryAssignmentCheck: retry }));
+    fireEvent.click(await screen.findByRole('button', { name: /retry check/i }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('an open order form and its draft stay mounted across a suspension of the SAME active attempt; placing is refused meanwhile', async () => {
+    api.listOrders.mockImplementation(okList([]));
+    const view = render(ui(learnerActive));
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /new order/i })); });
+    const form = await screen.findByRole('button', { name: /stub place order/i });
+    expect(form).toHaveAttribute('data-suspended', 'false');
+    view.rerender(ui(learnerActive, { suspended: 'checking' }));
+    const during = await screen.findByRole('button', { name: /stub place order/i });
+    expect(during).toBe(form); // not remounted: the draft is kept
+    expect(during).toHaveAttribute('data-suspended', 'true');
+    await act(async () => { fireEvent.click(during); });
+    await settle();
+    expect(api.addOrder).not.toHaveBeenCalled();
+    view.rerender(ui(learnerActive, { suspended: null }));
+    const after = await screen.findByRole('button', { name: /stub place order/i });
+    expect(after).toBe(form);
+    expect(after).toHaveAttribute('data-suspended', 'false');
+  });
+
+  it('a confirmed completion (decision becomes read-only) removes the form: drafts are only kept for the same ACTIVE attempt', async () => {
+    api.listOrders.mockImplementation(okList([]));
+    const view = render(ui(learnerActive));
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /new order/i })); });
+    await screen.findByRole('button', { name: /stub place order/i });
+    view.rerender(ui({ ...learnerActive, attempt: 'read_only' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /stub place order/i })).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /new order/i })).toBeDisabled();
+    expect(writes()).toBe(0);
   });
 });
 

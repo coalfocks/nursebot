@@ -32,6 +32,13 @@ interface OrdersManagementProps {
   studentView?: boolean;
   /** The single order write decision (EmrDashboard: decideOrderWriteAccess). Every write below goes through it. */
   orderAccess: OrderWriteAccess;
+  /**
+   * Order actions (manual and automatic, incl. lab retries) are PAUSED while the learner's assignment status is being
+   * re-checked, the browser is offline, or the check failed. The decision above is unchanged, so an open order form and its
+   * draft are kept for the same active attempt; only a confirmed completion (decision becomes read-only) removes the form.
+   */
+  suspended?: 'checking' | 'offline' | 'check_failed' | null;
+  onRetryAssignmentCheck?: () => void;
 }
 
 /** Thrown inside a write chain when the gate refuses the next write (identity changed / no longer allowed). */
@@ -72,9 +79,15 @@ export function OrdersManagement({
   onLabsGenerated,
   onImagingStudyUpdated,
   studentView = false,
-  orderAccess,
+  orderAccess: decidedOrderAccess,
+  suspended = null,
+  onRetryAssignmentCheck,
 }: OrdersManagementProps) {
   const { profile } = useAuthStore();
+  // While suspended nothing may be written, by hand or automatically (the gate drops writes already in flight).
+  const orderAccess: OrderWriteAccess = suspended && decidedOrderAccess.allowed
+    ? { allowed: false, reason: 'attempt_unresolved', assignmentId: decidedOrderAccess.assignmentId, patientId: decidedOrderAccess.patientId, roomId: decidedOrderAccess.roomId }
+    : decidedOrderAccess;
   // Orders identity: account, role, school, patient, stage, attempt (+ the decision itself, inside the gate key).
   const writeGate = useOrderWriteGate(orderAccess, [
     profile?.id ?? null, profile?.role ?? null, profile?.school_id ?? null, patient.id, patient.roomId ?? null, assignmentId ?? null,
@@ -968,6 +981,20 @@ export function OrdersManagement({
         </div>
       )}
 
+      {suspended && (
+        <div role="status" data-testid="orders-suspended" className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          <span>
+            {suspended === 'offline'
+              ? 'You appear to be offline — order actions are paused until you reconnect and the assignment is re-checked.'
+              : suspended === 'checking'
+                ? 'Checking your assignment status — order actions are paused.'
+                : 'Could not confirm your assignment status — order actions are paused.'}
+          </span>
+          {suspended === 'check_failed' && onRetryAssignmentCheck && (
+            <Button size="sm" variant="outline" onClick={onRetryAssignmentCheck}>Retry check</Button>
+          )}
+        </div>
+      )}
       {orderSaveError && (
         <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
           {orderSaveError}
@@ -984,8 +1011,9 @@ export function OrdersManagement({
         </TabsList>
       </Tabs>
 
-      {showOrderEntry && canWriteOrders && (
+      {showOrderEntry && decidedOrderAccess.allowed && (
         <OrderEntry
+          suspended={Boolean(suspended)}
           patient={patient}
           assignmentId={assignmentId}
           forceBaseline={forceBaseline}

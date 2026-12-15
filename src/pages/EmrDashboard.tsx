@@ -45,6 +45,7 @@ import { ImagingStudies } from '../features/emr/components/ImagingStudies';
 import { Card, CardContent, CardHeader, CardTitle } from '../features/emr/components/ui/Card';
 import { Button } from '../features/emr/components/ui/Button';
 import { ORDERS_LOAD_TIMEOUT_MS } from '../features/emr/lib/ordersLoad';
+import { subscribeAssignmentCompleted } from '../lib/assignmentSignal';
 import { withTimeout } from '../features/emr/lib/labGenerationRecovery';
 import { Badge } from '../features/emr/components/ui/Badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../features/emr/components/ui/Tabs';
@@ -759,32 +760,103 @@ export default function EmrDashboard() {
     isTestUserProfile && selectedPatient?.roomId && !effectiveAssignmentId,
   );
 
+  // Assignment status of the learner's own attempt: read when the attempt opens and RE-CHECKED when the user returns to this
+  // window, the browser reconnects, or another window of this browser confirms the completion (the signal carries only the
+  // assignment id; the status is always re-read from the server). While a re-check runs, the browser is offline, or the check
+  // failed, order actions are suspended (an open form and its draft stay for the same active attempt). Only the newest reply
+  // for the open attempt applies; a stalled check times out and can be retried.
+  const [attemptCheck, setAttemptCheck] = useState<'idle' | 'checking' | 'failed'>('idle');
+  const [offline, setOffline] = useState(() => typeof navigator !== 'undefined' && navigator.onLine === false);
+  const attemptCheckSeq = useRef(0);
+  const attemptCheckBusy = useRef(false);
+  const attemptCheckEnabled = Boolean(effectiveAssignmentId && !forceBaseline && selectedPatient?.roomId && user);
+  const selectedPatientIdForCheck = selectedPatient?.id ?? null;
+  const selectedRoomIdForCheck = selectedPatient?.roomId ?? null;
+  const readAttemptStatus = useCallback(async (mode: 'initial' | 'recheck'): Promise<void> => {
+    if (!effectiveAssignmentId || forceBaseline || !selectedPatientIdForCheck || !selectedRoomIdForCheck || !user) return;
+    const seq = ++attemptCheckSeq.current;
+    const assignmentKey = effectiveAssignmentId;
+    attemptCheckBusy.current = true;
+    setAttemptCheck('checking');
+    try {
+      const scope = await withTimeout(
+        emrApi.getMarAssignmentContext(assignmentKey, user.id, profile?.role, profile?.school_id, selectedRoomIdForCheck),
+        ORDERS_LOAD_TIMEOUT_MS,
+        'Assignment status check',
+      );
+      if (seq !== attemptCheckSeq.current) return; // another attempt/chart or a newer check owns the result
+      attemptCheckBusy.current = false;
+      if (!scope || scope.patientId !== selectedPatientIdForCheck || scope.roomId !== selectedRoomIdForCheck) {
+        // Not this learner's verified attempt: unresolved (read-only), never "active".
+        setAssignmentStatus(null);
+        setAssignmentStatusKey(assignmentKey);
+      } else {
+        setAssignmentStatus(scope.status);
+        setAssignmentStatusKey(assignmentKey);
+        // scenario_baseline_version is not a MAR case key. Only the immutable
+        // case_key_version can authorize an assignment snapshot read.
+        setAssignmentCaseVersion(scope.caseVersion);
+      }
+      setAttemptCheck('idle');
+    } catch (error) {
+      if (seq !== attemptCheckSeq.current) return;
+      attemptCheckBusy.current = false;
+      console.error(mode === 'initial' ? 'Could not read the assignment status' : 'Could not re-check the assignment status', error);
+      setAttemptCheck('failed'); // the last confirmed status stays; actions stay suspended until a check succeeds
+    }
+  }, [effectiveAssignmentId, forceBaseline, selectedPatientIdForCheck, selectedRoomIdForCheck, user, profile?.role, profile?.school_id]);
   useEffect(() => {
     setAssignmentStatus(null);
     setAssignmentStatusKey(null);
     setAssignmentCaseVersion(null);
-    if (!effectiveAssignmentId || forceBaseline || !selectedPatient?.roomId || !user) return;
-    let active = true;
-    void emrApi.getMarAssignmentContext(
-      effectiveAssignmentId,
-      user.id,
-      profile?.role,
-      profile?.school_id,
-      selectedPatient.roomId,
-    ).then((scope) => {
-      if (!active) return;
-      if (!scope || scope.patientId !== selectedPatient.id || scope.roomId !== selectedPatient.roomId) {
-        setAssignmentStatusKey(effectiveAssignmentId);
-        return;
-      }
-      setAssignmentStatus(scope.status);
-      setAssignmentStatusKey(effectiveAssignmentId);
-      // scenario_baseline_version is not a MAR case key. Only the immutable
-      // case_key_version can authorize an assignment snapshot read.
-      setAssignmentCaseVersion(scope.caseVersion);
+    setAttemptCheck('idle');
+    attemptCheckBusy.current = false;
+    if (!attemptCheckEnabled) return;
+    void readAttemptStatus('initial');
+    return () => {
+      attemptCheckSeq.current += 1; // a reply for the previous attempt/chart/account is ignored
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveAssignmentId, forceBaseline, profile?.role, profile?.school_id, selectedPatientIdForCheck, selectedRoomIdForCheck, user?.id]);
+  const recheckAttempt = useCallback(() => {
+    if (!attemptCheckEnabled) return;
+    void readAttemptStatus('recheck');
+  }, [attemptCheckEnabled, readAttemptStatus]);
+  useEffect(() => {
+    if (!attemptCheckEnabled) return;
+    const onReturn = () => {
+      if (document.visibilityState === 'hidden' || attemptCheckBusy.current) return;
+      recheckAttempt();
+    };
+    const onOnline = () => {
+      setOffline(false);
+      recheckAttempt();
+    };
+    const onOffline = () => setOffline(true);
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    const unsubscribe = subscribeAssignmentCompleted((completedId) => {
+      if (completedId === effectiveAssignmentId) recheckAttempt();
     });
-    return () => { active = false; };
-  }, [effectiveAssignmentId, forceBaseline, profile?.role, profile?.school_id, selectedPatient, user]);
+    return () => {
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      unsubscribe();
+    };
+  }, [attemptCheckEnabled, effectiveAssignmentId, recheckAttempt]);
+  const orderActionsSuspended: 'checking' | 'offline' | 'check_failed' | null = !attemptCheckEnabled
+    ? null
+    : offline
+      ? 'offline'
+      : attemptCheck === 'checking' && assignmentStatusKey === effectiveAssignmentId
+        ? 'checking'
+        : attemptCheck === 'failed'
+          ? 'check_failed'
+          : null;
 
   const startEditCustomSections = () => {
     if (!selectedPatient) return;
@@ -1803,6 +1875,8 @@ export default function EmrDashboard() {
                 onLabsGenerated={() => setLabsRefreshToken((token) => token + 1)}
                 onImagingStudyUpdated={() => setImagingRefreshToken((token) => token + 1)}
                 orderAccess={orderAccess}
+                suspended={orderActionsSuspended}
+                onRetryAssignmentCheck={recheckAttempt}
               />
             </TabsContent>
 
