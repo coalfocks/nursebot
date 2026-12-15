@@ -175,7 +175,9 @@ select ao.expect(:ph, 'learner A moves own completed-attempt lab into own active
   'ok:1', 'err:42501:ATTEMPT_ORDERS_READ_ONLY%');
 select ao.expect(:ph, 'learner A detaches own active order to case level (item 16 refuses)',
   ao.attempt('b9100000-0000-4000-8000-000000000006', 'update public.medical_orders set assignment_id = null, override_scope = ''baseline'' where id = ''19190000-0000-4000-8000-000000010100'''),
-  'err:42501:CASE_READ_ONLY%', 'err:42501:CASE_READ_ONLY%');
+  -- Either 42501 refusal is acceptable (the row is never detached): CASE_READ_ONLY with 20261215050000 alone,
+  -- ATTEMPT_ORDER_SCOPE_MISMATCH once 20261215060000+ is applied (zz_guard_attempt_orders fires first).
+  'err:42501:CASE_READ_ONLY%', 'err:42501:%');
 select ao.expect(:ph, 'school admin A detaches learner order whose assignment still exists',
   ao.attempt('b9100000-0000-4000-8000-000000000003', 'update public.medical_orders set assignment_id = null where id = ''19190000-0000-4000-8000-000000010100'''),
   'err:42501:CASE_READ_ONLY%', 'err:42501:%');

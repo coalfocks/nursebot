@@ -154,6 +154,10 @@ insert into aps.cases select ckey, tbl, op, att, mismatch, true, format('select 
 create or replace function aps.exp(p_phase text, p_actor text, c aps.cases) returns text language sql stable as $$
   select case
     when p_actor = 'anon' then 'deny'
+    -- With the REAL unique index lab_results_source_order_test_unique present (lab source-order suite fixture), re-pointing
+    -- the k=1 lab to order k=2 duplicates (order 2, 'Synthetic K') and is refused (23505) even for privileged callers.
+    when c.ckey like 'upd_src_other_attempt%' and p_actor in ('super', 'service', 'nojwt')
+         and to_regclass('public.lab_results_source_order_test_unique') is not null then 'deny'
     when p_actor in ('service', 'nojwt') then 'allow'
     -- versions via RLS: insert needs profiles.is_admin (then the guard refuses school admins); no update/delete policy.
     when c.tbl = 'imaging_study_versions' and not c.definer then
