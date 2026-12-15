@@ -77,6 +77,13 @@ SQL
   T1=$(run -At -c "$TDIG")
   echo "teaching content before/after 20261215020000: $T0 / $T1 unchanged=$([ "$T0" = "$T1" ] && echo true || echo false)"
   [ "$T0" = "$T1" ]
+  # Item 17 (preview only): teaching-chart seed, then 20261215030000; pre-existing rows must not change.
+  run -1 < "$R/supabase/preview/admin-patients/teaching-chart-preview-seed.sql" > /dev/null
+  P0=$(run -At < "$R/supabase/preview/admin-patients/stack/teaching-chart-digest.sql")
+  run -1 < "$R/supabase/migrations/20261215030000_teaching_chart_patient_write_guard.sql" > /dev/null
+  P1=$(run -At < "$R/supabase/preview/admin-patients/stack/teaching-chart-digest.sql")
+  echo "patients/rooms/assignments/chart before/after 20261215030000 unchanged=$([ "$P0" = "$P1" ] && echo true || echo false)"
+  [ "$P0" = "$P1" ]
   # Preview reads only what the Admin > Patients screen needs.
   run -c "grant select on public.profiles to authenticated; notify pgrst, 'reload schema'" > /dev/null
 fi
