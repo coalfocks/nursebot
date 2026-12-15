@@ -31,3 +31,13 @@ values
   ('95e0de00-0000-4000-8000-000000000007', '9d746b37-0283-4dec-8e38-bf82fe9e9fed', null, 3, null, 'room', 'Nursing', 'Synthetic case order T-205', 'Active', 'Routine', 'Synthetic Attending', now() - interval '2 hours', null, null),
   ('95e0de00-0000-4000-8000-000000000008', 'debada47-99db-47ac-9ef6-dc878cb90c7b', null, 212, '16160000-0000-4000-8000-0000000000a1', 'assignment', 'Nursing', 'Synthetic learner order (active attempt)', 'Active', 'Routine', 'Student', now() - interval '30 minutes', null, null)
 on conflict (id) do nothing;
+
+-- The Orders tab reads the room's prompt context before stale-lab recovery runs; the fixture rooms table lacked these
+-- columns (read failed, so recovery never started in the preview). Additive, nullable, preview only.
+alter table public.rooms
+  add column if not exists nurse_context text,
+  add column if not exists emr_context jsonb,
+  add column if not exists case_goals text,
+  add column if not exists progress_note text,
+  add column if not exists completion_hint text;
+notify pgrst, 'reload schema';
