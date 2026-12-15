@@ -21,7 +21,7 @@ const sql = (q) => execFileSync('docker', ['exec', 'adm-db', 'psql', '-X', '-qAt
 const pid = (mrn) => sql(`select id from public.patients where mrn = '${mrn}'`);
 const rid = (n) => Number(sql(`select id from public.rooms where room_number = '${n}'`));
 const LINKED = pid('SYN-I17-LINKED'), UNLINKED = pid('SYN-I17-UNLINKED'), ARCH = pid('SYN-I17-ARCHIVED');
-const LD5 = pid('SYN-T-L&D 05'), LD4 = pid('SYN-T-L&D 04'), T301 = pid('SYN-T-301');
+const LD5 = pid('SYN-T-L&D 05'), LD4 = pid('SYN-T-L&D 04'), T301 = pid('SYN-T-301'), T101 = pid('SYN-T-101');
 const R_I17 = rid('A-I17-1'), R_LD5B = rid('L&D 05 B'), R_LD5C = rid('L&D 05 C'), R_LD4A = rid('L&D 04 A');
 const R_LOCAL = rid('A-LOCAL-1');
 const A1 = '16160000-0000-4000-8000-0000000000a1';
@@ -66,6 +66,8 @@ for (const [who, tok] of [['adminA(owning)', ta], ['adminB(other)', tb], ['learn
   check(`API ${who} PATCH shared L&D 05 chart (3 stage rooms) refused`, tro(r), s(r));
   r = await api(tok, 'PATCH', `patients?id=eq.${LD4}`, { last_name: 'qa17' });
   check(`API ${who} PATCH library L&D 04 chart refused`, tro(r), s(r));
+  r = await api(tok, 'PATCH', `patients?id=eq.${T101}`, { allergies: ['qa17'] });
+  check(`API ${who} PATCH shared default all-schools chart (room 101) refused`, tro(r), s(r));
   r = await api(tok, 'PATCH', `patients?id=eq.${ARCH}`, { last_name: 'qa17' });
   check(`API ${who} PATCH chart linked only by archived room refused`, tro(r), s(r));
   r = await api(tok, 'POST', 'patients', [{ id: LINKED, first_name: 'qa17', last_name: 'x', mrn: 'x', date_of_birth: '2000-01-01', gender: 'Other' }], 'return=representation,resolution=merge-duplicates');
@@ -149,6 +151,8 @@ if (!process.argv.includes('--api-only')) {
     check('UI adminA: owned shared L&D 05 chart (A/B/C) Teaching chart + Read-only', (await ld5.getByTestId('teaching-chart-read-only').count()) === 1 && (await ld5.innerText()).includes('L&D 05 A/B/C'));
     const ld4 = row(page, 'Chart T-L&D 04');
     check('UI adminA: library L&D 04 chart (A/B/C) shared Read-only', (await ld4.getByLabel(/^Read-only:/).count()) >= 1 && (await ld4.innerText()).includes('L&D 04 A/B/C'));
+    const d101 = row(page, 'Chart T-101');
+    check('UI adminA: shared default chart (room 101) Teaching chart + Read-only', (await d101.getByTestId('teaching-chart-badge').count()) === 1 && (await d101.getByLabel(/^Read-only:/).count()) >= 1);
     check('UI adminA: no Edit/Delete anywhere in Admin > Patients', (await page.getByRole('button', { name: /^(Edit|Delete)$/ }).count()) === 0);
     await go(page, '/admin/rooms');
     check('UI adminA: Room Management read-only notice, no create/link patient controls', (await page.getByTestId('case-read-only-notice').count()) > 0 && (await page.getByText(/Create (new )?patient/).count()) === 0 && (await page.getByText('Link existing patient…').count()) === 0);
@@ -159,6 +163,8 @@ if (!process.argv.includes('--api-only')) {
     await go(page, '/admin/patients');
     const ld4 = row(page, 'Chart T-L&D 04');
     check('UI adminB: shared L&D 04 chart Teaching chart + Read-only', (await ld4.getByTestId('teaching-chart-badge').count()) === 1 && (await ld4.getByLabel(/^Read-only:/).count()) >= 1);
+    const d101 = row(page, 'Chart T-101');
+    check('UI adminB: shared default chart (room 101) Teaching chart + Read-only', (await d101.getByTestId('teaching-chart-badge').count()) === 1 && (await d101.getByLabel(/^Read-only:/).count()) >= 1);
     check('UI adminB: school A linked chart not listed', (await row(page, 'Owned Linked Chart').count()) === 0);
     check('UI adminB: no Edit/Delete anywhere in Admin > Patients', (await page.getByRole('button', { name: /^(Edit|Delete)$/ }).count()) === 0);
     await emrBadge(page, 'adminB', LD4, R_LD4A, 'L&D 04 chart via stage A');
