@@ -11,6 +11,7 @@ import {
   Printer,
 } from 'lucide-react';
 import type { Database, Json } from '../lib/database.types';
+import { DENIED_RETRY_MESSAGE, DENIED_RETRY_TITLE, UNGRADED_TITLE, ungradedExplanation } from '../lib/feedbackDisplay';
 
 type Assignment = Database['public']['Tables']['student_room_assignments']['Row'] & {
   room?: Database['public']['Tables']['rooms']['Row'];
@@ -20,6 +21,8 @@ interface FeedbackSidebarProps {
   assignment: Assignment;
   onRetryFeedback?: () => void;
   retryingFeedback?: boolean;
+  /** The server refused this learner's last retry (403) and the saved row is still the one it refused. */
+  retryDenied?: boolean;
 }
 
 type BreakdownItem = {
@@ -155,7 +158,7 @@ function BreakdownRow({
   );
 }
 
-export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback }: FeedbackSidebarProps) {
+export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback, retryDenied }: FeedbackSidebarProps) {
   const [expandedSection, setExpandedSection] = useState<'communication' | 'mdm' | null>(null);
 
   // Only show after explicit completion
@@ -176,7 +179,7 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback 
           </p>
         </div>
         {onRetryFeedback && (
-          <button type="button" onClick={onRetryFeedback} disabled={retryingFeedback} className="mt-4 w-full rounded-md border border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50">
+          <button type="button" onClick={onRetryFeedback} disabled={retryingFeedback} className="mt-4 w-full rounded-md border border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 print:hidden">
             {retryingFeedback ? 'Retrying feedback…' : 'Retry feedback generation'}
           </button>
         )}
@@ -188,16 +191,42 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback 
   // Prioritize actual data over status - if feedback exists, show it
   const hasFeedbackData = assignment.communication_score != null || assignment.mdm_score != null;
 
+  // A finished run can be deliberately unscored (no first page, or no learner actions
+  // after it). Say so instead of showing nothing or a generation error.
+  const unscoredExplanation = ungradedExplanation(assignment as { technical_incomplete?: boolean | null; feedback_debrief?: unknown });
+  if (!hasFeedbackData && assignment.feedback_status === 'completed' && unscoredExplanation) {
+    return (
+      <div className="bg-white shadow rounded-lg p-6 space-y-3" data-feedback-state="ungraded">
+        <h2 className="text-lg font-semibold text-gray-900">{UNGRADED_TITLE}</h2>
+        <p className="text-sm text-gray-600">{unscoredExplanation}</p>
+        <button
+          type="button"
+          onClick={() => { window.location.href = `/assignment/${assignment.id}/feedback`; }}
+          className="w-full rounded-md border border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 print:hidden"
+        >
+          View full review
+        </button>
+      </div>
+    );
+  }
+
   // If we have feedback data, show it (even if status says failed)
   if (!hasFeedbackData) {
     // No feedback data yet - show error if failed
     if (assignment.feedback_status === 'failed') {
       return (
-        <div className="bg-white shadow rounded-lg p-6">
+        <div className="bg-white shadow rounded-lg p-6" data-feedback-state={retryDenied ? 'retry-denied' : 'failed'}>
           <div className="text-center">
-            <p className="text-sm text-red-600">Something went wrong generating feedback</p>
+            {retryDenied ? (
+              <div role="alert" className="space-y-1 text-left">
+                <p className="text-sm font-semibold text-red-700">{DENIED_RETRY_TITLE}</p>
+                <p className="text-sm text-gray-700">{DENIED_RETRY_MESSAGE}</p>
+              </div>
+            ) : (
+              <p className="text-sm text-red-600">Something went wrong generating feedback</p>
+            )}
             {onRetryFeedback && (
-              <button type="button" onClick={onRetryFeedback} disabled={retryingFeedback} className="mt-4 w-full rounded-md border border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50">
+              <button type="button" onClick={onRetryFeedback} disabled={retryingFeedback} className="mt-4 w-full rounded-md border border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 print:hidden">
                 {retryingFeedback ? 'Retrying feedback…' : 'Retry feedback generation'}
               </button>
             )}
@@ -205,13 +234,15 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback 
         </div>
       );
     }
-    return null;
+    // A completed review without component scores (e.g. a legacy grade-only row) still gets the single review entry
+    // point below; the case page no longer has a second banner button that used to cover this.
+    if (assignment.feedback_status !== 'completed') return null;
   }
 
   // The detailed v2 debrief is a dedicated page. Do not render the retired
   // overall-grade/efficiency-deduction contract in the completed-case sidebar.
   return (
-    <div className="bg-white shadow rounded-lg p-6 space-y-3">
+    <div className="bg-white shadow rounded-lg p-6 space-y-3" data-feedback-state="graded">
       <div className="flex items-center gap-2">
         <Award className="h-5 w-5 text-blue-600" />
         <h2 className="text-lg font-semibold text-gray-900">Feedback ready</h2>
@@ -220,7 +251,7 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, retryingFeedback 
       <button
         type="button"
         onClick={() => { window.location.href = `/assignment/${assignment.id}/feedback`; }}
-        className="w-full rounded-md bg-blue-700 px-3 py-2 text-sm font-medium text-white hover:bg-blue-800"
+        className="w-full rounded-md bg-blue-700 px-3 py-2 text-sm font-medium text-white hover:bg-blue-800 print:hidden"
       >
         Review your feedback
       </button>

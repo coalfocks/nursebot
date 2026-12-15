@@ -37,6 +37,21 @@ describe('whole-attempt capture for bedside-first events', () => {
     expect(packet.bedsideEventIds).toEqual(['action:early']);
   });
 
+  it('compares the whole-attempt window at microsecond precision: exact completion kept, +1 microsecond out, pre-page context kept', () => {
+    const at = (id: string, timestamp: string) => ({ ...bedside, id, timestamp });
+    const entries = [
+      at('action:pre-activation', '2026-11-18T09:49:59.999999Z'),
+      at('action:at-activation', '2026-11-18T09:50:00.000001Z'),
+      at('action:prepage', '2026-11-18T09:58:00Z'),
+      at('action:minus1us', '2026-11-18T11:00:00.482510+00:00'),
+      at('action:exact', '2026-11-18T11:00:00.482511+00:00'),
+      at('action:plus1us', '2026-11-18T11:00:00.482512+00:00'),
+      at('action:other-offset-plus1us', '2026-11-18T12:00:00.482512+01:00'),
+    ];
+    const attempt = selectAttemptEntries(entries, '2026-11-18T09:50:00.000001Z', '2026-11-18T11:00:00.482511Z');
+    expect(attempt.map((entry) => entry.id)).toEqual(['action:at-activation', 'action:prepage', 'action:minus1us', 'action:exact']);
+  });
+
   it('excludes events outside activation and completion and untimed events', () => {
     const before = { ...bedside, id: 'action:before', timestamp: '2026-11-18T09:00:00Z' };
     const after = { ...bedside, id: 'action:after', timestamp: '2026-11-18T12:00:00Z' };
@@ -131,7 +146,7 @@ describe('a failed validation preserves the prior saved result', () => {
   const source = readFileSync(resolve(__dirname, '../generate-feedback/index.ts'), 'utf8');
   it('throws on any validation error before the scored run is inserted or the assignment is updated', () => {
     const gate = source.indexOf("if (allValidationErrors.length) throw new Error(`Evidence reconciliation failed; the prior saved result was kept");
-    const insert = source.indexOf("insert({ ...provenance, technical_incomplete: false", gate);
+    const insert = source.indexOf("commitFeedback(client, assignmentId, 'scored'", gate);
     const update = source.indexOf('scoredAssignmentUpdate(evaluation', gate);
     expect(gate).toBeGreaterThan(-1);
     expect(insert).toBeGreaterThan(gate);
@@ -139,7 +154,7 @@ describe('a failed validation preserves the prior saved result', () => {
   });
   it('comments-only reruns validate and throw before any insert or update', () => {
     const gate = source.indexOf('Evidence reconciliation failed; prior feedback was preserved');
-    const insert = source.indexOf("from('feedback_assessment_runs').insert", gate);
+    const insert = source.indexOf("commitFeedback(client, assignmentId, 'comments_only'", gate);
     expect(gate).toBeGreaterThan(-1);
     expect(insert).toBeGreaterThan(gate);
   });
