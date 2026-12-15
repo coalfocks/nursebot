@@ -20,6 +20,7 @@ const fake = vi.hoisted(() => ({
   rowDeleteErrors: {} as Record<string, { message: string }>,
   verifyReadError: false,
   createFailures: 0,
+  resetReply: null as null | ((args: Record<string, unknown>) => RpcReply | null),
   libraryReply: null as null | ((args: Record<string, unknown>) => RpcReply),
   libraryCard: null as unknown,
   navigate: vi.fn(),
@@ -87,6 +88,30 @@ vi.mock('../lib/supabase', () => {
     if (name === 'start_learning_library_test_room_practice') {
       return fake.libraryReply ? fake.libraryReply(args) : { data: null, error: { message: 'PRACTICE_NOT_AVAILABLE' } };
     }
+    if (name === 'reset_test_user_active_session') {
+      // Models the server transaction: either everything happens or nothing does.
+      const injected = fake.resetReply?.(args);
+      if (injected) return injected;
+      const oldId = String(args.p_old_assignment_id);
+      const newId = String(args.p_new_assignment_id);
+      const old = fake.db.student_room_assignments.find((row) => row.id === oldId);
+      if (!old) {
+        const replacement = fake.db.student_room_assignments.find((row) => row.id === newId);
+        if (replacement) return { data: { assignmentId: newId, replayed: true }, error: null };
+        return { data: null, error: { code: '42501', message: 'TEST_RESET_SESSION_NOT_FOUND' } };
+      }
+      if (old.student_id !== 'syn-test-user-1' || old.is_sandbox !== true) return { data: null, error: { code: '42501', message: 'TEST_RESET_SESSION_NOT_FOUND' } };
+      if (!['assigned', 'in_progress', 'bedside'].includes(String(old.status)) || old.completed_at) {
+        return { data: null, error: { code: '42501', message: 'TEST_RESET_SESSION_NOT_ACTIVE' } };
+      }
+      for (const table of ROW_TABLES) fake.db[table] = (fake.db[table] ?? []).filter((row) => row.assignment_id !== oldId);
+      fake.db.student_room_assignments = fake.db.student_room_assignments.filter((row) => row.id !== oldId);
+      fake.db.student_room_assignments.push({
+        id: newId, student_id: 'syn-test-user-1', room_id: old.room_id, status: 'assigned', is_sandbox: true,
+        created_at: '2026-12-15T12:00:00Z', case_key_version: 'syn-v1', completed_at: null,
+      });
+      return { data: { assignmentId: newId, replayed: false }, error: null };
+    }
     if (name === 'create_test_user_assignment_with_manual_snapshot') {
       if (fake.createFailures > 0) {
         fake.createFailures -= 1;
@@ -150,6 +175,7 @@ const snapshot = () => JSON.stringify(fake.db);
 const card = (room: string) => screen.getByRole('heading', { name: `Room ${room}` }).closest('[class*="shadow-sm"]') as HTMLElement;
 const button = (room: string, name: RegExp) => within(card(room)).getByRole('button', { name });
 const writes = () => fake.calls.filter((call) => call.action !== 'select');
+const resets = () => fake.rpcCalls.filter((call) => call.name === 'reset_test_user_active_session');
 const creates = () => fake.rpcCalls.filter((call) => call.name === 'create_test_user_assignment_with_manual_snapshot');
 const routerFuture = { v7_startTransition: true, v7_relativeSplatPath: true };
 
@@ -168,6 +194,7 @@ beforeEach(() => {
   fake.rowDeleteErrors = {};
   fake.verifyReadError = false;
   fake.createFailures = 0;
+  fake.resetReply = null;
   fake.libraryReply = null;
   fake.libraryCard = { role: 'test_user', available: true, roomId: 4, roomNumber: '101', playback: { covered: 7, total: 7 } };
   fake.navigate.mockReset();
@@ -253,49 +280,111 @@ describe('Test Rooms reset of a COMPLETED session', () => {
   });
 });
 
-describe('Test Rooms reset of an ACTIVE sandbox session', () => {
-  it('clears rows, deletes only this user\'s sandbox assignment, then starts a fresh attempt', async () => {
+describe('Test Rooms reset of an ACTIVE sandbox session (one atomic server call)', () => {
+  it('uses exactly one atomic reset call and makes no client-side row or assignment writes', async () => {
     await renderPage();
     fireEvent.click(button('SYN-2', /Reset session/));
-    await waitFor(() => expect(creates()).toHaveLength(1));
+    await waitFor(() => expect(resets()).toHaveLength(1));
     expect(confirmSpy).toHaveBeenCalledWith(ACTIVE_CONFIRM);
-    const assignmentDelete = writes().find((call) => call.table === 'student_room_assignments');
-    expect(assignmentDelete?.action).toBe('delete');
-    expect(assignmentDelete?.filters).toEqual(expect.arrayContaining([
-      { op: 'eq', column: 'id', value: 'syn-active-2' },
-      { op: 'eq', column: 'student_id', value: T1 },
-      { op: 'eq', column: 'is_sandbox', value: true },
-    ]));
+    const args = resets()[0].args;
+    expect(args.p_old_assignment_id).toBe('syn-active-2');
+    expect(args.p_new_assignment_id).not.toBe('syn-active-2');
+    // The old client sequence (six row deletes, then the assignment delete, then a separate create) is gone.
+    expect(writes()).toEqual([]);
+    expect(creates()).toHaveLength(0);
+    await waitFor(() => expect(fake.db.student_room_assignments.some((row) => row.id === args.p_new_assignment_id)).toBe(true));
     for (const table of ROW_TABLES) {
       expect(fake.db[table].map((row) => row.assignment_id)).toEqual(['syn-completed-1', 'syn-classroom-3', 'syn-t2-5']);
     }
-    expect(fake.db.student_room_assignments.map((row) => row.id)).not.toContain('syn-active-2');
-    const freshId = String(creates()[0].args.p_assignment_id);
-    await waitFor(() => expect(fake.db.student_room_assignments.some((row) => row.id === freshId)).toBe(true));
+    // The fresh session is now the room's session.
+    await waitFor(() => expect(button('SYN-2', /Continue session/)).toBeInTheDocument());
+    fireEvent.click(button('SYN-2', /Continue session/));
+    await waitFor(() => expect(fake.navigate).toHaveBeenCalledWith(`/assignment/${String(args.p_new_assignment_id)}`));
   });
 
-  it('stops at the first row-delete error and never deletes the assignment', async () => {
+  it.each([
+    ['a failure while clearing orders (step 2 of 7)', { code: 'XX000', message: 'ATTEMPT_ORDERS_READ_ONLY (synthetic)' }],
+    ['a failure while creating the replacement', { code: 'XX000', message: 'synthetic create failure' }],
+  ])('%s: the server rolls back, the client reports it, and the original is untouched and still the room session', async (_label, failure) => {
     await renderPage();
-    fake.rowDeleteErrors.medical_orders = { message: 'ATTEMPT_ORDERS_READ_ONLY (synthetic)' };
+    fake.resetReply = () => ({ data: null, error: failure });
+    const before = snapshot();
     fireEvent.click(button('SYN-2', /Reset session/));
-    expect(await screen.findByText(/Reset failed/)).toBeInTheDocument();
-    await waitFor(() => expect(button('SYN-2', /Reset session/)).not.toBeDisabled());
-    expect(writes().some((call) => call.table === 'student_room_assignments')).toBe(false);
-    expect(writes().map((call) => call.table)).not.toContain('vital_signs');
-    expect(fake.db.student_room_assignments.map((row) => row.id)).toContain('syn-active-2');
+    expect(await screen.findByText(/Reset could not be confirmed/)).toBeInTheDocument();
+    expect(snapshot()).toBe(before);
+    expect(writes()).toEqual([]);
     expect(creates()).toHaveLength(0);
+    await waitFor(() => expect(button('SYN-2', /Reset session/)).not.toBeDisabled());
+    expect(button('SYN-2', /Continue session/)).toBeInTheDocument();
   });
 
-  it('a failed create after the reset is retried with the same pending id (one new attempt)', async () => {
+  it('an unconfirmed failure is retried with the SAME ids (a lost response replays, never resets twice)', async () => {
     await renderPage();
-    fake.createFailures = 1;
+    let calls = 0;
+    fake.resetReply = () => (++calls === 1 ? { data: null, error: { message: 'Failed to fetch' } } : null);
     fireEvent.click(button('SYN-2', /Reset session/));
-    expect(await screen.findByText(/a fresh session could not be created/i)).toBeInTheDocument();
-    await waitFor(() => expect(within(card('SYN-2')).getByRole('button', { name: /Start session/ })).toBeInTheDocument());
-    fireEvent.click(within(card('SYN-2')).getByRole('button', { name: /Start session/ }));
-    await waitFor(() => expect(creates()).toHaveLength(2));
-    expect(creates()[1].args.p_assignment_id).toBe(creates()[0].args.p_assignment_id);
-    expect(fake.db.student_room_assignments.filter((row) => row.room_id === 2)).toHaveLength(1);
+    expect(await screen.findByText(/Reset could not be confirmed/)).toBeInTheDocument();
+    await waitFor(() => expect(button('SYN-2', /Reset session/)).not.toBeDisabled());
+    fireEvent.click(button('SYN-2', /Reset session/));
+    await waitFor(() => expect(resets()).toHaveLength(2));
+    expect(resets()[1].args).toEqual(resets()[0].args);
+    await waitFor(() => expect(fake.db.student_room_assignments.filter((row) => row.room_id === 2)).toHaveLength(1));
+    expect(writes()).toEqual([]);
+  });
+
+  it('a definitive server refusal keeps the original and the next attempt uses a new replacement id', async () => {
+    await renderPage();
+    let calls = 0;
+    fake.resetReply = () => (++calls === 1 ? { data: null, error: { code: 'P0001', message: 'MAR_MANUAL_PACKET_NOT_PUBLISHED' } } : null);
+    fireEvent.click(button('SYN-2', /Reset session/));
+    expect(await screen.findByText('Reset could not be done. Your test session was kept unchanged.')).toBeInTheDocument();
+    await waitFor(() => expect(button('SYN-2', /Reset session/)).not.toBeDisabled());
+    fireEvent.click(button('SYN-2', /Reset session/));
+    await waitFor(() => expect(resets()).toHaveLength(2));
+    expect(resets()[1].args.p_new_assignment_id).not.toBe(resets()[0].args.p_new_assignment_id);
+  });
+
+  it('a completion that lands first is refused by the server: nothing is deleted, the session is shown as completed', async () => {
+    await renderPage();
+    // The session is still active when the client re-reads it, then completes before the reset commits.
+    fake.resetReply = () => {
+      Object.assign(fake.db.student_room_assignments[1], { status: 'completed', completed_at: '2026-12-15T09:00:00Z', grade: 'A' });
+      return { data: null, error: { code: '42501', message: 'TEST_RESET_SESSION_NOT_ACTIVE' } };
+    };
+    const rowsBefore = JSON.stringify(ROW_TABLES.map((table) => fake.db[table]));
+    fireEvent.click(button('SYN-2', /Reset session/));
+    expect(await screen.findByText(/completed before the reset could start/)).toBeInTheDocument();
+    expect(JSON.stringify(ROW_TABLES.map((table) => fake.db[table]))).toBe(rowsBefore);
+    expect(fake.db.student_room_assignments.find((row) => row.id === 'syn-active-2')).toMatchObject({ status: 'completed', grade: 'A' });
+    expect(writes()).toEqual([]);
+    expect(creates()).toHaveLength(0);
+    // The page now treats it as completed: Reset starts a fresh attempt instead of anything destructive.
+    await waitFor(() => expect(within(card('SYN-2')).getByText('Completed sessions are kept; Reset starts a new one.')).toBeInTheDocument());
+  });
+
+  it('a readback failure after a committed reset does not strand the page on the deleted session', async () => {
+    await renderPage();
+    fake.resetReply = (args) => {
+      // Commit the reset (as the server would), then make the readback of the new session fail.
+      fake.resetReply = null;
+      fake.db.student_room_assignments = fake.db.student_room_assignments.filter((row) => row.id !== 'syn-active-2');
+      void args;
+      return { data: { assignmentId: 'syn-missing-readback', replayed: false }, error: null };
+    };
+    fireEvent.click(button('SYN-2', /Reset session/));
+    expect(await screen.findByText(/new session could not be read back/)).toBeInTheDocument();
+    expect(within(card('SYN-2')).getByRole('button', { name: /Start session/ })).toBeInTheDocument();
+  });
+
+  it('the Library gate refusing the replacement leaves the active Library session and rows untouched', async () => {
+    Object.assign(fake.db.student_room_assignments[3], { status: 'in_progress', completed_at: null });
+    await renderPage();
+    fake.resetReply = () => ({ data: null, error: { code: '42501', message: 'PRACTICE_PLAYBACK_INCOMPLETE' } });
+    const before = snapshot();
+    fireEvent.click(button('101', /Reset session/));
+    expect(await screen.findByText(/Watch every Learning Library video to the end/)).toBeInTheDocument();
+    expect(snapshot()).toBe(before);
+    expect(writes()).toEqual([]);
   });
 });
 

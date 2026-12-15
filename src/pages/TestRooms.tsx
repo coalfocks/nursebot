@@ -48,16 +48,6 @@ const WRITABLE_TEST_SESSION_STATUSES = ['assigned', 'in_progress', 'bedside'] as
 const isWritableTestSession = (session: Pick<AssignmentSummary, 'status' | 'completed_at'>) =>
   (WRITABLE_TEST_SESSION_STATUSES as readonly string[]).includes(String(session.status ?? '')) && !session.completed_at;
 
-/** Attempt rows cleared by the destructive reset of an ACTIVE sandbox session, in order. */
-const TEST_SESSION_RESET_TABLES = [
-  'lab_results',
-  'medical_orders',
-  'vital_signs',
-  'clinical_notes',
-  'imaging_studies',
-  'chat_messages',
-] as const;
-
 const RESET_ACTIVE_CONFIRM = 'Reset this room? This clears labs, orders, vitals, notes, imaging, and chat for your test session.';
 const RESET_COMPLETED_CONFIRM = 'Start a fresh session? Your completed session, grades, feedback and MAR history stay unchanged.';
 const STATUS_UNCONFIRMED_MESSAGE = 'Could not confirm the session status. Nothing was changed.';
@@ -78,6 +68,9 @@ export default function TestRooms() {
   const pendingAssignmentsRef = useRef<Map<number, AssignmentCreateRow>>(new Map());
   // Pending Library (gated) attempt ids per room: reused on retry so a lost response replays instead of duplicating.
   const pendingLibraryAttemptRef = useRef<Map<number, string>>(new Map());
+  // Pending ACTIVE-session reset per room (old id -> replacement id): a lost response is retried with the same ids so the
+  // server replays instead of resetting twice.
+  const pendingResetRef = useRef<Map<number, { oldId: string; newId: string }>>(new Map());
   // Synchronous per-room lock: a double click or rapid clicks run exactly one reset / fresh start / open.
   const roomActionLockRef = useRef<Set<number>>(new Set());
   const assignmentsRef = useRef<Map<number, AssignmentSummary>>(assignmentsByRoom);
@@ -461,37 +454,44 @@ export default function TestRooms() {
       }
       if (!window.confirm(RESET_ACTIVE_CONFIRM)) return;
 
-      for (const table of TEST_SESSION_RESET_TABLES) {
-        const { error: rowError } = await supabase.from(table).delete().eq('assignment_id', session.id);
-        if (rowError) {
-          console.error(`Failed to reset test session (${table})`, rowError);
-          setError('Reset failed. Your test session was kept; please try again.');
-          return;
+      // ONE atomic server call: locks this ACTIVE sandbox session, clears its rows, removes it and creates the replacement
+      // in a single transaction. Any failure (a step, the replacement, the Library gate, a completion that landed first)
+      // rolls everything back, so the original session and its rows are exactly as they were.
+      const pending = pendingResetRef.current.get(roomId);
+      const ids = pending && pending.oldId === session.id ? pending : { oldId: session.id, newId: crypto.randomUUID() };
+      pendingResetRef.current.set(roomId, ids);
+      const { data: reset, error: resetError } = await callGeneratedRpc('reset_test_user_active_session', {
+        p_old_assignment_id: ids.oldId,
+        p_new_assignment_id: ids.newId,
+      });
+      if (resetError) {
+        console.error('Failed to reset test session', resetError);
+        const message = resetError.message ?? '';
+        const definitive = /TEST_RESET_|PRACTICE_|MAR_/.test(message);
+        if (definitive) pendingResetRef.current.delete(roomId);
+        if (/TEST_RESET_SESSION_NOT_ACTIVE/.test(message)) {
+          // Completed while the reset was starting: the server refused and changed nothing. Show its real state.
+          const current = await readSandboxSession(session.id);
+          if (current) setRoomSession(roomId, current);
+          setError('This session was completed before the reset could start, so it was kept unchanged. Click Reset again to start a fresh session.');
+        } else if (/PRACTICE_PLAYBACK_INCOMPLETE/.test(message)) {
+          setError(`${PRACTICE_LOCKED_MESSAGE} Nothing was changed.`);
+        } else if (definitive) {
+          setError('Reset could not be done. Your test session was kept unchanged.');
+        } else {
+          setError('Reset could not be confirmed. Your test session is unchanged unless it went through; click Reset again to retry safely.');
         }
-      }
-
-      const { data: removed, error: deleteError } = await supabase
-        .from('student_room_assignments')
-        .delete()
-        .eq('id', session.id)
-        .eq('student_id', user.id)
-        .eq('is_sandbox', true)
-        .in('status', [...WRITABLE_TEST_SESSION_STATUSES])
-        .is('completed_at', null)
-        .select('id');
-
-      if (deleteError || !Array.isArray(removed) || removed.length !== 1) {
-        console.error('Failed to remove old test session', deleteError ?? 'no active sandbox row matched');
-        setError('Reset failed. Your test session was kept; please try again.');
         return;
       }
-
-      setRoomSession(roomId, null);
-      const newAssignment = await ensureTestAssignment(roomId, true);
-      if (!newAssignment) {
-        console.error('Failed to create fresh test session');
-        setError('The old test session was cleared, but a fresh session could not be created. Click "Start session" to retry.');
+      pendingResetRef.current.delete(roomId);
+      const replacementId = String((reset as { assignmentId?: unknown } | null)?.assignmentId ?? ids.newId);
+      const fresh = await readSandboxSession(replacementId);
+      if (!fresh || fresh.room_id !== roomId) {
+        setRoomSession(roomId, null);
+        setError('The reset went through, but the new session could not be read back. Reload this page to see it.');
+        return;
       }
+      setRoomSession(roomId, fresh);
     } catch (err) {
       console.error('Failed to reset test session', err);
       setError('Reset failed. Please try again.');

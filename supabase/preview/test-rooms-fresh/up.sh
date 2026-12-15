@@ -7,6 +7,7 @@
 #   20261214213000, 20261214230000, 20261215020000 (PR 93 prerequisites of the PR 95 guard),
 #   20261209200000, 20261209230000, 20261210200000 + Room 101 card script (Learning Library seven-video gate),
 #   PR 95 guard 20261215050000 / 060000 / 070000 read from origin/fix/emr-admin-school-scope at $PR95_SHA,
+#   PR 96's own 20261215160000_test_room_atomic_active_reset (atomic reset of an active session),
 #   seed.sql (synthetic T1/T2 sessions).
 # Writes synthetic accounts/keys to $B (mode 600). Re-running keeps existing secrets and an existing DB.
 set -euo pipefail
@@ -59,6 +60,7 @@ SQL
   for f in 20261215050000_attempt_orders_write_scope 20261215060000_attempt_orders_patient_room_scope 20261215070000_attempt_lab_source_order_scope; do
     echo "apply PR95 $f @ $PR95_SHA"; git -C "$R" show "$PR95_SHA:supabase/migrations/$f.sql" | run -1 > /dev/null
   done
+  echo "apply PR 96 20261215160000_test_room_atomic_active_reset"; run -1 < "$M/20261215160000_test_room_atomic_active_reset.sql" > /dev/null
   run -1 < "$H/seed.sql" > /dev/null
   # Room 101 (id 9605) as the Learning Library card room (same row the repo's enable script writes; that script also
   # insists on the production school name, which the synthetic school does not have).

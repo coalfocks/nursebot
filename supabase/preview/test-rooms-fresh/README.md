@@ -1,6 +1,6 @@
 # p96tr: isolated Test Rooms "Reset" preview (PR 96)
 
-PREVIEW ONLY. Synthetic data. Never points at a shared or production database. Nothing here is a migration.
+PREVIEW ONLY. Synthetic data. Never points at a shared or production database. Nothing in THIS folder is a migration (the PR's one migration, `20261215160000_test_room_atomic_active_reset`, lives in supabase/migrations and is applied here, in the preview DB only).
 
 | piece | where |
 |---|---|
@@ -23,3 +23,5 @@ The fix run changes data (new attempts, active session C reset): rebuild the DB 
 
 Tear down: `tailscale funnel --https=443 --set-path=/p96tr off; systemctl --user stop p96tr-front p96tr-gateway;
 docker rm -f p96tr-rest p96tr-db; docker network rm p96trnet; rm -rf ~/p96tr-backend`.
+
+`atomic-reset-tests.sql`: SQL checks for `reset_test_user_active_session` (per-step failure injection, completed/other-user/classroom/Library-gate refusals, replay). Run it against a DISPOSABLE copy of the preview DB only (`createdb` + `pg_dump | psql`); it rolls back and writes nothing. Output is NOTICE lines `RESULT|PASS|FAIL|name|detail`.
