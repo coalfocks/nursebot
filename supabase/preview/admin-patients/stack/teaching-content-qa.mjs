@@ -19,7 +19,7 @@ const results = [];
 const check = (name, ok, detail = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` [${detail}]` : ''}`);
 const info = (name, detail = '') => results.push(`INFO ${name}${detail ? ` [${detail}]` : ''}`);
 const sql = (q) => execFileSync('docker', ['exec', 'adm-db', 'psql', '-X', '-qAt', '-U', 'postgres', '-c', q], { encoding: 'utf8' }).trim();
-const T = (id) => `16160000-0000-4000-8000-0000000${id}`;
+const T = (id) => `16160000-0000-4000-8000-${id.padStart(12, '0')}`;
 const r1 = Number(sql(`select id from public.rooms where room_number = 'A-LOCAL-1'`));
 const r2 = Number(sql(`select id from public.rooms where room_number = 'A-AUTH-2'`));
 const p1 = sql(`select patient_id from public.rooms where id = ${r1}`), p2 = sql(`select patient_id from public.rooms where id = ${r2}`);
