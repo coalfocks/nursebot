@@ -102,10 +102,22 @@ const baselineEditFormFor = (patient: Patient | null): BaselineEditForm => ({
 const defaultBaselineLabTimestamp = (hours: number) => new Date(Date.now() - hours * 60 * 60 * 1000).toISOString().slice(0, 16);
 const ASSIGNMENT_LINK_DENIED_MESSAGE = 'This assignment is not authorized for the requested room and patient.';
 const LEARNER_LINK_DENIED_MESSAGE = 'This patient or room is not authorized for your assignment.';
+/**
+ * A listed chart that owns this exact room: its resolved single room, or one of its stage choices (L&D A-C).
+ * `ids` (school admins) additionally requires the chart to be in the authorized directory. Never matches a patient
+ * named by a different patientId param.
+ */
+const listedRoomMatch = (list: Patient[], roomId: number, patientId: string | null, ids: ReadonlySet<string> | null): Patient | null => {
+  const matches = list.filter((p) => (!patientId || p.id === patientId) && (!ids || ids.has(p.id)) && (p.roomId === roomId || p.roomChoices?.some((c) => c.id === roomId)));
+  if (matches.length !== 1) return null;
+  const chart = matches[0];
+  const choice = chart.roomChoices?.find((c) => c.id === roomId);
+  return choice ? { ...chart, roomId, room: choice.label } : chart;
+};
 
 export default function EmrDashboard() {
   const { profile, user, activeSchoolId } = useAuthStore();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const showAdminLayout = useMemo(() => hasAdminAccess(profile), [profile]);
   // Admin EMR list/search/open use the same server-authorized directory as Admin > Patients (see emrChartScope.ts).
   const directoryScope = useMemo(() => emrDirectoryScope(profile, activeSchoolId), [profile, activeSchoolId]);
@@ -127,13 +139,32 @@ export default function EmrDashboard() {
   // (or re-run later) for the same context: the last explicit selection wins. A new link/context = new epoch.
   const sidebarPickEpochRef = useRef<string | null>(null);
   const isLinkSuperseded = useCallback(() => sidebarPickEpochRef.current === chartEpochRef.current, [chartEpochRef]);
+  // Admins: the address IS the selection. A sidebar pick or stage choice pushes patientId (+ roomId when the chart has an
+  // exact room; assignmentId and any previous roomId are dropped, `tab` is kept). The new address starts a new chart
+  // context, which resolves it against the server-authorized directory like any direct link - so header, orders,
+  // refresh, Back and Forward can never disagree. Learners and assignment links keep the in-page selection.
   const pickChartFromSidebar = useCallback(
     (patient: Patient) => {
+      const sameChart = selectedPatient?.id === patient.id && (selectedPatient.roomId ?? null) === (patient.roomId ?? null);
+      if (showAdminLayout && !sameChart) {
+        const next = new URLSearchParams();
+        const tab = searchParams.get('tab');
+        if (tab) next.set('tab', tab);
+        next.set('patientId', patient.id);
+        if (patient.roomId) next.set('roomId', String(patient.roomId));
+        if (next.toString() !== searchParams.toString()) {
+          setSearchParams(next);
+          return;
+        }
+      }
       sidebarPickEpochRef.current = chartEpochRef.current;
       setSelectedPatient(patient);
     },
-    [chartEpochRef, setSelectedPatient],
+    [chartEpochRef, searchParams, selectedPatient, setSearchParams, setSelectedPatient, showAdminLayout],
   );
+  // The last directory list loaded for THIS account/scope: shown (only) while the next address re-reads the directory,
+  // so a pick does not blank the sidebar. Never shown for another account or school scope.
+  const lastDirectoryListRef = useRef<{ key: string; list: Patient[] } | null>(null);
   const [labsRefreshToken, setLabsRefreshToken] = useState(0);
   // Overview vitals carry the chart isolation key they were read under (same key as the flowsheet).
   const [overviewVitalsState, setOverviewVitals] = useState<{ key: string; vital: VitalSigns | null } | null>(null);
@@ -266,6 +297,8 @@ export default function EmrDashboard() {
   }, [selectedPatient?.weightKg, selectedPatient?.gender]);
 
   const isAdminViewer = hasAdminAccess(profile);
+  const sidebarPatients =
+    patients === NO_PATIENTS && isAdminViewer && lastDirectoryListRef.current?.key === directoryKey ? lastDirectoryListRef.current.list : patients;
   const linkRejectedMessage = !isAdminViewer
     ? LEARNER_LINK_DENIED_MESSAGE
     : canOpenChartOutsideDirectory(profile)
@@ -331,6 +364,8 @@ export default function EmrDashboard() {
       if (isAdminViewer) {
         let data: Patient[];
         try {
+          // Every address change (pick, Back, Forward, refresh) is a new chart context and re-reads the authorized
+          // directory, so access is revalidated each time.
           data =
             directoryScope.kind === 'school'
               ? await emrApi.listPatientDirectory(directoryScope.schoolId)
@@ -348,6 +383,7 @@ export default function EmrDashboard() {
         }
         if (stale()) return;
         setTestAssignmentError((prev) => (prev === EMR_DIRECTORY_UNAVAILABLE_MESSAGE ? null : prev));
+        lastDirectoryListRef.current = { key: directoryKey, list: data };
         setPatients(data);
         setDirectory({ ids: directoryScope.kind === 'all' ? null : new Set(data.map((p) => p.id)) });
         if (!data.length) setSelectedPatient(null);
@@ -421,6 +457,12 @@ export default function EmrDashboard() {
         else deny(EMR_CHART_NOT_AVAILABLE_MESSAGE);
         return;
       }
+      // A room the authorized directory itself resolved (single link or one of a shared chart's stages) opens locally.
+      const fromDirectory = listedRoomMatch(patients, roomIdParam, patientIdParam, ids);
+      if (fromDirectory) {
+        open(fromDirectory);
+        return;
+      }
       void (async () => {
         try {
           const room = directoryScope.kind === 'school' ? await emrApi.getRoomScope(roomIdParam) : null;
@@ -450,6 +492,13 @@ export default function EmrDashboard() {
     }
 
     // Super Admin: full access by direct link, but room and patient must still name the same chart.
+    if (roomIdParam !== null) {
+      const fromList = listedRoomMatch(patients, roomIdParam, patientIdParam, null);
+      if (fromList) {
+        open(fromList);
+        return;
+      }
+    }
     if (roomIdParam === null) {
       const listed = patients.filter((p) => p.id === patientIdParam);
       if (listed.length === 1) {
@@ -956,7 +1005,7 @@ export default function EmrDashboard() {
 
   const content = selectedPatient ? (
     <div className="medical-grid" style={{ minHeight: showAdminLayout ? 'calc(100vh - 64px)' : undefined }}>
-      <PatientSidebar key={chartEpoch} selectedPatient={selectedPatient} onPatientSelect={pickChartFromSidebar} patients={patients} />
+      <PatientSidebar key={directoryKey} selectedPatient={selectedPatient} onPatientSelect={pickChartFromSidebar} patients={sidebarPatients} />
 
       {/* Keyed by the per-chart scope: a chart change remounts the whole chart body (tab components' local drafts,
           edit modes and dialogs) in the same commit that shows the next chart. */}
@@ -1847,7 +1896,7 @@ export default function EmrDashboard() {
     </div>
   ) : (
     <div className="medical-grid" style={{ minHeight: showAdminLayout ? 'calc(100vh - 64px)' : undefined }}>
-      <PatientSidebar key={chartEpoch} selectedPatient={selectedPatient} onPatientSelect={pickChartFromSidebar} patients={patients} />
+      <PatientSidebar key={directoryKey} selectedPatient={selectedPatient} onPatientSelect={pickChartFromSidebar} patients={sidebarPatients} />
       <div className="main-content flex items-center justify-center">
         <div className="text-center">
           <User className="h-16 w-16 text-muted-foreground mx-auto mb-4" />

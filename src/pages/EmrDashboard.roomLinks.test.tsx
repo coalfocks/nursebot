@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import type { Patient } from '../features/emr/lib/types';
 
 const { api, auth } = vi.hoisted(() => ({
@@ -200,5 +200,161 @@ describe('shared L&D charts: explicit stage choices (04 and 05, A-C)', () => {
     render(ui('/emr'));
     await waitFor(() => expect(listed()).toEqual(['p201']));
     expect(screen.queryByTestId('emr-stage-choices')).not.toBeInTheDocument();
+  });
+});
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Address = selection: sidebar picks and stage choices update the address; refresh, Back and Forward reopen the same chart.
+// ---------------------------------------------------------------------------------------------------------------------
+function NavHarness() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  return (
+    <div>
+      <span data-testid="loc">{location.search}</span>
+      <button onClick={() => navigate(-1)}>nav-back</button>
+      <button onClick={() => navigate(1)}>nav-forward</button>
+      <button onClick={() => navigate('/emr?patientId=forbidden-chart')}>nav-forbidden</button>
+    </div>
+  );
+}
+const navUi = (url: string) => (<MemoryRouter initialEntries={[url]}><NavHarness /><EmrDashboard /></MemoryRouter>);
+const loc = () => new URLSearchParams(screen.getByTestId('loc').textContent ?? '');
+const pickListed = (id: string) => fireEvent.click(screen.getAllByTestId('emr-patient-item').find((el) => el.getAttribute('data-patient-id') === id)!);
+const header = () => screen.getByTestId('emr-patient-header');
+const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+const expectChart = async (headerText: string, room: string) => {
+  await waitFor(() => expect(header()).toHaveTextContent(headerText));
+  await openOrdersTab();
+  expect(probe()).toHaveAttribute('data-room', room);
+  expect(probe()).toHaveAttribute('data-assignment', 'none');
+  expect(probe()).toHaveAttribute('data-writable', 'false');
+};
+
+describe('address, header and orders stay in sync (school admin)', () => {
+  it('direct link to L&D 04 B, choose 201 in the sidebar: address, header and orders all say 201; refresh reopens 201 (not 04 B)', async () => {
+    signIn('school_admin', SA);
+    const view = render(navUi('/emr?roomId=4402'));
+    await waitFor(() => expect(header()).toHaveTextContent('Room L&D 04 B'));
+    pickListed('p201');
+    await expectChart('Room 201', '201');
+    expect(loc().get('patientId')).toBe('p201');
+    expect(loc().get('roomId')).toBe('201');
+    const address = screen.getByTestId('loc').textContent ?? '';
+    view.unmount(); // refresh
+    render(navUi(`/emr${address}`));
+    await expectChart('Room 201', '201');
+    expect(screen.queryByTestId('emr-stage-choices')).not.toBeInTheDocument();
+  });
+
+  it.each([['A', 4401], ['B', 4402], ['C', 4403]])('choosing stage %s of L&D 04 updates the address; refresh reopens that stage', async (st, roomId) => {
+    signIn('school_admin', SA);
+    const view = render(navUi('/emr?roomId=4402'));
+    await waitFor(() => expect(header()).toHaveTextContent('Room L&D 04 B'));
+    if (st !== 'B') {
+      click(`L&D 04 ${st}`);
+      await expectChart(`Room L&D 04 ${st}`, String(roomId));
+    }
+    await waitFor(() => expect(loc().get('roomId')).toBe(String(roomId)));
+    if (st !== 'B') expect(loc().get('patientId')).toBe('pld04'); // B is the opening link itself: nothing to rewrite
+    const address = screen.getByTestId('loc').textContent ?? '';
+    view.unmount();
+    render(navUi(`/emr${address}`));
+    await expectChart(`Room L&D 04 ${st}`, String(roomId));
+    expect(screen.getByRole('button', { name: `L&D 04 ${st}` })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('an unlinked chart: the address drops the old room and reopens the unlinked chart after refresh', async () => {
+    signIn('school_admin', SA);
+    const view = render(navUi('/emr?roomId=4402'));
+    await waitFor(() => expect(header()).toHaveTextContent('Room L&D 04 B'));
+    pickListed('punlinked');
+    await expectChart('Room Synthetic Service', 'none');
+    expect(loc().get('patientId')).toBe('punlinked');
+    expect(loc().has('roomId')).toBe(false);
+    const address = screen.getByTestId('loc').textContent ?? '';
+    view.unmount();
+    render(navUi(`/emr${address}`));
+    await expectChart('Room Synthetic Service', 'none');
+  });
+
+  it('Back and Forward walk the picks: 04 B -> 201 -> unlinked -> back -> back -> forward', async () => {
+    signIn('school_admin', SA);
+    render(navUi('/emr?roomId=4402'));
+    await waitFor(() => expect(header()).toHaveTextContent('Room L&D 04 B'));
+    pickListed('p201');
+    await expectChart('Room 201', '201');
+    pickListed('punlinked');
+    await expectChart('Room Synthetic Service', 'none');
+    fireEvent.click(screen.getByRole('button', { name: 'nav-back' }));
+    await expectChart('Room 201', '201');
+    fireEvent.click(screen.getByRole('button', { name: 'nav-back' }));
+    await expectChart('Room L&D 04 B', '4402');
+    fireEvent.click(screen.getByRole('button', { name: 'nav-forward' }));
+    await expectChart('Room 201', '201');
+  });
+
+  it('keeps the tab and drops a previous assignment; re-clicking the open chart does not navigate', async () => {
+    signIn('school_admin', SA);
+    render(navUi('/emr?roomId=4402&tab=orders'));
+    await waitFor(() => expect(header()).toHaveTextContent('Room L&D 04 B'));
+    pickListed('p201');
+    await waitFor(() => expect(loc().get('patientId')).toBe('p201'));
+    expect(loc().get('tab')).toBe('orders');
+    expect(loc().has('assignmentId')).toBe(false);
+    const before = screen.getByTestId('loc').textContent;
+    pickListed('p201');
+    expect(screen.getByTestId('loc').textContent).toBe(before);
+  });
+
+  it('every address change revalidates access: Back/Forward onto a chart outside the directory is refused, then Back reopens the last chart', async () => {
+    signIn('school_admin', SA);
+    render(navUi('/emr?roomId=4402'));
+    await waitFor(() => expect(header()).toHaveTextContent('Room L&D 04 B'));
+    pickListed('p201');
+    await expectChart('Room 201', '201');
+    fireEvent.click(screen.getByRole('button', { name: 'nav-forbidden' }));
+    await waitFor(() => expect(screen.getByTestId('emr-open-message')).toHaveTextContent('This chart is not available for your school'));
+    expect(screen.queryByTestId('emr-patient-header')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'nav-back' }));
+    await expectChart('Room 201', '201');
+    expect(api.listPatientDirectory.mock.calls.length).toBeGreaterThanOrEqual(3); // re-read on each change
+  });
+
+  it('the sidebar keeps its search text and list across picks', async () => {
+    signIn('school_admin', SA);
+    render(navUi('/emr'));
+    await waitFor(() => expect(listed()).toHaveLength(5));
+    search('l&d');
+    expect(listed()).toEqual(['pld04', 'pld05']);
+    pickListed('pld05');
+    await waitFor(() => expect(loc().get('patientId')).toBe('pld05'));
+    await waitFor(() => expect(header()).toHaveTextContent('L&D 05 A / L&D 05 B / L&D 05 C'));
+    expect(screen.getByPlaceholderText('Search patients...')).toHaveValue('l&d');
+    expect(listed()).toEqual(['pld04', 'pld05']);
+  });
+
+  it('Super Admin picks update the address the same way', async () => {
+    signIn('super_admin', null);
+    render(navUi('/emr?roomId=4402'));
+    await waitFor(() => expect(header()).toHaveTextContent('Room L&D 04 B'));
+    pickListed('p205');
+    await waitFor(() => expect(header()).toHaveTextContent('Room 205'));
+    expect(loc().get('patientId')).toBe('p205');
+    expect(loc().get('roomId')).toBe('205');
+  });
+});
+
+describe('learners keep their own navigation', () => {
+  it('a learner picking another assigned chart switches charts without changing the address', async () => {
+    signIn('student', SA, 'learner-1');
+    api.listPatientsForStudent.mockResolvedValue([P201, P205]);
+    render(navUi('/emr'));
+    await waitFor(() => expect(listed()).toEqual(['p201', 'p205']));
+    const before = screen.getByTestId('loc').textContent;
+    pickListed('p205');
+    await waitFor(() => expect(header()).toHaveTextContent('Room 205'));
+    expect(screen.getByTestId('loc').textContent).toBe(before);
   });
 });
