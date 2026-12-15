@@ -85,6 +85,8 @@ const NO_PATIENTS: Patient[] = [];
 // Per-chart UI state empties (module constants: useEpochState needs referentially stable empties).
 const NO_LABS: LabResult[] = [];
 const NO_ORDERS: MedicalOrder[] = [];
+type MedsState = { status: 'loading' | 'error' | 'ready'; incomplete: string | null };
+const MEDS_LOADING: MedsState = { status: 'loading', incomplete: null };
 const NO_SECTIONS: CustomOverviewSection[] = [];
 const NO_SECTION_ERRORS: Record<string, string> = {};
 const NO_UPLOADS: Record<string, { uploading: boolean; error?: string }> = {};
@@ -221,6 +223,9 @@ export default function EmrDashboard() {
   const { epoch: chartDraftKey, epochRef: chartDraftRef, capture: captureChartDraft, isCurrent: isCurrentChartDraft } = chartDraftScope;
   const [sandboxLabs, setSandboxLabs] = useEpochState(chartDraftRef, chartDraftKey, NO_LABS);
   const [medicationOrders, setMedicationOrders] = useEpochState(chartDraftRef, chartDraftKey, NO_ORDERS);
+  // Overview "Active Medications": loading / error (retry) / ready (confirmed, possibly empty); `incomplete` = earlier stages of a
+  // multi-stage sequence could not be fully read. Per chart (resets with it); only the newest response for this chart applies.
+  const [medsState, setMedsState] = useEpochState<MedsState>(chartDraftRef, chartDraftKey, MEDS_LOADING);
   const [isEditingCustomSections, setIsEditingCustomSections] = useEpochState(chartDraftRef, chartDraftKey, false);
   const [customSectionDraft, setCustomSectionDraft] = useEpochState(chartDraftRef, chartDraftKey, NO_SECTIONS);
   const [customSectionErrors, setCustomSectionErrors] = useEpochState(chartDraftRef, chartDraftKey, NO_SECTION_ERRORS);
@@ -545,7 +550,6 @@ export default function EmrDashboard() {
 
     const request = capturePatientRequest();
     setRoomMeta(null);
-    setMedicationOrders([]);
     setBaselineEditForm({
       firstName: selectedPatient.firstName,
       lastName: selectedPatient.lastName,
@@ -583,12 +587,47 @@ export default function EmrDashboard() {
           setBaselineEditForm((prev) => ({ ...prev, roomNumber: data.room_number }));
         }
       }
-      const orders = await emrApi.listOrders(selectedPatient.id, effectiveAssignmentId, selectedPatient.roomId ?? null);
-      if (!isCurrentPatientRequest(request)) return;
-      const meds = orders.filter((order) => order.category === 'Medication' && order.status === 'Active');
-      setMedicationOrders(meds);
     })();
-  }, [selectedPatient, effectiveAssignmentId, capturePatientRequest, isCurrentPatientRequest, setBaselineEditForm, setMedicationOrders, setRoomMeta]);
+  }, [selectedPatient, effectiveAssignmentId, capturePatientRequest, isCurrentPatientRequest, setBaselineEditForm, setRoomMeta]);
+
+  // Active medications: read on opening a chart and again EVERY time Overview is shown (a medication discontinued in Orders
+  // must not linger). A pending or failed read is never "No active medications recorded"; a late response from another chart,
+  // or from before a local change, is discarded (and re-read).
+  const medsLoadSeq = useRef(0);
+  const medsMutations = useRef(0);
+  const loadMedications = useCallback(async (): Promise<void> => {
+    if (!selectedPatient) return;
+    const request = capturePatientRequest();
+    const seq = ++medsLoadSeq.current;
+    const mutationsAtStart = medsMutations.current;
+    setMedsState(MEDS_LOADING);
+    let unavailable = false;
+    let incomplete: string | null = null;
+    try {
+      const orders = await emrApi.listOrders(
+        selectedPatient.id,
+        effectiveAssignmentId,
+        selectedPatient.roomId ?? null,
+        () => { unavailable = true; },
+        educatorAccess ? (reason) => { incomplete = reason; } : undefined,
+      );
+      if (!isCurrentPatientRequest(request) || seq !== medsLoadSeq.current) return; // another chart / a newer read
+      if (unavailable || !Array.isArray(orders)) throw new Error('Orders were unavailable.');
+      if (mutationsAtStart !== medsMutations.current) { void loadMedications(); return; } // raced a local change: read again
+      setMedicationOrders(orders.filter((order) => order.category === 'Medication' && order.status === 'Active'));
+      setMedsState({ status: 'ready', incomplete });
+    } catch (error) {
+      if (!isCurrentPatientRequest(request) || seq !== medsLoadSeq.current) return;
+      console.error('Could not load active medications', error);
+      setMedsState({ status: 'error', incomplete: null });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedPatient?.id, selectedPatient?.roomId, effectiveAssignmentId, educatorAccess, capturePatientRequest, isCurrentPatientRequest]);
+  useEffect(() => {
+    if (!selectedPatient || activeTab !== 'overview') return;
+    void loadMedications();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedPatient?.id, selectedPatient?.roomId, effectiveAssignmentId, activeTab]);
 
   const selectedPatientId = selectedPatient?.id ?? null;
   const selectedRoomId = selectedPatient?.roomId ?? null;
@@ -1344,7 +1383,14 @@ export default function EmrDashboard() {
                     </CardTitle>
                   </CardHeader>
                   <CardContent>
-                    {medicationOrders.length ? (
+                    {medsState.status === 'loading' ? (
+                      <p className="text-sm text-muted-foreground" role="status" data-testid="meds-loading">Loading medications…</p>
+                    ) : medsState.status === 'error' ? (
+                      <div role="alert" data-testid="meds-error" className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                        <span>Active medications could not be loaded — saved medications may exist.</span>
+                        <Button size="sm" variant="outline" onClick={() => void loadMedications()}>Retry</Button>
+                      </div>
+                    ) : medicationOrders.length ? (
                       <div className="space-y-3">
                         {medicationOrders.map((order) => (
                           <div key={order.id} className="text-sm">
@@ -1367,6 +1413,12 @@ export default function EmrDashboard() {
                       </div>
                     ) : (
                       <p className="text-sm text-muted-foreground">No active medications recorded.</p>
+                    )}
+                    {medsState.status === 'ready' && medsState.incomplete && (
+                      <div role="alert" data-testid="meds-history-incomplete" className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                        <span>Earlier stage history could not be fully read ({medsState.incomplete}). Medications from earlier stages may be missing.</span>
+                        <Button size="sm" variant="outline" onClick={() => void loadMedications()}>Retry</Button>
+                      </div>
                     )}
                   </CardContent>
                 </Card>
@@ -2167,6 +2219,7 @@ export default function EmrDashboard() {
                     alert('Could not save medication. Please try again.');
                     return;
                   }
+                  medsMutations.current += 1;
                   setMedicationOrders((prev) => [savedOrder, ...prev.filter((order) => order.id !== newOrder.id)]);
                   setShowMedModal(false);
                   setMedForm({ name: '', dose: '', route: '', frequency: '', priority: 'Routine' });

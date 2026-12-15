@@ -236,3 +236,48 @@ describe('read-only school admin and completed views', () => {
     expect(writes()).toBe(0);
   });
 });
+
+
+describe('incomplete stage history is flagged with a retry (staff only)', () => {
+  const medB = order({ id: 'ob', orderName: 'Synthetic Med B', category: 'Medication', roomId: 4402 });
+  const medC = order({ id: 'oc', orderName: 'Synthetic Med C', category: 'Medication', roomId: 4403 });
+  const medA = order({ id: 'oa', orderName: 'Synthetic Med A', category: 'Medication', roomId: 4401 });
+  const withIssue = (list: MedicalOrder[], reason: string) => (_p: string, _a?: string, _r?: number | null, _e?: (m: string) => void, onIncomplete?: (r: string) => void) => { onIncomplete?.(reason); return Promise.resolve(list); };
+
+  it('staff: B and C listed, the history flagged incomplete with Reload; a complete re-read shows A/B/C and clears the flag', async () => {
+    auth.profile = roles.adminOwning;
+    api.listOrders.mockImplementationOnce(withIssue([medB, medC], 'a stage of this sequence was not found') as never).mockImplementation(okList([medA, medB, medC]));
+    render(ui({ profile: roles.adminOwning, assignmentId: undefined, attempt: 'read_only' }));
+    expect(await screen.findByTestId('orders-history-incomplete')).toHaveTextContent(/could not be fully read.*not found/i);
+    expect(screen.getAllByText(/history incomplete/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Synthetic Med B').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Synthetic Med A')).not.toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /reload orders/i })); });
+    await settle();
+    await waitFor(() => expect(screen.queryByTestId('orders-history-incomplete')).not.toBeInTheDocument());
+    for (const name of ['Synthetic Med A', 'Synthetic Med B', 'Synthetic Med C']) expect(screen.getAllByText(name).length).toBeGreaterThan(0);
+    expect(writes()).toBe(0);
+  });
+
+  it('a loop is flagged the same way', async () => {
+    auth.profile = roles.adminOwning;
+    api.listOrders.mockImplementation(withIssue([medB, medC], 'the stage sequence loops back on itself') as never);
+    render(ui({ profile: roles.adminOwning, assignmentId: undefined, attempt: 'read_only' }));
+    expect(await screen.findByTestId('orders-history-incomplete')).toHaveTextContent(/loops back/i);
+  });
+
+  it('a valid A/B/C carryover shows all three with no flag', async () => {
+    auth.profile = roles.adminOwning;
+    api.listOrders.mockImplementation(okList([medA, medB, medC]));
+    render(ui({ profile: roles.adminOwning, assignmentId: undefined, attempt: 'read_only' }));
+    expect((await screen.findAllByText('Synthetic Med A')).length).toBeGreaterThan(0);
+    expect(screen.queryByTestId('orders-history-incomplete')).not.toBeInTheDocument();
+  });
+
+  it('learners do not ask for the staff stage-history check (their earlier stages follow the assignment chain)', async () => {
+    api.listOrders.mockImplementation(okList([]));
+    render(ui(learnerActive));
+    await waitFor(() => expect(api.listOrders).toHaveBeenCalled());
+    expect(api.listOrders.mock.calls[0][4]).toBeUndefined();
+  });
+});

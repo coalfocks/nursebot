@@ -192,11 +192,15 @@ const imagingOrderMatchesStudy = (orderName: string, studyName: string) => {
   return Boolean(modality);
 };
 
-const getRoomLineage = async (roomId?: number | null, strict = false): Promise<RoomLineage | null> => {
-  if (!roomId) return null;
+// The stage sequence of a room (this room, then the room it continues from, ...). `issue` says when the walk could not be
+// completed - a room row that could not be read or does not exist, or a sequence that loops back on itself - because the
+// earlier stages' records would then be silently missing from the lineage.
+const resolveRoomLineage = async (roomId?: number | null, strict = false): Promise<{ lineage: RoomLineage | null; issue: string | null }> => {
+  if (!roomId) return { lineage: null, issue: null };
   const visited = new Set<number>();
   const lineage: number[] = [];
   let current: number | null | undefined = roomId;
+  let issue: string | null = null;
 
   while (current && !visited.has(current)) {
     visited.add(current);
@@ -210,13 +214,25 @@ const getRoomLineage = async (roomId?: number | null, strict = false): Promise<R
       console.error('Error fetching room continuity', error);
       // A partial lineage would silently hide the orders of earlier stages: strict callers treat it as unavailable.
       if (strict) throw new OrdersLoadError('Could not read the room continuity needed to list orders.', error);
+      issue = 'a stage of this sequence could not be read';
       break;
     }
-    current = data?.continues_from ?? null;
+    if (!data) {
+      issue = 'a stage of this sequence was not found';
+      break;
+    }
+    const next: number | null = data.continues_from ?? null;
+    if (next && visited.has(next)) {
+      issue = 'the stage sequence loops back on itself';
+      break;
+    }
+    current = next;
   }
 
-  return lineage;
+  return { lineage, issue };
 };
+const getRoomLineage = async (roomId?: number | null, strict = false): Promise<RoomLineage | null> =>
+  (await resolveRoomLineage(roomId, strict)).lineage;
 
 const mapPatient = (
   row: Database['public']['Tables']['patients']['Row'],
@@ -1486,11 +1502,21 @@ export const emrApi = {
   // With `onError` the caller is told when the list is UNAVAILABLE (query error, null/non-array data, or a room-continuity
   // read that failed so earlier stages might be missing): it must then not treat the returned [] as "no orders".
   // Without `onError` the historical lenient behavior is unchanged for the other callers.
-  async listOrders(patientId: string, assignmentId?: string, roomId?: number | null, onError?: (message: string) => void): Promise<MedicalOrder[]> {
+  // `onIncomplete` (optional) is told when the list is returned but earlier stages of a multi-stage sequence could not be fully
+  // read (a missing stage row, a loop): the orders of those stages may be absent, so the caller must flag the history.
+  async listOrders(
+    patientId: string,
+    assignmentId?: string,
+    roomId?: number | null,
+    onError?: (message: string) => void,
+    onIncomplete?: (reason: string) => void,
+  ): Promise<MedicalOrder[]> {
     const unavailable = 'Unable to load saved medical orders. Refresh the chart and try again.';
     let targetRooms: RoomLineage | null;
     try {
-      targetRooms = await getRoomLineage(roomId, Boolean(onError));
+      const resolved = await resolveRoomLineage(roomId, Boolean(onError));
+      targetRooms = resolved.lineage;
+      if (resolved.issue) onIncomplete?.(resolved.issue);
     } catch (lineageError) {
       console.error('Error fetching order room continuity', lineageError);
       onError?.(unavailable);

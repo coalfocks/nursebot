@@ -112,6 +112,8 @@ export function OrdersManagement({
   // a new identity starts empty and loading. Only the newest response for the current identity is applied, and a
   // response that raced a local change (placed/edited/deleted order, lab status) is discarded and re-read.
   const [ordersLoad, setOrdersLoad] = useState<OrdersLoadState>('loading');
+  // Earlier stages of a multi-stage sequence could not be fully read: the list is shown but flagged incomplete.
+  const [ordersHistoryIssue, setOrdersHistoryIssue] = useState<string | null>(null);
   const ordersLoadSeq = useRef(0);
   const ordersMutations = useRef(0);
   const noteOrdersMutation = () => { ordersMutations.current += 1; };
@@ -122,8 +124,16 @@ export function OrdersManagement({
     if (mode === 'initial') setOrdersLoad('loading');
     try {
       let reportedUnavailable = false;
+      let historyIssue: string | null = null;
       const data = await withTimeout(
-        emrApi.listOrders(patient.id, assignmentId, patient.roomId ?? null, () => { reportedUnavailable = true; }),
+        emrApi.listOrders(
+          patient.id,
+          assignmentId,
+          patient.roomId ?? null,
+          () => { reportedUnavailable = true; },
+          // Staff review the whole stage history; learners' earlier stages follow the assignment chain, not this read.
+          studentView ? undefined : (reason) => { historyIssue = reason; },
+        ),
         ORDERS_LOAD_TIMEOUT_MS,
         'Orders load',
       );
@@ -132,6 +142,7 @@ export function OrdersManagement({
       if (reportedUnavailable || !Array.isArray(data)) throw new Error('Orders load was unavailable.');
       if (mutationsAtStart !== ordersMutations.current) return loadOrdersList(mode); // raced a local change: read again
       setOrders(data);
+      setOrdersHistoryIssue(historyIssue);
       setOrdersLoad('ready');
       return true;
     } catch (error) {
@@ -145,6 +156,7 @@ export function OrdersManagement({
 
   useEffect(() => {
     setOrders([]);
+    setOrdersHistoryIssue(null);
     void loadOrdersList('initial');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [patient.id, patient.roomId, assignmentId, requestIdentity]);
@@ -849,7 +861,7 @@ export function OrdersManagement({
   const activeOrders = filteredOrders.filter((order) => order.status === 'Active');
   const pendingOrders = filteredOrders.filter((order) => order.status === 'Pending');
   const countsLabel = ordersListShown
-    ? `${activeOrders.length} Active • ${pendingOrders.length} Pending • ${filteredOrders.length} Total${ordersLoad === 'unavailable' ? ' (last loaded list)' : ''}`
+    ? `${activeOrders.length} Active • ${pendingOrders.length} Pending • ${filteredOrders.length} Total${ordersLoad === 'unavailable' ? ' (last loaded list)' : ordersHistoryIssue ? ' (history incomplete)' : ''}`
     : ordersLoad === 'loading' ? 'Loading orders…' : 'Order counts unavailable';
   const ordersLoadNotice = ordersLoad === 'loading' && !orders.length
     ? <p className="text-sm text-muted-foreground" role="status">Loading orders…</p>
@@ -860,7 +872,14 @@ export function OrdersManagement({
           <Button size="sm" variant="outline" onClick={reloadOrders}>Reload orders</Button>
         </div>
       )
-      : null;
+      : ordersHistoryIssue
+        ? (
+          <div role="alert" data-testid="orders-history-incomplete" className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            <span>Earlier stage history could not be fully read ({ordersHistoryIssue}). The orders below may be incomplete.</span>
+            <Button size="sm" variant="outline" onClick={reloadOrders}>Reload orders</Button>
+          </div>
+        )
+        : null;
 
   const renderOrdersTable = (orderList: MedicalOrder[]) => (
     <div className="rounded-md border">
