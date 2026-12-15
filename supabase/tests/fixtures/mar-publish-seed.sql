@@ -17,6 +17,12 @@ select set_config('request.jwt.claims', '{"sub":"b9100000-0000-4000-8000-0000000
 select public.save_manual_mar_packet('18180000-0000-4000-8000-00000000e204', r.patient_id, r.id::integer, 'room-' || r.id || '-mar-v1', 0,
   '[{"medicationName":"Synthetic metoprolol","occurrenceKey":"manual:seed-204","category":"scheduled","status":"Given","relativeOffsetHours":2}]'::jsonb)
 from public.rooms r where r.room_number = '204' and not exists (select 1 from public.manual_mar_packets p where p.room_id = r.id);
+-- Saved baseline MAR history on A-LOCAL-1 (case version mp-hist-v1) for the publish-from-saved-history wrapper tests,
+-- saved through the real save_mar_history_atomic as Super Admin (request id makes it idempotent).
+select public.save_mar_history_atomic('18180000-0000-4000-8000-00000000d001', r.patient_id, r.id::integer, null, 'mp-hist-v1',
+  coalesce((select h.revision from public.mar_history_revisions h where h.scope_key = r.patient_id::text || ':' || r.id || ':baseline'), 0),
+  '[{"occurrenceKey":"manual:mp-hist-1","relativeOffsetHours":3,"medicationName":"Synthetic acetaminophen","category":"scheduled","status":"Given","source":"authored_scenario"}]'::jsonb)
+from public.rooms r where r.room_number = 'A-LOCAL-1';
 select public.publish_mar_case_version(r.id::integer, null) from public.rooms r
  where r.room_number = 'A-LOCAL-1' and not exists (select 1 from public.mar_authored_case_versions v where v.room_id = r.id);
 select public.publish_mar_case_version_from_manual_packet(r.id::integer, null) from public.rooms r

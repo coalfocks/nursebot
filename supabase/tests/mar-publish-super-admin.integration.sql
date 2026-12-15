@@ -186,7 +186,7 @@ select mp.expect(:'phase', 'frozen MAR: learner reads own attempt packet (snapsh
 select mp.expect(:'phase', 'frozen MAR: snapshot exists for the existing attempt',
   (select 'ok:' || count(*) from public.manual_mar_assignment_snapshots where assignment_id = '18180000-0000-4000-8000-0000000000a2'), 'ok:1', 'ok:1');
 select mp.expect(:'phase', 'frozen MAR: materialized attempt events pinned to the published version',
-  (select 'ok:' || count(*) from public.mar_administration_events where assignment_id = '18180000-0000-4000-8000-0000000000a1'), 'ok:1', 'ok:1');
+  (select 'ok:' || count(*) from public.mar_administration_events where assignment_id = '18180000-0000-4000-8000-0000000000a1'), 'ok:2', 'ok:2');  -- seed v1 = 1 published MAR event + 1 saved-history event
 
 -- Semantics: Super Admin output identical to the unguarded functions on the same fixture.
 select mp.expect(:'phase', 'semantics: rpc1 Super Admin result+row identical to pre',
@@ -194,3 +194,22 @@ select mp.expect(:'phase', 'semantics: rpc1 Super Admin result+row identical to 
 select mp.expect(:'phase', 'semantics: rpc2 Super Admin result+row identical to pre',
   (select case when s.val = p.val then 'same' else 'diff:' || left(s.val, 80) end from mp.sem s join mp.sem p on p.name = s.name and p.phase = 'pre' where s.phase = :'phase' and s.name = 'rpc2-super'), 'same', 'same');
 select mp.expect(:'phase', 'guard objects present', (select 'trigger=' || count(*) from pg_trigger where tgname = 'zz_guard_mar_authored_case_versions'), 'trigger=0', 'trigger=1');
+
+-- Added by the item 18 review: the saved-history publish wrapper publish_manual_mar_packet_from_history (the UI
+-- "Publish from saved history" button; it calls save_manual_mar_packet then publish_mar_case_version_from_manual_packet)
+-- and FK cascades from a patient delete (patients RLS today lets any signed-in user delete a patient row).
+-- Setup: mar-publish-seed.sql saves baseline MAR history on A-LOCAL-1 (case version mp-hist-v1) as Super Admin.
+select revision as hrev from public.mar_history_revisions h join public.rooms r on h.scope_key = r.patient_id::text || ':' || r.id || ':baseline' where r.id = :rl \gset
+\set HIST 'select public.publish_manual_mar_packet_from_history(gen_random_uuid(), %s, %s, %L)::text || '' versions='' || mp.vcount(%s)'
+select mp.expect(:'phase', 'history wrapper: school admin A (owning school) publish from saved history',
+  mp.attempt(:ADMA, format(:'HIST', :rl, :hrev, 'mp-hist-v1', :rl)), 'err:42501:CASE_READ_ONLY%', 'err:42501:CASE_READ_ONLY%');  -- item 16 refuses the packet save first
+select mp.expect(:'phase', 'history wrapper: school admin B (other school) publish from saved history',
+  mp.attempt(:ADMB, format(:'HIST', :rl, :hrev, 'mp-hist-v1', :rl)), 'err:P0001:MANUAL_MAR_SCHOOL_SCOPE_MISMATCH%', 'err:%');
+select mp.expect(:'phase', 'history wrapper: learner publish from saved history',
+  mp.attempt(:LRN, format(:'HIST', :rl, :hrev, 'mp-hist-v1', :rl)), 'err:P0001:MANUAL_MAR_ADMIN_REQUIRED%', 'err:P0001:MANUAL_MAR_ADMIN_REQUIRED%');
+select mp.expect(:'phase', 'history wrapper: Super Admin publishes packet r1 + exactly one new version',
+  mp.attempt(:SUP, format(:'HIST', :rl, :hrev, 'mp-hist-v1', :rl)), 'ok:{%"publishedCaseVersion": "room-%-manual-r1"%versions=2', 'ok:{%"publishedCaseVersion": "room-%-manual-r1"%versions=2');
+select mp.expect(:'phase', 'cascade: school admin A deletes the A-LOCAL-1 patient (has an authored version)',
+  mp.attempt(:ADMA, format('delete from public.patients where id = (select patient_id from public.rooms where id = %s)', :rl)), 'err:42501:TEACHING_CHART_READ_ONLY%', 'err:42501:TEACHING_CHART_READ_ONLY%');
+select mp.expect(:'phase', 'cascade: learner deletes the A-LOCAL-1 patient (RLS: 0 rows)',
+  mp.attempt(:LRN, format('delete from public.patients where id = (select patient_id from public.rooms where id = %s)', :rl)), 'ok:0', 'ok:0');
