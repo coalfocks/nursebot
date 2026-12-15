@@ -102,6 +102,18 @@ vi.mock('../lib/supabase', () => {
     if (name === 'start_learning_library_test_room_practice') {
       return fake.libraryReply ? fake.libraryReply(args) : { data: null, error: { message: 'PRACTICE_NOT_AVAILABLE' } };
     }
+    if (name === 'clear_test_user_sandbox_session') {
+      const injected = fake.resetReply?.(args);
+      if (injected) return injected;
+      const id = String(args.p_assignment_id);
+      const old = fake.db.student_room_assignments.find((row) => row.id === id);
+      if (old && (old.student_id !== 'syn-test-user-1' || old.is_sandbox !== true || old.room_id !== args.p_room_id)) {
+        return { data: null, error: { code: '42501', message: 'TEST_CLEAR_SESSION_NOT_FOUND' } };
+      }
+      for (const table of [...ROW_TABLES, 'manual_mar_assignment_snapshots']) fake.db[table] = (fake.db[table] ?? []).filter((row) => row.assignment_id !== id);
+      fake.db.student_room_assignments = fake.db.student_room_assignments.filter((row) => row.id !== id);
+      return { data: { assignmentId: id, roomId: args.p_room_id, cleared: true }, error: null };
+    }
     if (name === 'reset_test_user_active_session') {
       // Models the server transaction: either everything happens or nothing does.
       const injected = fake.resetReply?.(args);
@@ -622,5 +634,61 @@ describe('Test Rooms Learning Library gate', () => {
     expect(await screen.findByText(/Watch every Learning Library video to the end/)).toBeInTheDocument();
     expect(writes()).toEqual([]);
     expect(snapshot()).toBe(before);
+  });
+});
+
+
+describe('approved selected-attempt Clear', () => {
+  it.each([['SYN-1', 'syn-completed-1'], ['SYN-2', 'syn-active-2']])('clears only selected %s with no replacement', async (room, id) => {
+    await renderPage();
+    const protectedRows = JSON.stringify(fake.db.student_room_assignments.filter((row) => row.id !== id));
+    fireEvent.click(button(room, /Clear selected session/));
+    await screen.findByText('The selected sandbox attempt was permanently cleared. No replacement was created.');
+    expect(confirmSpy.mock.calls[0][0]).toContain('grades, feedback, frozen MAR and admin history');
+    expect(fake.db.student_room_assignments.some((row) => row.id === id)).toBe(false);
+    expect(JSON.stringify(fake.db.student_room_assignments)).toBe(protectedRows);
+    expect(creates()).toHaveLength(0);
+    expect(resets()).toHaveLength(0);
+    expect(fake.navigate).not.toHaveBeenCalled();
+    expect(writes()).toEqual([]);
+  });
+  it('retries exact selected ID after lost reply and blocks both creation buttons', async () => {
+    await renderPage();
+    let count = 0;
+    fake.resetReply = () => {
+      if (++count === 1) {
+        fake.db.student_room_assignments = fake.db.student_room_assignments.filter((r) => r.id !== 'syn-completed-1');
+        return { data: null, error: { message: 'lost reply' } };
+      }
+      return null;
+    };
+    fireEvent.click(button('SYN-1', /Clear selected session/));
+    await screen.findByText(/Clear could not be confirmed/);
+    await act(async () => { fireEvent.click(button('SYN-1', /Continue session/)); });
+    await act(async () => { fireEvent.click(button('SYN-1', /Start fresh/)); });
+    expect(creates()).toHaveLength(0);
+    expect(fake.navigate).not.toHaveBeenCalled();
+    fireEvent.click(button('SYN-1', /Clear selected session/));
+    await screen.findByText('The selected sandbox attempt was permanently cleared. No replacement was created.');
+    const calls = fake.rpcCalls.filter((c) => c.name === 'clear_test_user_sandbox_session');
+    expect(calls).toHaveLength(2);
+    expect(calls[0].args).toEqual(calls[1].args);
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+  });
+  it('refused or mismatched confirmation never drops the saved session', async () => {
+    await renderPage();
+    const before = snapshot();
+    fake.resetReply = () => ({ data: { assignmentId: 'wrong', roomId: 1, cleared: true }, error: null });
+    fireEvent.click(button('SYN-1', /Clear selected session/));
+    await screen.findByText(/Clear could not be confirmed/);
+    expect(snapshot()).toBe(before);
+    expect(button('SYN-1', /Continue session/)).toBeInTheDocument();
+  });
+  it('Clear library history does not invoke or bypass gated Library start', async () => {
+    await renderPage();
+    fireEvent.click(button('101', /Clear selected session/));
+    await screen.findByText('The selected sandbox attempt was permanently cleared. No replacement was created.');
+    expect(fake.rpcCalls.some((c) => c.name === 'start_learning_library_test_room_practice')).toBe(false);
+    expect(creates()).toHaveLength(0);
   });
 });

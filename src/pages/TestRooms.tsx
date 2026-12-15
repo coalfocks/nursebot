@@ -428,6 +428,7 @@ export default function TestRooms() {
   };
 
   const handleOpenRoom = (roomId: number) => withRoomLock(roomId, async () => {
+    if (pendingClearRef.current.has(roomId)) { setError('Clear is unconfirmed. Retry Clear for the selected session before continuing.'); return; }
     setOpeningRoomId(roomId);
     setError(null);
     setNotice(null);
@@ -447,6 +448,7 @@ export default function TestRooms() {
   });
 
   const handleStartFreshRoom = (roomId: number) => withRoomLock(roomId, async () => {
+    if (pendingClearRef.current.has(roomId)) { setError('Clear is unconfirmed. Retry Clear for the selected session before continuing.'); return; }
     setOpeningRoomId(roomId);
     setError(null);
     setNotice(null);
@@ -473,6 +475,7 @@ export default function TestRooms() {
    *  - active (assigned / in_progress / bedside) -> the destructive sandbox reset, stopping at the first error.
    */
   const handleResetRoom = (roomId: number) => withRoomLock(roomId, async () => {
+    if (pendingClearRef.current.has(roomId)) { setError('Clear is unconfirmed. Retry Clear for the selected session before continuing.'); return; }
     const cached = assignmentsRef.current.get(roomId);
     if (!cached) return;
     if (!user) {
@@ -587,6 +590,34 @@ export default function TestRooms() {
     }
   });
 
+  const pendingClearRef = useRef(new Map<number, string>());
+  const handleClearRoom = (roomId: number) => withRoomLock(roomId, async () => {
+    const selectedId = pendingClearRef.current.get(roomId) ?? assignmentsRef.current.get(roomId)?.id;
+    if (!user || !selectedId) return;
+    if (!pendingClearRef.current.has(roomId) && !window.confirm('Permanently clear ONLY this selected sandbox attempt, including grades, feedback, frozen MAR and admin history? This cannot be undone. No replacement is created.')) return;
+    pendingClearRef.current.set(roomId, selectedId);
+    setResettingRoomIds((prev) => new Set(prev).add(roomId));
+    setError(null);
+    try {
+      const { data, error: clearError } = await callGeneratedRpc('clear_test_user_sandbox_session', {
+        p_assignment_id: selectedId, p_room_id: roomId,
+      });
+      const reply = data as { assignmentId?: string; roomId?: number; cleared?: boolean } | null;
+      if (clearError || reply?.assignmentId !== selectedId || reply?.roomId !== roomId || reply?.cleared !== true) {
+        setError('Clear could not be confirmed. Retry Clear for the same selected session; do not start a replacement.');
+        return;
+      }
+      pendingClearRef.current.delete(roomId);
+      pendingResetRef.current.delete(roomId);
+      setRoomSession(roomId, null);
+      setNotice('The selected sandbox attempt was permanently cleared. No replacement was created.');
+    } catch {
+      setError('Clear could not be confirmed. Retry Clear for the same selected session; do not start a replacement.');
+    } finally {
+      setResettingRoomIds((prev) => { const next = new Set(prev); next.delete(roomId); return next; });
+    }
+  });
+
   if (!user) {
     return null;
   }
@@ -689,6 +720,11 @@ export default function TestRooms() {
                         <RefreshCw className="mr-2 h-4 w-4" />
                       )}
                       Reset session
+                    </button>
+                    <button type="button" onClick={() => handleClearRoom(room.id)}
+                      disabled={!assignment || isResetting || isOpening}
+                      className="rounded-md border border-red-300 px-3 py-2 text-sm text-red-700 disabled:opacity-60">
+                      Clear selected session
                     </button>
                     <button
                       type="button"
