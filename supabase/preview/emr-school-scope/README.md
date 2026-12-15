@@ -15,3 +15,8 @@ Throwaway stack for the EMR school-scope fix. Synthetic data only; never points 
   sign-ins incl. the synthetic test user added to the backend accounts; 384 cases; prints a summary only),
   `hash-attempt-orders.sql` (row hashes excluding QA rows). Apply the migration with plain psql as `postgres`
   (no-JWT maintenance session); roll back with `supabase/rollbacks/20261215050000_attempt_orders_write_scope.rollback.sql`.
+- Attempt orders patient/room scope (draft migration `20261215060000`, preview DB only): `patient-room-scope-preview.sql`
+  (learner A attempts on the shared L&D 04 chart: stage A + B active, C completed; QA rows `95e0af00-*`; re-run to
+  restore), `qa-patient-room-scope-rest.mjs <label> <pre|post> [out.json]` (8 real sign-ins x 44 cases; prints a
+  summary only), `hash-patient-room-scope.sql` (non-QA row hashes incl. MAR). Roll back with
+  `supabase/rollbacks/20261215060000_attempt_orders_patient_room_scope.rollback.sql` (before the 050000 rollback).
