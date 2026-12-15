@@ -751,7 +751,7 @@ export const emrApi = {
   async listPatientsForStudent(studentId: string, options: LearnerStageOptions = {}): Promise<Patient[]> {
     const { data, error } = await supabase
       .from('student_room_assignments')
-      .select('id, room_id, student_id, school_id, status, created_at, effective_date, is_sandbox, case_key_version')
+      .select('id, room_id, student_id, school_id, status, created_at, effective_date, window_start, is_sandbox, case_key_version')
       .eq('student_id', studentId)
       .in('status', ['assigned', 'in_progress', 'bedside', 'completed'])
       .order('created_at', { ascending: false });

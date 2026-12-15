@@ -1,3 +1,5 @@
+import { isAssignmentWindowOpen } from '../../../lib/assignmentWindow';
+
 /** Released learner stage/attempt selection only. Never creates an attempt. */
 export interface LearnerStageAttempt {
   id: string;
@@ -8,6 +10,7 @@ export interface LearnerStageAttempt {
   is_sandbox?: boolean | null;
   created_at?: string | null;
   effective_date?: string | null;
+  window_start?: string | null;
 }
 export interface LearnerStageOptions {
   sandboxOnly?: boolean;
@@ -18,9 +21,11 @@ export interface LearnerStageOptions {
 export function releasedStageAttempts<T extends LearnerStageAttempt>(rows: T[], options: LearnerStageOptions = {}): T[] {
   const now = options.now ?? Date.now();
   const isReleased = (row: T) => {
-    if (!row.effective_date) return true; // Matches My Cases: NULL is released now.
-    const at = Date.parse(row.effective_date);
-    return Number.isFinite(at) && at <= now;
+    const at = row.effective_date ? Date.parse(row.effective_date) : null;
+    if (at !== null && (!Number.isFinite(at) || at > now)) return false;
+    // Respect the existing classroom opening rule; sandbox practice remains
+    // immediately open, and a completed historical link is not reactivated.
+    return row.status === 'completed' || isAssignmentWindowOpen(row, new Date(now));
   };
   const eligible = rows.filter(row => {
     if (!['assigned', 'in_progress', 'bedside', 'completed'].includes(row.status ?? '')) return false;

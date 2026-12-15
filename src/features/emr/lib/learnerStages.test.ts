@@ -32,3 +32,11 @@ describe('released stage attempts',()=>{
 it('does not resurrect an older sandbox attempt when Test Rooms latest is unreleased',()=>{
  expect(releasedStageAttempts([row('old',59),row('future-retry',59,{created_at:'2030-01-01T02:00:00Z',effective_date:'2031-01-01T00:00:00Z'})],{now,sandboxOnly:true})).toEqual([]);
 });
+it('hides a scheduled classroom stage until its window opens, while sandbox keeps its existing exception',()=>{
+ const futureWindow=row('scheduled',59,{is_sandbox:false,window_start:'2031-01-01T00:00:00Z'});
+ expect(releasedStageAttempts([futureWindow],{now})).toEqual([]);
+ expect(releasedStageAttempts([{...futureWindow,is_sandbox:true}],{now,sandboxOnly:true})[0].id).toBe('scheduled');
+});
+it('a completed link remains available if the old classroom window was moved',()=>{
+ expect(releasedStageAttempts([row('completed',59,{status:'completed',is_sandbox:false,window_start:'2031-01-01T00:00:00Z'})],{now,pinnedAssignmentId:'completed'})[0].id).toBe('completed');
+});

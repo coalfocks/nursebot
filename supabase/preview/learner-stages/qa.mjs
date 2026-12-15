@@ -10,8 +10,8 @@ const ok=(condition,label)=>{if(!condition)throw Error(label);count++;console.lo
 try{
  for(const sandbox of [false,true]){
   const ctx=await browser.newContext();try{
-   const page=await ctx.newPage();const reads=[];const assignmentWrites=[];
-   page.on('request',r=>{if(/\/monitor\/assignments\//.test(r.url()))reads.push(r.url());if(/\/rest\/v1\/student_room_assignments(?:\?|$)/.test(r.url())&&!['GET','HEAD','OPTIONS'].includes(r.method()))assignmentWrites.push(r.method());});
+   const page=await ctx.newPage();const reads=[];const assignmentWrites=[];const dataWrites=[];
+   page.on('request',r=>{if(/\/rest\/v1\/(?!rpc\/)/.test(r.url())&&!['GET','HEAD','OPTIONS'].includes(r.method()))dataWrites.push(r.method());if(/\/monitor\/assignments\//.test(r.url()))reads.push(r.url());if(/\/rest\/v1\/student_room_assignments(?:\?|$)/.test(r.url())&&!['GET','HEAD','OPTIONS'].includes(r.method()))assignmentWrites.push(r.method());});
    const user=cfg.users.find(u=>u.id===(sandbox?'16160000-0000-4000-8000-0000000000f1':'b9100000-0000-4000-8000-000000000006'));
    await page.goto(APP+'/login');await page.fill('input[type=email]',user.email);await page.fill('input[type=password]',user.password);await page.click('button[type=submit]');await page.waitForURL(u=>!u.pathname.includes('/login'));
    await page.goto(APP+'/emr');await page.getByPlaceholder('Search patients...').fill('L&D 05');
@@ -26,7 +26,7 @@ try{
    await page.getByRole('tab',{name:/Monitoring/}).waitFor();
    ok(reads.some(url=>url.includes(aid(fresh))), 'monitor meta targets exact B attempt');
    await page.getByRole('tab',{name:'Orders',exact:true}).click();
-   await page.getByText(`Synthetic stage L&D 05 B attempt ${fresh}`,{exact:true}).waitFor();
+   await page.getByText(`Synthetic stage L&D 05 B attempt ${fresh}`,{exact:true}).first().waitFor();
    ok(await page.getByText(`Synthetic stage L&D 05 B attempt ${old}`,{exact:true}).count()===0,'Orders excludes completed sibling retry');
    await page.getByRole('tab',{name:'MAR',exact:true}).click();await page.getByText(`Synthetic MAR attempt ${fresh}`,{exact:true}).first().waitFor();
    ok(await page.getByText(`Synthetic MAR attempt ${old}`,{exact:true}).count()===0,'MAR pinned to exact current attempt');
@@ -36,9 +36,17 @@ try{
    await page.getByPlaceholder('Search patients...').fill('L&D 05');await stageCard(59).click();await page.waitForURL(u=>u.searchParams.get('assignmentId')===aid(stageA));
    await page.goBack();await page.waitForURL(u=>u.searchParams.get('assignmentId')===aid(fresh));await page.getByTestId('emr-patient-header').filter({hasText:'L&D 05 B'}).waitFor();count++;
    await page.goForward();await page.waitForURL(u=>u.searchParams.get('assignmentId')===aid(stageA));await page.getByTestId('emr-patient-header').filter({hasText:'L&D 05 A'}).waitFor();count++;
+   if(sandbox){
+    await page.getByPlaceholder('Search patients...').fill('L&D 05');await stageCard(61).click();await page.waitForURL(u=>u.searchParams.get('assignmentId')===aid(8));
+    await page.getByTestId('emr-patient-header').filter({hasText:'L&D 05 C'}).waitFor();
+    await page.getByRole('tab',{name:/Monitoring/}).waitFor();ok(reads.some(url=>url.includes(aid(8))),'C monitor targets own exact attempt');
+    await page.getByRole('tab',{name:'Orders',exact:true}).click();await page.getByText('Synthetic stage L&D 05 C attempt 8',{exact:true}).first().waitFor();count++;
+    await page.getByRole('tab',{name:'MAR',exact:true}).click();await page.getByText('Synthetic MAR attempt 8',{exact:true}).first().waitFor();count++;
+    await page.getByRole('tab',{name:/Vitals/}).click();await page.getByText('108',{exact:true}).first().waitFor();count++;
+   }
    await page.goto(`${APP}/emr?roomId=60&assignmentId=${aid(old)}&tab=orders`);
-   await page.getByText(`Synthetic stage L&D 05 B attempt ${old}`,{exact:true}).waitFor();
-   ok(await page.getByRole('button',{name:'New Order',exact:true}).count()===0,'completed retry remains read-only and readable');
+   await page.getByText(`Synthetic stage L&D 05 B attempt ${old}`,{exact:true}).first().waitFor();
+   ok(await page.getByRole('button',{name:'New Order',exact:true}).count()===0 || await page.getByRole('button',{name:'New Order',exact:true}).isDisabled(),'completed retry remains read-only and readable');
    await page.getByRole('tab',{name:'MAR',exact:true}).click();await page.getByText(`Synthetic MAR attempt ${old}`,{exact:true}).first().waitFor();count++;
    await page.getByRole('tab',{name:/Vitals/}).click();await page.getByText(String(100+old),{exact:true}).first().waitFor();count++;
    await page.getByRole('tab',{name:/Monitoring/}).click();count++;
@@ -48,7 +56,16 @@ try{
     await page.goto(`${APP}/emr?roomId=60&assignmentId=${aid(7)}`);await page.getByTestId('emr-open-message').waitFor();
     ok(await page.getByTestId('emr-patient-header').count()===0,'another user attempt denied');
    }
+   if(sandbox){
+    await page.goto(APP+'/test-rooms');
+    const heading=page.getByRole('heading',{name:'Room L&D 05 B',exact:true});await heading.waitFor();
+    const card=heading.locator('xpath=ancestor::div[contains(@class,"shadow-sm")][1]');
+    await card.getByRole('button',{name:'Continue session',exact:true}).click();await page.waitForURL(u=>u.pathname.endsWith('/assignment/'+aid(7)));
+    await page.getByRole('button',{name:'Open EMR',exact:true}).click();await page.waitForURL(u=>u.searchParams.get('assignmentId')===aid(7));
+    await page.getByTestId('emr-patient-header').filter({hasText:'L&D 05 B'}).waitFor();await page.getByRole('tab',{name:/Monitoring/}).waitFor();count++;
+   }
    ok(assignmentWrites.length===0,'browsing creates/updates no assignment');
+   ok(dataWrites.length===0,'browse and Continue/Open EMR make no table writes');
   }finally{await ctx.close();}
  }
  console.log('Stage browser checks:',count,'passed');

@@ -25,4 +25,4 @@ verified synthetic JWTs and the existing service-role monitoring functions, neve
 
 Run the focused tests and `build-preview.sh`, preserving every existing preview and rollback.
 Browser QA checks exact-stage address/header and attempt-specific monitor/orders/MAR/vitals, refresh, Back/Forward,
-future/deep-link refusal, completed history, and unchanged data hashes/counts. No chat messages or real data edits.
+future/deep-link refusal (effective date plus the existing classroom window rule; sandbox keeps its existing window exception), completed history, and unchanged data hashes/counts. No chat messages or real data edits.
