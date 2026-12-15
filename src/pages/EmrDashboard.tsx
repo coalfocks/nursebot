@@ -1,3 +1,4 @@
+import { SchoolTeachingMar } from '../features/emr/components/SchoolTeachingMar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, FileText, TestTube, Pill, Calendar, User, Droplets, Plus, Edit, Lock } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
@@ -1932,13 +1933,13 @@ export default function EmrDashboard() {
             </TabsContent>
 
             <TabsContent value="mar">
-              <MedicationAdministrationRecord
+              {profile?.role === 'school_admin' && !effectiveAssignmentId ? <SchoolTeachingMar patient={selectedPatient} /> : <MedicationAdministrationRecord
                 patient={selectedPatient}
                 assignmentId={effectiveAssignmentId}
                 caseVersion={assignmentCaseVersion}
                 forceBaseline={forceBaseline}
                 readOnly={studentEmrReadOnly}
-              />
+              />}
             </TabsContent>
 
             {monitoring.status === 'enabled' && (
