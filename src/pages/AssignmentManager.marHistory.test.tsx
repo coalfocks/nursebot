@@ -193,7 +193,8 @@ describe('Assign Cases keeps frozen MAR history for new assignments', () => {
     await openAssign();
     fireEvent.click(screen.getByRole('radio', { name: /Bulk/ }));
     for (const name of ['Synthetic Student A1', 'Synthetic Student A2']) {
-      fireEvent.click(within(screen.getByText(name).closest('label')!).getByRole('checkbox'));
+      const label = screen.getAllByText(name).map((node) => node.closest('label')).find(Boolean)!;
+      fireEvent.click(within(label).getByRole('checkbox'));
     }
     pickRooms([/Room SYN-AUTO/, /Room SYN-MANUAL/, /Room SYN-NOMAR/, /Room 204/]);
     setWindow();
@@ -264,7 +265,8 @@ describe('Assign Cases keeps frozen MAR history for new assignments', () => {
     pickRooms([/Room SYN-AUTO/]);
     setWindow();
     submit();
-    expect(await screen.findByText(/MAR_HISTORY_LOOKUP_FAILED/)).toBeInTheDocument();
+    expect((await screen.findAllByText(/MAR_HISTORY_LOOKUP_FAILED/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/original request is retained/)).not.toBeInTheDocument();
     expect(mocks.rows).toHaveLength(0);
     expect(materializeCalls()).toHaveLength(0);
   });

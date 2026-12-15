@@ -19,7 +19,21 @@ import { withTimeout } from '../lib/asyncTimeout';
 import { buildAssignmentByIdQuery, buildAssignmentListQuery } from '../lib/assignmentQueries';
 import { safeAnalyticsReturnPath } from '../lib/analyticsScope';
 import { downloadText, eventContent, eventLabel, manifestToCsv, type AssignmentEventManifest } from '../lib/assignmentEventManifest';
-import { getMissingAssignmentRows, type PendingAssignmentCreate } from '../lib/assignmentCreation';
+import {
+  PENDING_ASSIGNMENT_PLAN_VERSION,
+  getMarVersionMismatches,
+  getMissingAssignmentRows,
+  pendingAssignmentInsert,
+  pendingMaterializationArgs,
+  resolveRoomMarPlan,
+  type MarLookupRpc,
+  type PendingAssignmentCreate,
+  type RoomMarPlan,
+} from '../lib/assignmentCreation';
+
+// MAR lookup/materialization RPCs are not in the generated Database types.
+const assignmentRpc: MarLookupRpc = (name, args) =>
+  (supabase as unknown as { rpc: MarLookupRpc }).rpc(name, args);
 import { FeedbackSheet, feedbackSheetStyles, mapFeedbackSheet, renderFeedbackSheetHtml } from '../lib/feedbackSheet';
 import type { FeedbackSheetAssignment } from '../lib/feedbackSheet';
 
@@ -465,31 +479,64 @@ export default function AssignmentManager() {
   const readBackCreatedAssignments = async (request: PendingAssignmentCreate) => {
     const { data, error } = await supabase
       .from('student_room_assignments')
-      .select('id')
+      .select('id, case_key_version')
       .in('id', request.assignments.map((assignment) => assignment.id));
     if (error) throw error;
-    const existingIds = new Set((data ?? []).map((assignment) => assignment.id));
+    const versions = new Map<string, string | null>(
+      ((data ?? []) as Array<{ id: string; case_key_version: string | null }>).map((row) => [row.id, row.case_key_version ?? null]),
+    );
+    const existingIds = new Set(versions.keys());
     return {
       existingIds,
+      versions,
       missing: getMissingAssignmentRows(request.assignments, existingIds),
     };
+  };
+
+  const createError = (code: string, message: string) => {
+    const error = new Error(message);
+    (error as Error & { code?: string }).code = code;
+    return error;
   };
 
   const confirmAssignmentCreate = async (request: PendingAssignmentCreate) => {
     const beforeInsert = await readBackCreatedAssignments(request);
     if (beforeInsert.missing.length > 0) {
-      const { error } = await supabase
-        .from('student_room_assignments')
-        .insert(beforeInsert.missing);
-      if (error) throw error;
+      // A request persisted by an older build carries no frozen MAR plan. Never replay it unversioned.
+      if (request.planVersion !== PENDING_ASSIGNMENT_PLAN_VERSION) {
+        throw createError('ASSIGNMENT_CREATE_LEGACY_REQUEST', `An earlier unconfirmed request from a previous version has ${beforeInsert.missing.length} assignment(s) that were not created. Discard it and create them again so they keep their MAR history.`);
+      }
+      // Automatic MAR source: one transactional, request-id idempotent RPC per assignment.
+      for (const row of beforeInsert.missing.filter((assignment) => assignment.mar_source === 'automatic')) {
+        const { error } = await assignmentRpc('create_assignment_with_mar_materialization', pendingMaterializationArgs(row));
+        // MAR_ASSIGNMENT_ALREADY_EXISTS: committed by an earlier attempt whose response was lost; verified by the read-back below.
+        if (error && !/MAR_ASSIGNMENT_ALREADY_EXISTS/.test(error.message ?? '')) throw error;
+      }
+      // Manual packet (pinned case version -> frozen snapshot trigger) and no-MAR rows: one direct insert.
+      const direct = beforeInsert.missing.filter((assignment) => assignment.mar_source !== 'automatic');
+      if (direct.length > 0) {
+        const { error } = await supabase
+          .from('student_room_assignments')
+          .insert(direct.map(pendingAssignmentInsert));
+        if (error) throw error;
+      }
     }
 
     const afterInsert = await readBackCreatedAssignments(request);
     if (afterInsert.missing.length > 0) {
-      const error = new Error('Assignment creation returned without confirming every requested assignment. The request is retained for a safe retry.');
-      (error as Error & { code?: string }).code = 'ASSIGNMENT_CREATE_UNCONFIRMED';
-      throw error;
+      throw createError('ASSIGNMENT_CREATE_UNCONFIRMED', 'Assignment creation returned without confirming every requested assignment. The request is retained for a safe retry.');
     }
+    const mismatched = getMarVersionMismatches(request.assignments, afterInsert.versions);
+    if (mismatched.length > 0) {
+      throw createError('ASSIGNMENT_MAR_VERSION_MISMATCH', `Assignment ${mismatched[0].id} exists but is not pinned to its MAR version ${mismatched[0].case_key_version}. Nothing else was changed; inspect it before retrying.`);
+    }
+  };
+
+  const marWarning = (request: PendingAssignmentCreate) => {
+    const unconfirmed = request.marUnconfirmedRooms ?? [];
+    if (unconfirmed.length === 0) return '';
+    const labels = unconfirmed.map((roomId) => `Room ${rooms.find((room) => room.id === roomId)?.room_number ?? roomId}`).join(', ');
+    return ` MAR history for ${labels} could not be confirmed for your school (no published MAR version); if this case has a MAR, ask a Super Admin to publish it before learners start.`;
   };
 
   const resetAssignmentDraft = () => {
@@ -521,7 +568,7 @@ export default function AssignmentManager() {
       setCreateStatus({ kind: 'info', code: 'ASSIGNMENT_CREATE_RETRYING', message: `Checking the original request before retrying ${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}…`, requestId: request.requestId });
       try {
         await confirmAssignmentCreate(request);
-        setCreateStatus({ kind: 'success', code: 'ASSIGNMENT_CREATE_CONFIRMED', message: `Assignment creation confirmed (${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}). The student can now open the case when it becomes active.`, requestId: request.requestId });
+        setCreateStatus({ kind: 'success', code: 'ASSIGNMENT_CREATE_CONFIRMED', message: `Assignment creation confirmed (${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}). The student can now open the case when it becomes active.${marWarning(request)}`, requestId: request.requestId });
         clearPendingAssignmentCreate();
         setShowAssignModal(false);
         resetAssignmentDraft();
@@ -629,6 +676,12 @@ export default function AssignmentManager() {
       const windowEndUTC = windowEndUTCDate.toISOString();
 
       // Create N x M assignments (each student gets each room)
+      // Resolve each room's MAR source ONCE, read-only, before any write. A failed lookup creates nothing.
+      const marPlans = new Map<number, RoomMarPlan>();
+      for (const room of selectedRoomsData) {
+        marPlans.set(room.id, await resolveRoomMarPlan(assignmentRpc, room));
+      }
+
       const assignments: PendingAssignmentCreate['assignments'] = [];
       const requestId = crypto.randomUUID();
       activeRequestId = requestId;
@@ -671,27 +724,33 @@ export default function AssignmentManager() {
           }
           const studentEffectiveDate = new Date(currentCaseMs);
 
+          const numericRoomId = parseInt(roomId, 10);
+          const marPlan = marPlans.get(numericRoomId) ?? { source: 'none' as const, caseVersion: null, unconfirmed: false };
           assignments.push({
             id: crypto.randomUUID(),
             student_id: studentId,
-            room_id: parseInt(roomId),
+            room_id: numericRoomId,
             assigned_by: user.id,
             status: 'assigned' as const,
             effective_date: studentEffectiveDate.toISOString(),
             window_start: windowStartUTC,
             window_end: windowEndUTC,
             school_id: assignmentSchoolId,
+            mar_source: marPlan.source,
+            case_key_version: marPlan.caseVersion,
+            mar_request_id: marPlan.source === 'automatic' ? crypto.randomUUID() : null,
           });
         }
       }
 
-      const request: PendingAssignmentCreate = { requestId, assignments };
+      const marUnconfirmedRooms = [...marPlans.entries()].filter(([, plan]) => plan.unconfirmed).map(([roomId]) => roomId);
+      const request: PendingAssignmentCreate = { requestId, planVersion: PENDING_ASSIGNMENT_PLAN_VERSION, assignments, marUnconfirmedRooms };
       persistPendingAssignmentCreate(request);
       setCreateStatus({ kind: 'info', code: 'ASSIGNMENT_CREATE_PENDING', message: `Creating ${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}…`, requestId });
       setCreateInFlight(true);
       await confirmAssignmentCreate(request);
 
-      setCreateStatus({ kind: 'success', code: 'ASSIGNMENT_CREATE_CONFIRMED', message: `Assignment creation confirmed (${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}). The student can now open the case when it becomes active.`, requestId });
+      setCreateStatus({ kind: 'success', code: 'ASSIGNMENT_CREATE_CONFIRMED', message: `Assignment creation confirmed (${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}). The student can now open the case when it becomes active.${marWarning(request)}`, requestId });
       clearPendingAssignmentCreate();
       setShowAssignModal(false);
       resetAssignmentDraft();
