@@ -770,6 +770,9 @@ export default function EmrDashboard() {
   const [attemptCheck, setAttemptCheck] = useState<'idle' | 'checking' | 'failed' | 'stale'>('idle');
   const [offline, setOffline] = useState(() => typeof navigator !== 'undefined' && navigator.onLine === false);
   const attemptCheckSeq = useRef(0);
+  const offlineRef = useRef(offline); // automatic reads are skipped while offline ...
+  const pageHiddenRef = useRef(false); // ... and between pagehide and pageshow
+  offlineRef.current = offline;
   const attemptCheckEnabled = Boolean(effectiveAssignmentId && !forceBaseline && selectedPatient?.roomId && user);
   const selectedPatientIdForCheck = selectedPatient?.id ?? null;
   const selectedRoomIdForCheck = selectedPatient?.roomId ?? null;
@@ -779,20 +782,27 @@ export default function EmrDashboard() {
     const assignmentKey = effectiveAssignmentId;
     setAttemptCheck('checking'); // a newer read supersedes any read still pending (its reply is ignored)
     try {
+      let lookupFailure: string | null = null;
       const scope = await withTimeout(
-        emrApi.getMarAssignmentContext(assignmentKey, user.id, profile?.role, profile?.school_id, selectedRoomIdForCheck),
+        emrApi.getMarAssignmentContext(assignmentKey, user.id, profile?.role, profile?.school_id, selectedRoomIdForCheck, {
+          onUnconfirmed: (reason) => { lookupFailure = reason; },
+        }),
         ORDERS_LOAD_TIMEOUT_MS,
         'Assignment status check',
       );
       if (seq !== attemptCheckSeq.current) return; // another attempt/chart or a newer check owns the result
-      // The newest reply must name THIS attempt, school, stage and patient; anything else is unresolved (read-only), never "active".
+      // A FAILED lookup, or an empty/missing status, is UNCONFIRMED - never "not yours" and never a status: the catch below
+      // keeps the last confirmed status, keeps the draft, pauses actions and offers Retry check.
+      if (lookupFailure) throw new Error(`Assignment status unconfirmed: ${lookupFailure}.`);
+      if (scope && !scope.status?.trim()) throw new Error('Assignment status unconfirmed: the status is empty.');
+      // The newest reply must name THIS attempt, school, stage and patient; anything else is a confirmed mismatch: unresolved
+      // (read-only, the unsent form is cleared), never "active". A learner in a class needs a matching school.
       const matches = Boolean(scope)
         && scope!.assignmentId === assignmentKey
         && scope!.patientId === selectedPatientIdForCheck
         && scope!.roomId === selectedRoomIdForCheck
-        && (!profile?.school_id || !scope!.schoolId || scope!.schoolId === profile.school_id);
+        && (!profile?.school_id || scope!.schoolId === profile.school_id);
       if (!scope || !matches) {
-        // Not this learner's verified attempt.
         setAssignmentStatus(null);
         setAssignmentStatusKey(assignmentKey);
       } else {
@@ -815,7 +825,11 @@ export default function EmrDashboard() {
     setAssignmentCaseVersion(null);
     setAttemptCheck('idle');
     if (!attemptCheckEnabled) return;
-    void readAttemptStatus('initial');
+    if (offlineRef.current || pageHiddenRef.current) {
+      setAttemptCheck('stale'); // no automatic read now; the reconnect / pageshow / Retry check reads it
+    } else {
+      void readAttemptStatus('initial');
+    }
     return () => {
       attemptCheckSeq.current += 1; // a reply for the previous attempt/chart/account is ignored
     };
@@ -834,36 +848,52 @@ export default function EmrDashboard() {
       attemptCheckSeq.current += 1;
       setAttemptCheck('stale');
     };
+    // Automatic reads are skipped while offline or between pagehide and pageshow (they would only stall or fail);
+    // the reconnect / pageshow handlers start the next one. The manual Retry check always reads.
+    const autoRecheck = () => {
+      if (offlineRef.current || pageHiddenRef.current) return;
+      recheckAttempt();
+    };
     const onReturn = () => {
       if (document.visibilityState === 'hidden') return;
-      recheckAttempt();
+      autoRecheck();
     };
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') invalidate();
-      else recheckAttempt();
+      else autoRecheck();
+    };
+    const onPageShow = () => {
+      pageHiddenRef.current = false;
+      onReturn();
+    };
+    const onPageHide = () => {
+      pageHiddenRef.current = true;
+      invalidate();
     };
     const onOnline = () => {
+      offlineRef.current = false;
       setOffline(false);
-      recheckAttempt();
+      autoRecheck();
     };
     const onOffline = () => {
+      offlineRef.current = true;
       setOffline(true);
       invalidate();
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', onReturn);
-    window.addEventListener('pageshow', onReturn);
-    window.addEventListener('pagehide', invalidate);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('pagehide', onPageHide);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     const unsubscribe = subscribeAssignmentCompleted((completedId) => {
-      if (completedId === effectiveAssignmentId) recheckAttempt();
+      if (completedId === effectiveAssignmentId) autoRecheck();
     });
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', onReturn);
-      window.removeEventListener('pageshow', onReturn);
-      window.removeEventListener('pagehide', invalidate);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       unsubscribe();

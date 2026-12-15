@@ -542,6 +542,9 @@ export const emrApi = {
     actorRole: string | null | undefined,
     actorSchoolId: string | null | undefined,
     roomId: number,
+    // `onUnconfirmed`: the lookup itself FAILED (assignment or room read error, room not readable) - null then means "could not
+    // confirm", not "this is not your assignment". Callers that gate actions on the answer must treat it as unconfirmed.
+    options?: { onUnconfirmed?: (reason: string) => void },
   ): Promise<{
     assignmentId: string;
     roomId: number;
@@ -564,7 +567,11 @@ export const emrApi = {
       return null;
     }
     const { data: assignment, error: assignmentError } = await assignmentQuery.maybeSingle();
-    if (assignmentError || !assignment) return null;
+    if (assignmentError) {
+      options?.onUnconfirmed?.('the assignment lookup failed');
+      return null;
+    }
+    if (!assignment) return null; // read fine, nothing matches: not this actor's assignment
 
     const { data: room, error: roomError } = await marSupabase
       .from('rooms')
@@ -574,7 +581,10 @@ export const emrApi = {
     // Shared stages may have a different primary room school. The assignment's
     // school is the authorized scope; RLS controls whether this actor may read
     // the shared room itself.
-    if (roomError || !room?.patient_id) return null;
+    if (roomError || !room?.patient_id) {
+      options?.onUnconfirmed?.(roomError ? 'the room lookup failed' : 'the room could not be read');
+      return null;
+    }
 
     return {
       assignmentId: assignment.id,

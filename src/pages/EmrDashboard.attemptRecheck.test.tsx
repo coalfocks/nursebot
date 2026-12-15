@@ -357,3 +357,93 @@ describe('a pending read is superseded or invalidated; orders stay paused until 
   });
 });
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Unconfirmed reads, strict school, no automatic reads offline / between pagehide and pageshow
+// ---------------------------------------------------------------------------------------------------------------------
+type Opts = { onUnconfirmed?: (r: string) => void };
+describe('an unconfirmed read keeps the draft; a confirmed mismatch or completion clears it', () => {
+  it.each(['student', 'test_user'])('%s: a FAILED lookup (reported as unconfirmed) pauses actions with Retry check, keeps the last status and the mounted form', async (role) => {
+    await settled(role);
+    const mountId = last()!.mountId;
+    api.getMarAssignmentContext.mockImplementationOnce(async (..._a: unknown[]) => { (_a[5] as Opts).onUnconfirmed?.('the room lookup failed'); return null; });
+    await fire(new Event('focus'));
+    await waitFor(() => expect(last()?.suspended).toBe('check_failed'));
+    expect(last()?.access).toMatchObject({ allowed: true }); // last confirmed status kept: the draft stays
+    api.getMarAssignmentContext.mockResolvedValue(ctx('in_progress'));
+    await act(async () => { fireEvent.click(screen.getByTestId('retry-check')); });
+    await waitFor(() => expect(last()).toMatchObject({ suspended: null, access: { allowed: true } }));
+    expect(seen.every((x) => (x as Seen).mountId === mountId)).toBe(true);
+  });
+
+  it.each([['empty string', ''], ['missing (null)', null], ['whitespace', '   ']])('a reply with an %s status is unconfirmed (never active, never read-only)', async (_l, status) => {
+    await settled();
+    api.getMarAssignmentContext.mockResolvedValue({ ...ctx('in_progress'), status });
+    await fire(new Event('focus'));
+    await waitFor(() => expect(last()?.suspended).toBe('check_failed'));
+    expect(last()?.access).toMatchObject({ allowed: true });
+  });
+
+  it('a CONFIRMED absence (read fine, nothing matches) clears the form: unresolved and read-only', async () => {
+    await settled();
+    api.getMarAssignmentContext.mockResolvedValue(null);
+    await fire(new Event('focus'));
+    await waitFor(() => expect(last()).toMatchObject({ suspended: null, access: { allowed: false, reason: 'attempt_unresolved' } }));
+  });
+
+  it.each([['missing school on the reply', { schoolId: '' }], ['different school', { schoolId: 'school-OTHER' }]])('a classroom learner needs a MATCHING school: %s -> unresolved', async (_l, over) => {
+    await settled();
+    api.getMarAssignmentContext.mockResolvedValue({ ...ctx('in_progress'), ...over });
+    await fire(new Event('focus'));
+    await waitFor(() => expect(last()?.suspended).toBeNull());
+    expect(last()?.access).toMatchObject({ allowed: false, reason: 'attempt_unresolved' });
+  });
+});
+
+describe('no automatic reads while offline or between pagehide and pageshow', () => {
+  it('offline: focus, visibility and the completion signal do not read; the manual Retry check does; reconnect reads once', async () => {
+    await settled();
+    await fire(new Event('offline'));
+    await waitFor(() => expect(last()?.suspended).toBe('offline'));
+    const before = checks();
+    await fire(new Event('focus'));
+    setVisibility('visible');
+    await fire(new Event('visibilitychange'), document);
+    await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: 'nursebot:assignment-completed', newValue: JSON.stringify({ type: 'assignment-completed', assignmentId: 'asg-1', at: 9 }) })); });
+    expect(checks()).toBe(before);
+    await act(async () => { fireEvent.click(screen.getByTestId('retry-check')); }); // user-initiated
+    await waitFor(() => expect(checks()).toBe(before + 1));
+    const mid = checks();
+    await fire(new Event('online'));
+    await waitFor(() => expect(checks()).toBe(mid + 1));
+    await waitFor(() => expect(last()).toMatchObject({ suspended: null, access: { allowed: true } }));
+  });
+
+  it('between pagehide and pageshow nothing reads automatically; pageshow reads once', async () => {
+    await settled();
+    await fire(new Event('pagehide'));
+    const before = checks();
+    await fire(new Event('focus'));
+    await fire(new Event('online'));
+    await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: 'nursebot:assignment-completed', newValue: JSON.stringify({ type: 'assignment-completed', assignmentId: 'asg-1', at: 10 }) })); });
+    expect(checks()).toBe(before);
+    await fire(new Event('pageshow'));
+    await waitFor(() => expect(checks()).toBe(before + 1));
+    await waitFor(() => expect(last()).toMatchObject({ suspended: null, access: { allowed: true } }));
+  });
+
+  it.each(['student', 'test_user'])('%s: opening the chart while offline makes no automatic status read; reconnect reads and resumes', async (role) => {
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, get: () => false });
+    try {
+      await renderAs(role);
+      await waitFor(() => expect(last()?.suspended).toBe('offline'));
+      expect(checks()).toBe(1); // only the chart-link authorization read; no status read
+      Object.defineProperty(window.navigator, 'onLine', { configurable: true, get: () => true });
+      await fire(new Event('online'));
+      await waitFor(() => expect(checks()).toBe(2));
+      await waitFor(() => expect(last()).toMatchObject({ suspended: null, access: { allowed: true } }));
+    } finally {
+      Object.defineProperty(window.navigator, 'onLine', { configurable: true, get: () => true });
+    }
+  });
+});
+
