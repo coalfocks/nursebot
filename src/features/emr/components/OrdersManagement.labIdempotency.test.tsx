@@ -31,8 +31,6 @@ vi.mock('../lib/labGenerationRecovery', async (importOriginal) => ({
   LAB_RESULT_LOOKUP_TIMEOUT_MS: 30,
 }));
 
-const WRITES = ['addOrder', 'updateOrder', 'deleteOrder', 'updateLabGenerationState', 'addLabResults', 'addImagingStudy', 'updateImagingStudy'] as const;
-const writeCount = () => WRITES.reduce((n, k) => n + api[k].mock.calls.length, 0) + invoke.mock.calls.length;
 
 const roles = {
   adminOwning: { id: 'syn-admin-a', role: 'school_admin', school_id: 'syn-school-a' },
@@ -42,7 +40,6 @@ const roles = {
   testUser: { id: 'syn-test', role: 'test_user', school_id: 'syn-school-a' },
 };
 const T201: Patient = { id: 'syn-t201', roomId: 201, mrn: 'T-201', firstName: 'Teaching', lastName: 'Two', dateOfBirth: '2000-01-01', gender: 'Female', allergies: [] } as Patient;
-const T205: Patient = { id: 'syn-t205', roomId: 205, mrn: 'T-205', firstName: 'Teaching', lastName: 'Five', dateOfBirth: '2000-01-01', gender: 'Female', allergies: [] } as Patient;
 const ATTEMPT = 'syn-attempt-a';
 
 const order = (over: Partial<MedicalOrder>): MedicalOrder => ({
@@ -55,7 +52,6 @@ const staleLab = (over: Partial<MedicalOrder> = {}) => order({
   labGenerationStatus: 'generating', labGenerationAttemptedAt: '2026-12-15T06:00:00Z', ...over,
 });
 const failedLab = (over: Partial<MedicalOrder> = {}) => order({ id: 'lab-failed', category: 'Lab', orderName: 'CBC with differential', priority: 'STAT', labGenerationStatus: 'failed', ...over });
-const caseOrder = order({ id: 'case-order', assignmentId: null, roomId: null, overrideScope: 'baseline', orderName: 'Case-level order' });
 
 type Setup = { profile: Record<string, unknown>; patient?: Patient; assignmentId?: string; attempt: OrderAttemptState; forceBaseline?: boolean };
 const accessFor = ({ profile, patient = T201, assignmentId, attempt, forceBaseline = false }: Setup) =>
@@ -82,7 +78,6 @@ const renderOrders = async (s: Setup, orders: MedicalOrder[]) => {
   await settle();
   return view;
 };
-const deferred = <T,>() => { let resolve!: (v: T) => void; const promise = new Promise<T>((r) => { resolve = r; }); return { promise, resolve }; };
 
 beforeEach(() => {
   vi.resetAllMocks();
