@@ -51,6 +51,20 @@ begin
   if mode = 'all' then
     is_case := true;
   elsif mode = 'case_level' then
+    -- FK "assignment_id ... on delete set null" (medical_orders, lab_results, imaging_studies): deleting an attempt
+    -- (e.g. a school admin removing an own-student assignment) nulls assignment_id on its rows. That is not
+    -- authoring, so let it through when the old attempt no longer exists and nothing else on the row changed
+    -- (bookkeeping columns set by earlier triggers excepted). A direct API update that detaches an attempt row
+    -- whose assignment still exists stays refused below.
+    if tg_op = 'UPDATE'
+       and (to_jsonb(old) ->> 'assignment_id') is not null
+       and (to_jsonb(new) ->> 'assignment_id') is null
+       and not exists (
+         select 1 from public.student_room_assignments a where a.id::text = (to_jsonb(old) ->> 'assignment_id'))
+       and (to_jsonb(new) - array['assignment_id', 'updated_at', 'record_version'])
+         = (to_jsonb(old) - array['assignment_id', 'updated_at', 'record_version']) then
+      return new;
+    end if;
     if tg_op in ('UPDATE', 'DELETE') and (to_jsonb(old) ->> 'assignment_id') is null then is_case := true; end if;
     if tg_op in ('INSERT', 'UPDATE') and (to_jsonb(new) ->> 'assignment_id') is null then is_case := true; end if;
   elsif mode = 'imaging_version' then

@@ -37,7 +37,7 @@ create table public.clinical_notes (
   patient_id uuid references public.patients (id) on delete cascade,
   school_id uuid references public.schools (id) on delete set null,
   room_id bigint references public.rooms (id) on delete set null,
-  assignment_id uuid references public.student_room_assignments (id) on delete cascade,
+  assignment_id uuid, -- no FK: 20251201000003 adds a bare uuid
   override_scope text not null default 'baseline',
   case_blueprint_id uuid,
   case_publish_key text,
@@ -56,7 +56,7 @@ create table public.lab_results (
   patient_id uuid references public.patients (id) on delete cascade,
   school_id uuid references public.schools (id) on delete set null,
   room_id bigint references public.rooms (id) on delete set null,
-  assignment_id uuid references public.student_room_assignments (id) on delete cascade,
+  assignment_id uuid references public.student_room_assignments (id) on delete set null, -- 20251201000001
   override_scope text not null default 'baseline',
   case_blueprint_id uuid,
   test_name text,
@@ -72,7 +72,7 @@ create table public.vital_signs (
   patient_id uuid references public.patients (id) on delete cascade,
   school_id uuid references public.schools (id) on delete set null,
   room_id bigint references public.rooms (id) on delete set null,
-  assignment_id uuid references public.student_room_assignments (id) on delete cascade,
+  assignment_id uuid, -- no FK: 20251201000003 adds a bare uuid
   override_scope text not null default 'baseline',
   heart_rate integer,
   timestamp timestamptz default now(),
@@ -85,7 +85,7 @@ create table public.medical_orders (
   patient_id uuid not null references public.patients (id) on delete cascade,
   school_id uuid references public.schools (id) on delete set null,
   room_id bigint references public.rooms (id) on delete cascade,
-  assignment_id uuid references public.student_room_assignments (id) on delete cascade,
+  assignment_id uuid references public.student_room_assignments (id) on delete set null, -- 20251201000001
   override_scope text not null default 'baseline',
   order_name text,
   status text default 'Active',
