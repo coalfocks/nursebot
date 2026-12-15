@@ -1,7 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient, type User } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import { corsHeaders } from "../_shared/cors.ts";
-import { normalizeSchoolInput } from "../_shared/school-input.ts";
+import { createSchoolWithAudit } from "../_shared/admin-school-create.ts";
 
 type ManagedRole = "student" | "school_admin";
 type Action = "list" | "create_school" | "invite" | "scope_update" | "disable" | "enable";
@@ -93,29 +93,10 @@ Deno.serve(async (req) => {
     }
 
     if (action === "create_school") {
-      const normalized = normalizeSchoolInput(body.name);
-      if (!normalized.ok) return json({ error: normalized.error, code: normalized.code }, 400);
-      const { name, slug } = normalized.value;
-      const { data: existingSchools, error: duplicateLookupError } = await adminClient
-        .from("schools").select("id, name, slug");
-      if (duplicateLookupError) throw duplicateLookupError;
-      if ((existingSchools ?? []).some((school) => school.slug === slug || school.name.trim().toLocaleLowerCase() === name.toLocaleLowerCase())) {
-        return json({ error: "A school with this name or URL slug already exists", code: "DUPLICATE_SCHOOL" }, 409);
-      }
-
-      const { data: school, error: createError } = await adminClient
-        .from("schools").insert({ name, slug }).select("id, name, slug").single();
-      if (createError) {
-        if (createError.code === "23505") return json({ error: "A school with this name or URL slug already exists", code: "DUPLICATE_SCHOOL" }, 409);
-        throw createError;
-      }
-      try {
-        await audit(auth.actor.id, null, school.name, "create_school", school.id, null, null, { id: school.id, name: school.name, slug: school.slug });
-      } catch (auditError) {
-        await adminClient.from("schools").delete().eq("id", school.id);
-        throw auditError;
-      }
-      return json({ school, message: "School created" }, 201);
+      // School row and audit row are written in ONE transaction (see migration
+      // 20261214200000_admin_create_school_atomic.sql). No invitation is sent here.
+      const result = await createSchoolWithAudit(adminClient, auth.actor.id, body.name);
+      return json(result.body, result.status);
     }
 
     if (action === "invite") {
