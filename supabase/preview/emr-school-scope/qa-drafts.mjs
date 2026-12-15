@@ -120,15 +120,9 @@ await withContext('dialogs close on chart switch (super admin)', async (page) =>
   await sleep(800);
   let d = await dom(page); let f = await flash(page);
   check('I&O dialog closed after switching to T-205', !d.io && f.bad.length === 0, `io=${d.io} leftovers=${f.bad.slice(0, 2).join(',') || 'none'} commits=${f.commits}`);
-  // vitals editor
-  await page.getByRole('button', { name: 'Edit vitals' }).click();
-  await page.waitForSelector('[data-testid=overview-vitals-editor]', { timeout: 5000 });
-  await armFlash(page, 'T-201');
-  await page.evaluate((id) => document.querySelector(`[data-testid=emr-patient-item][data-patient-id="${id}"]`).click(), T201);
+  await pick(page, T201);
   await waitHeader(page, 'T-201');
   await sleep(800);
-  d = await dom(page); f = await flash(page);
-  check('vitals editor closed after switching to T-201', !d.vitals && f.bad.length === 0, `vitals=${d.vitals} leftovers=${f.bad.slice(0, 2).join(',') || 'none'}`);
   // medication dialog: only offered when the chart has active medications
   const med = page.getByRole('button', { name: 'Add medication' });
   if (await med.count()) {
@@ -138,6 +132,21 @@ await withContext('dialogs close on chart switch (super admin)', async (page) =>
     await sleep(800);
     check('medication dialog closed after chart switch', !(await dom(page)).medDialog);
   } else info('medication dialog', 'T-201 has no active medications in the preview seed: button not offered (covered by component test)');
+});
+
+// Overview "Edit vitals" is enabled only for a room-linked chart (sidebar rows carry no room id): open T-201 by its room link.
+await withContext('vitals editor closes on chart switch (super admin)', async (page) => {
+  await login(page, 'superadmin');
+  await page.goto(`${APP}/emr?roomId=53`);
+  await waitHeader(page, 'T-201');
+  await page.getByRole('button', { name: 'Edit vitals' }).click({ timeout: 10000 });
+  await page.waitForSelector('[data-testid=overview-vitals-editor]', { timeout: 5000 });
+  await armFlash(page, 'T-205');
+  await page.evaluate((id) => document.querySelector(`[data-testid=emr-patient-item][data-patient-id="${id}"]`).click(), T205);
+  await waitHeader(page, 'T-205');
+  await sleep(800);
+  const d = await dom(page); const f = await flash(page);
+  check('vitals editor (opened on room-linked T-201) closed after switching to T-205', !d.vitals && f.bad.length === 0, `vitals=${d.vitals} leftovers=${f.bad.slice(0, 2).join(',') || 'none'} commits=${f.commits}`);
 });
 
 await withContext('same chart: tab switch keeps drafts (super admin)', async (page) => {
