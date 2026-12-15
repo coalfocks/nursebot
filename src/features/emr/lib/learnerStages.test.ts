@@ -38,5 +38,5 @@ it('hides a scheduled classroom stage until its window opens, while sandbox keep
  expect(releasedStageAttempts([{...futureWindow,is_sandbox:true}],{now,sandboxOnly:true})[0].id).toBe('scheduled');
 });
 it('a completed link remains available if the old classroom window was moved',()=>{
- expect(releasedStageAttempts([row('completed',59,{status:'completed',is_sandbox:false,window_start:'2031-01-01T00:00:00Z'})],{now,pinnedAssignmentId:'completed'})[0].id).toBe('completed');
+ expect(releasedStageAttempts([row('completed',59,{status:'completed',is_sandbox:false,window_start:'2031-01-01T00:00:00Z',effective_date:'2031-01-01T00:00:00Z'})],{now,pinnedAssignmentId:'completed'})[0].id).toBe('completed');
 });

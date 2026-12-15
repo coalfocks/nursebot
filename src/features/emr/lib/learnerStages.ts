@@ -21,11 +21,14 @@ export interface LearnerStageOptions {
 export function releasedStageAttempts<T extends LearnerStageAttempt>(rows: T[], options: LearnerStageOptions = {}): T[] {
   const now = options.now ?? Date.now();
   const isReleased = (row: T) => {
+    // Completed history stays readable even if scheduling metadata was moved
+    // later. It never becomes an active/writeable attempt again.
+    if (row.status === 'completed') return true;
     const at = row.effective_date ? Date.parse(row.effective_date) : null;
     if (at !== null && (!Number.isFinite(at) || at > now)) return false;
     // Respect the existing classroom opening rule; sandbox practice remains
     // immediately open, and a completed historical link is not reactivated.
-    return row.status === 'completed' || isAssignmentWindowOpen(row, new Date(now));
+    return isAssignmentWindowOpen(row, new Date(now));
   };
   const eligible = rows.filter(row => {
     if (!['assigned', 'in_progress', 'bedside', 'completed'].includes(row.status ?? '')) return false;
