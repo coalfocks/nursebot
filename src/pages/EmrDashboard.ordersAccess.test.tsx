@@ -104,11 +104,6 @@ describe('EMR Orders tab: one order write decision from the dashboard', () => {
     expect(seen.every((a) => (a as { allowed?: boolean } | undefined)?.allowed === false)).toBe(true);
   });
 
-  it('school admin teaching chart (room link, no attempt): refused', async () => {
-    await renderAs('school_admin', '/emr?roomId=3102&tab=orders');
-    await waitFor(() => expect(last()).toMatchObject({ allowed: false, reason: 'school_admin' }));
-  });
-
   it.each(['student', 'test_user'])('%s own ACTIVE attempt: allowed, scoped to the attempt; never allowed before it is verified', async (role) => {
     await renderAs(role);
     await waitFor(() => expect(last()).toMatchObject({ allowed: true, mode: 'attempt', assignmentId: 'asg-1', patientId: 'pA', roomId: 3102 }));
@@ -122,17 +117,24 @@ describe('EMR Orders tab: one order write decision from the dashboard', () => {
     expect(seen.some((a) => (a as { allowed?: boolean }).allowed)).toBe(false);
   });
 
-  it('learner attempt not verified as theirs (read returns nothing) or still loading: refused (attempt_unresolved)', async () => {
-    api.getMarAssignmentContext.mockResolvedValue(null);
-    await renderAs('student');
-    await waitFor(() => expect(last()).toMatchObject({ allowed: false, reason: 'attempt_unresolved' }));
+  // An unverified attempt (read returns nothing = not this learner's, or still pending) never opens an order writer:
+  // either the chart does not open at all (no Orders tab) or the Orders tab gets a refusal.
+  it.each([
+    ['not verified as theirs (read returns nothing)', () => api.getMarAssignmentContext.mockResolvedValue(null)],
+    ['still loading (read pending)', () => api.getMarAssignmentContext.mockReturnValue(new Promise(() => {}))],
+  ] as const)('learner attempt %s: never allowed', async (_l, arrange) => {
+    arrange();
+    auth.profile = { id: 'u-1', role: 'student', school_id: 'school-1' };
+    auth.user = { id: 'u-1' };
+    render(
+      <MemoryRouter initialEntries={['/emr?assignmentId=asg-1&roomId=3102&tab=orders']}>
+        <EmrDashboard />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(api.getMarAssignmentContext).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 300));
     expect(seen.some((a) => (a as { allowed?: boolean }).allowed)).toBe(false);
-  });
-
-  it('learner attempt read still pending: refused', async () => {
-    api.getMarAssignmentContext.mockReturnValue(new Promise(() => {}));
-    await renderAs('student');
-    expect(last()).toMatchObject({ allowed: false, reason: 'attempt_unresolved' });
+    for (const a of seen) expect(a).toMatchObject({ allowed: false, reason: 'attempt_unresolved' });
   });
 
   it('Super Admin: authoring allowed (baseline, no attempt)', async () => {

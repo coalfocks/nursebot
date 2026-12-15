@@ -17,6 +17,9 @@ import { readSupabaseErrorDiagnostic } from '../../../lib/supabaseErrorDiagnosti
 import { shouldGenerateLabForOrder, validateCompleteLabPanel } from '../lib/labGeneration';
 import { LAB_GENERATION_TIMEOUT_MS, canRetryLabGeneration, isStaleLabGeneration, withTimeout } from '../lib/labGenerationRecovery';
 import { firstRuntimeTime, formatStudentRelativeTime } from '../lib/studentDisplayTime';
+import { ORDER_READ_ONLY_MESSAGES, ORDER_WRITE_REFUSED, checkOrderWriteTarget, useOrderWriteGate } from '../lib/orderAccess';
+import type { OrderWriteAccess, OrderWriteToken } from '../lib/orderAccess';
+import { CaseReadOnlyNotice } from '../../../components/admin/CaseReadOnlyNotice';
 
 interface OrdersManagementProps {
   patient: Patient;
@@ -26,6 +29,15 @@ interface OrdersManagementProps {
   onLabsGenerated?: () => void;
   onImagingStudyUpdated?: () => void;
   studentView?: boolean;
+  /** The single order write decision (EmrDashboard: decideOrderWriteAccess). Every write below goes through it. */
+  orderAccess: OrderWriteAccess;
+}
+
+/** Thrown inside a write chain when the gate refuses the next write (identity changed / no longer allowed). */
+class OrderWriteDropped extends Error {
+  constructor() {
+    super('ORDER_WRITE_DROPPED');
+  }
 }
 
 type RoomMeta = {
@@ -59,9 +71,22 @@ export function OrdersManagement({
   onLabsGenerated,
   onImagingStudyUpdated,
   studentView = false,
+  orderAccess,
 }: OrdersManagementProps) {
   const { profile } = useAuthStore();
-  const canEditOrders = isSuperAdmin(profile);
+  // Orders identity: account, role, school, patient, stage, attempt (+ the decision itself, inside the gate key).
+  const writeGate = useOrderWriteGate(orderAccess, [
+    profile?.id ?? null, profile?.role ?? null, profile?.school_id ?? null, patient.id, patient.roomId ?? null, assignmentId ?? null,
+  ]);
+  const canWriteOrders = orderAccess.allowed;
+  const canWriteOrder = (order: MedicalOrder) => checkOrderWriteTarget(orderAccess, order) === null;
+  const canEditOrders = isSuperAdmin(profile) && canWriteOrders;
+  /** One gated network write: refused (nothing sent) once the chart/attempt/decision moved on. */
+  const gated = async <T,>(token: OrderWriteToken, fn: () => Promise<T>): Promise<T> => {
+    const result = await writeGate.write(token, fn);
+    if (result === ORDER_WRITE_REFUSED) throw new OrderWriteDropped();
+    return result;
+  };
   const [orders, setOrders] = useState<MedicalOrder[]>([]);
   const [showOrderEntry, setShowOrderEntry] = useState(false);
   const [orderSaveError, setOrderSaveError] = useState<string | null>(null);
@@ -150,6 +175,7 @@ export function OrdersManagement({
     contextualRoomId: number | null,
     effectiveRoomId: number | null,
     effectiveAssignmentId: string | null,
+    token: OrderWriteToken,
   ) => {
     const { studyType, contrast } = deriveImagingDetails(order.orderName);
     const now = order.orderTime || new Date().toISOString();
@@ -172,7 +198,9 @@ export function OrdersManagement({
       images: [],
     };
 
-    const inserted = await emrApi.addImagingStudy(imagingStudy);
+    const insertedOrRefused = await writeGate.write(token, () => emrApi.addImagingStudy(imagingStudy));
+    if (insertedOrRefused === ORDER_WRITE_REFUSED) return;
+    const inserted = insertedOrRefused;
     if (!inserted) return;
     onImagingStudyUpdated?.();
 
@@ -183,7 +211,7 @@ export function OrdersManagement({
         emrApi.listVitals(patient.id, effectiveAssignmentId ?? undefined, contextualRoomId),
       ]);
 
-      const response = await supabase.functions.invoke('imaging-results', {
+      const response = await gated(token, () => supabase.functions.invoke('imaging-results', {
         body: {
           orderName: order.orderName,
           priority: order.priority,
@@ -240,7 +268,7 @@ export function OrdersManagement({
             })),
           },
         },
-      });
+      }));
 
       if (response.error) {
         throw response.error;
@@ -251,14 +279,15 @@ export function OrdersManagement({
         throw new Error('Imaging report missing from response');
       }
 
-      await emrApi.updateImagingStudy(inserted.id, {
+      await gated(token, () => emrApi.updateImagingStudy(inserted.id, {
         report,
         reportGeneratedAt: new Date().toISOString(),
         status: 'Completed',
-      });
+      }));
     } catch (error) {
+      if (error instanceof OrderWriteDropped) return; // chart/attempt changed: nothing more is written
       console.error('Failed to generate imaging report', error);
-      await emrApi.updateImagingStudy(inserted.id, { status: 'Failed' });
+      await writeGate.write(token, () => emrApi.updateImagingStudy(inserted.id, { status: 'Failed' }));
     } finally {
       onImagingStudyUpdated?.();
     }
@@ -268,6 +297,9 @@ export function OrdersManagement({
   const autoRecoveredLabOrderIds = useRef<Set<string>>(new Set());
 
   const retryLabGeneration = async (order: MedicalOrder) => {
+    // Same order id AND the active attempt/stage/patient (or a case-level row for the author); else nothing is sent.
+    const started = writeGate.begin(order);
+    if (!('token' in started)) return;
     if (recoveringLabOrderIds.current.has(order.id)) return;
     recoveringLabOrderIds.current.add(order.id);
     const request = requestIdentity.capture();
@@ -277,28 +309,32 @@ export function OrdersManagement({
         effectiveRoomId: order.roomId ?? null,
         effectiveAssignmentId: order.assignmentId ?? null,
         forceBaseline: order.overrideScope === 'baseline',
-      });
+      }, started.token);
     } finally {
       recoveringLabOrderIds.current.delete(order.id);
     }
+    if (!writeGate.isCurrent(started.token)) return;
     const refreshed = await emrApi.listOrders(patient.id, assignmentId, patient.roomId ?? null);
     if (requestIdentity.isCurrent(request)) setOrders(refreshed);
   };
 
   // Recover lab orders abandoned mid-generation (closed tab, lost status write). Runs once per
   // order per mount so a persistently failing order cannot loop; failed orders stay manual.
+  // Never on view for anyone who may not write orders (school admins, read-only/completed/unresolved attempts), and
+  // only for rows of the active attempt (or case-level rows for the Super Admin author).
   useEffect(() => {
+    if (!canWriteOrders) return;
     // Wait for room context so a recovered run gets the same prompt inputs as a fresh order.
     if (patient.roomId && !roomMeta) return;
     const now = Date.now();
     orders
-      .filter((order) => isStaleLabGeneration(order, now) && !autoRecoveredLabOrderIds.current.has(order.id))
+      .filter((order) => canWriteOrder(order) && isStaleLabGeneration(order, now) && !autoRecoveredLabOrderIds.current.has(order.id))
       .forEach((order) => {
         autoRecoveredLabOrderIds.current.add(order.id);
         retryLabGeneration(order).catch((error) => console.error('Automatic lab recovery failed', error));
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orders, roomMeta]);
+  }, [orders, roomMeta, canWriteOrders]);
 
   // Generates, validates, and saves the labs for one saved Lab order, then settles its
   // lab_generation_status. Used both when an order is placed and to recover orders that
@@ -306,12 +342,13 @@ export function OrdersManagement({
   const runLabGenerationForOrder = async (
     saved: MedicalOrder,
     scope: { contextualRoomId: number | null; effectiveRoomId: number | null; effectiveAssignmentId: string | null; forceBaseline: boolean },
+    token: OrderWriteToken,
   ): Promise<void> => {
     const { contextualRoomId, effectiveRoomId, effectiveAssignmentId, forceBaseline: scopeBaseline } = scope;
-    await emrApi.updateLabGenerationState(saved.id, {
+    if ((await writeGate.write(token, () => emrApi.updateLabGenerationState(saved.id, {
       labGenerationStatus: 'generating',
       labGenerationAttemptedAt: new Date().toISOString(),
-    });
+    }))) === ORDER_WRITE_REFUSED) return;
     let expectedLabCount = 0;
     try {
       const requestedTests = resolveLabTemplates(saved.orderName).map((template) => ({
@@ -326,7 +363,7 @@ export function OrdersManagement({
       const existingResults = await emrApi.listLabResultsForOrder(saved.id);
       if (existingResults.length) {
         validateCompleteLabPanel(requestedTests, existingResults);
-        await emrApi.updateLabGenerationState(saved.id, { labGenerationStatus: 'completed' });
+        await gated(token, () => emrApi.updateLabGenerationState(saved.id, { labGenerationStatus: 'completed' }));
         onLabsGenerated?.();
         return;
       }
@@ -345,7 +382,8 @@ export function OrdersManagement({
         resultTime?: string;
       }> | null = null;
       try {
-        const aiResponse = await withTimeout(supabase.functions.invoke('lab-results', {
+        // The edge call itself is gated too: a dropped retry/generation never reaches the lab generator.
+        const aiResponse = await gated(token, () => withTimeout(supabase.functions.invoke('lab-results', {
           body: {
           orderName: saved.orderName,
           priority: saved.priority,
@@ -399,7 +437,7 @@ export function OrdersManagement({
             })),
           },
           },
-        }), LAB_GENERATION_TIMEOUT_MS, 'Lab result generation');
+        }), LAB_GENERATION_TIMEOUT_MS, 'Lab result generation'));
         if (!aiResponse.error) {
           generatedLabs = Array.isArray((aiResponse.data as { labs?: unknown })?.labs)
             ? ((aiResponse.data as { labs: unknown }).labs as typeof generatedLabs)
@@ -407,6 +445,7 @@ export function OrdersManagement({
         }
         if (aiResponse.error) console.warn('AI lab generation unavailable; using deterministic fallback', await readSupabaseErrorDiagnostic(aiResponse.error));
       } catch (error) {
+        if (error instanceof OrderWriteDropped) throw error;
         console.warn('AI lab generation unavailable; using deterministic fallback', await readSupabaseErrorDiagnostic(error));
       }
 
@@ -455,22 +494,23 @@ export function OrdersManagement({
         sourceOrderId: saved.id,
       }));
 
-      const writeResult = await emrApi.addLabResults(labsWithScope, effectiveRoomId);
+      const writeResult = await gated(token, () => emrApi.addLabResults(labsWithScope, effectiveRoomId));
       if (!writeResult.ok) {
         throw new Error(`Could not save generated labs: ${writeResult.error}`);
       }
-      await emrApi.updateLabGenerationState(saved.id, { labGenerationStatus: 'completed' });
+      await gated(token, () => emrApi.updateLabGenerationState(saved.id, { labGenerationStatus: 'completed' }));
       onLabsGenerated?.();
     } catch (err) {
+      if (err instanceof OrderWriteDropped || !writeGate.isCurrent(token)) return; // chart/attempt moved on: write nothing
       console.error('Failed to generate ordered labs', await readSupabaseErrorDiagnostic(err));
       const persisted = await emrApi.listLabResultsForOrder(saved.id);
       if (expectedLabCount > 0 && persisted.length >= expectedLabCount) {
-        await emrApi.updateLabGenerationState(saved.id, { labGenerationStatus: 'completed' });
+        if ((await writeGate.write(token, () => emrApi.updateLabGenerationState(saved.id, { labGenerationStatus: 'completed' }))) === ORDER_WRITE_REFUSED) return;
         onLabsGenerated?.();
         return;
       }
       const message = err instanceof Error ? err.message : 'Lab generation failed. Retry this order.';
-      await emrApi.updateLabGenerationState(saved.id, { labGenerationStatus: 'failed', labGenerationError: message });
+      if ((await writeGate.write(token, () => emrApi.updateLabGenerationState(saved.id, { labGenerationStatus: 'failed', labGenerationError: message }))) === ORDER_WRITE_REFUSED) return;
       setOrderSaveError(`${saved.orderName} was ordered, but results could not be generated: ${message}`);
     }
   };
@@ -488,14 +528,22 @@ export function OrdersManagement({
       ? adjustedOrder.assignmentId ?? assignmentId ?? null
       : adjustedOrder.assignmentId ?? assignmentId ?? null;
     const orderForState = { ...adjustedOrder, roomId: effectiveRoomId, assignmentId: effectiveAssignmentId };
+    // The new row must belong to the active attempt (or be case-level for the author); otherwise nothing is sent.
+    const started = writeGate.begin(orderForState);
+    if (!('token' in started)) {
+      setOrderSaveError(ORDER_READ_ONLY_MESSAGES[orderAccess.allowed ? 'read_only_view' : orderAccess.reason]);
+      return;
+    }
+    const { token } = started;
 
     setOrderSaveError(null);
-    const saved = await emrApi.addOrder(
+    const saved = await writeGate.write(token, () => emrApi.addOrder(
       {
         ...orderForState,
       },
       effectiveRoomId,
-    );
+    ));
+    if (saved === ORDER_WRITE_REFUSED) return;
     if (!saved) {
       setOrderSaveError('Could not save this order. Please try again.');
       return;
@@ -509,19 +557,25 @@ export function OrdersManagement({
         contextualRoomId,
         effectiveRoomId,
         effectiveAssignmentId,
+        token,
       );
     }
 
     if (adjustedOrder.category === 'Lab' && shouldGenerateLabForOrder(adjustedOrder.orderName, adjustedOrder.priority)) {
-      await runLabGenerationForOrder(saved, { contextualRoomId, effectiveRoomId, effectiveAssignmentId, forceBaseline: Boolean(forceBaseline) });
+      await runLabGenerationForOrder(saved, { contextualRoomId, effectiveRoomId, effectiveAssignmentId, forceBaseline: Boolean(forceBaseline) }, token);
     }
+    if (!writeGate.isCurrent(token)) return;
     onOrderAdded?.(saved);
   };
 
   const handleOrderStatusChange = async (orderId: string, newStatus: MedicalOrder['status']) => {
     const existing = orders.find((order) => order.id === orderId);
     if (!existing) return;
-    const updated = await emrApi.updateOrder(orderId, { status: newStatus }, existing.recordVersion);
+    // Exactly this order id, and only if its row belongs to the active attempt/patient/stage (author: case-level).
+    const started = writeGate.begin(existing);
+    if (!('token' in started)) return;
+    const updated = await writeGate.write(started.token, () => emrApi.updateOrder(orderId, { status: newStatus }, existing.recordVersion));
+    if (updated === ORDER_WRITE_REFUSED || !writeGate.isCurrent(started.token)) return;
     if (updated && 'conflict' in updated) {
       setOrders((prev) => prev.map((order) => (order.id === orderId ? updated.current : order)));
       setOrderSaveError('This order changed elsewhere. The newer server version is now shown.');
@@ -531,6 +585,7 @@ export function OrdersManagement({
   };
 
   const handlePlaceIvOrder = async () => {
+    if (!canWriteOrders) return;
     const quickIvOrder: MedicalOrder = {
       id: crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(),
       patientId: patient.id,
@@ -605,6 +660,11 @@ export function OrdersManagement({
 
   const handleSaveEdit = async () => {
     if (!editingOrder) return;
+    const started = writeGate.begin(editingOrder);
+    if (!canEditOrders || !('token' in started)) {
+      setEditingOrder(null);
+      return;
+    }
     const updates: Partial<MedicalOrder> = {
       orderName: editForm.orderName.trim() || editingOrder.orderName,
       dose: editForm.dose || null,
@@ -615,7 +675,8 @@ export function OrdersManagement({
       instructions: editForm.instructions || undefined,
     };
 
-    const updated = await emrApi.updateOrder(editingOrder.id, updates, editingOrder.recordVersion);
+    const updated = await writeGate.write(started.token, () => emrApi.updateOrder(editingOrder.id, updates, editingOrder.recordVersion));
+    if (updated === ORDER_WRITE_REFUSED || !writeGate.isCurrent(started.token)) return;
     if (updated && 'conflict' in updated) {
       setOrders((prev) => prev.map((o) => (o.id === editingOrder.id ? updated.current : o)));
       setOrderSaveError('This order changed elsewhere. The newer server version is now shown.');
@@ -626,7 +687,11 @@ export function OrdersManagement({
   };
 
   const handleDelete = async (orderId: string) => {
-    await emrApi.deleteOrder(orderId);
+    const existing = orders.find((order) => order.id === orderId);
+    const started = existing && canEditOrders ? writeGate.begin(existing) : null;
+    if (!started || !('token' in started)) return;
+    if ((await writeGate.write(started.token, () => emrApi.deleteOrder(orderId))) === ORDER_WRITE_REFUSED) return;
+    if (!writeGate.isCurrent(started.token)) return;
     setOrders((prev) => prev.filter((o) => o.id !== orderId));
   };
 
@@ -638,6 +703,7 @@ export function OrdersManagement({
     return order.category === selectedCategory;
   };
 
+  const readOnlyMessage = orderAccess.allowed ? null : ORDER_READ_ONLY_MESSAGES[orderAccess.reason];
   const filteredOrders = orders.filter((order) => matchesCategory(order));
   const activeOrders = filteredOrders.filter((order) => order.status === 'Active');
   const pendingOrders = filteredOrders.filter((order) => order.status === 'Pending');
@@ -700,15 +766,29 @@ export function OrdersManagement({
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" onClick={() => void handlePlaceIvOrder()}>
+          <Button variant="outline" disabled={!canWriteOrders} title={canWriteOrders ? undefined : readOnlyMessage} onClick={() => void handlePlaceIvOrder()}>
             Place IV order
           </Button>
-          <Button onClick={() => setShowOrderEntry(!showOrderEntry)} className="flex items-center gap-2">
+          <Button
+            disabled={!canWriteOrders}
+            title={canWriteOrders ? undefined : readOnlyMessage}
+            onClick={() => canWriteOrders && setShowOrderEntry(!showOrderEntry)}
+            className="flex items-center gap-2"
+          >
             <Plus className="h-4 w-4" />
             New Order
           </Button>
         </div>
       </div>
+
+      {readOnlyMessage && (
+        <div className="space-y-2" data-testid="orders-read-only-notice">
+          <p role="note" className="rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+            {readOnlyMessage}
+          </p>
+          {!orderAccess.allowed && orderAccess.reason === 'school_admin' && !assignmentId && <CaseReadOnlyNotice />}
+        </div>
+      )}
 
       {orderSaveError && (
         <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
@@ -726,7 +806,7 @@ export function OrdersManagement({
         </TabsList>
       </Tabs>
 
-      {showOrderEntry && (
+      {showOrderEntry && canWriteOrders && (
         <OrderEntry
           patient={patient}
           assignmentId={assignmentId}
@@ -788,7 +868,7 @@ export function OrdersManagement({
                           {order.instructions && <div>Notes: {order.instructions}</div>}
                           <div>Ordered: {studentView ? formatStudentRelativeTime(order.orderTime, studentCaseClock) : (order.orderTime ? new Date(order.orderTime).toLocaleString() : 'Not recorded')}</div>
                           {order.scheduledTime && <div>Scheduled: {studentView ? formatStudentRelativeTime(order.scheduledTime, studentCaseClock) : new Date(order.scheduledTime).toLocaleString()}</div>}
-                          {canRetryLabGeneration(order, Date.now()) && (
+                          {canRetryLabGeneration(order, Date.now()) && canWriteOrder(order) && (
                             <div className="flex flex-wrap items-center gap-2 text-red-600" title={order.labGenerationError ?? undefined}>
                               <span>{order.labGenerationStatus === 'failed' ? 'Lab result generation failed — retry needed' : 'Lab results did not finish generating'}</span>
                               <Button size="sm" variant="outline" disabled={recoveringLabOrderIds.current.has(order.id)} onClick={() => void retryLabGeneration(order).catch((error) => console.error('Lab retry failed', error))}>
@@ -816,7 +896,7 @@ export function OrdersManagement({
                         </div>
                       </TableCell>
                       <TableCell>
-                        <div className="flex gap-1">
+                        {canWriteOrder(order) && <div className="flex gap-1">
                           <Button
                             size="sm"
                             variant="outline"
@@ -841,7 +921,7 @@ export function OrdersManagement({
                               </Button>
                             </>
                           )}
-                        </div>
+                        </div>}
                       </TableCell>
                     </TableRow>
                   ))}
@@ -854,7 +934,7 @@ export function OrdersManagement({
         </CardContent>
       </Card>
       <EditOrderModal
-        order={editingOrder}
+        order={canEditOrders ? editingOrder : null}
         form={editForm}
         onChange={(field, value) =>
           setEditForm((prev) => ({

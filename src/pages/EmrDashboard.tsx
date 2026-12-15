@@ -50,6 +50,7 @@ import Navbar from '../components/Navbar';
 import AdminLayout from '../components/admin/AdminLayout';
 import { useAuthStore } from '../stores/authStore';
 import { canEditCaseContent, hasAdminAccess, isSuperAdmin, isTestUser } from '../lib/roles';
+import { decideOrderWriteAccess, resolveOrderAttemptState } from '../features/emr/lib/orderAccess';
 import { supabase } from '../lib/supabase';
 import { fetchSpecialtiesForRoom, hasObgynSpecialty } from '../lib/roomHelpers';
 import { useRequestIdentity } from '../hooks/useRequestIdentity';
@@ -161,10 +162,18 @@ export default function EmrDashboard() {
     requestedTab: searchParams.get('tab'),
     monitoring: monitoringTab ? 'available' : monitoring.status === 'loading' ? 'loading' : 'unavailable',
   });
-  const writableAssignmentStatuses = new Set(['assigned', 'in_progress', 'bedside']);
-  const studentEmrReadOnly = !educatorAccess && (
-    !effectiveAssignmentId || assignmentStatusKey !== effectiveAssignmentId || !assignmentStatus || !writableAssignmentStatuses.has(assignmentStatus)
-  );
+  // Attempt state from the verified read of THIS attempt (learners/test users: only their own, see getMarAssignmentContext).
+  const orderAttemptState = resolveOrderAttemptState({ assignmentId: effectiveAssignmentId, statusKey: assignmentStatusKey, status: assignmentStatus });
+  const studentEmrReadOnly = !educatorAccess && orderAttemptState !== 'active';
+  // The single order write decision for the Orders tab and every order write on this page (incl. automatic ones).
+  const orderAccess = decideOrderWriteAccess({
+    profile,
+    forceBaseline,
+    assignmentId: effectiveAssignmentId,
+    attempt: orderAttemptState,
+    patientId: selectedPatient?.id ?? '',
+    roomId: selectedPatient?.roomId ?? null,
+  });
   const patientRequest = useRequestIdentity(
     `${chartEpoch}:${selectedPatient?.id ?? 'none'}:${selectedPatient?.roomId ?? 'none'}:${effectiveAssignmentId ?? 'none'}`,
   );
@@ -1267,7 +1276,7 @@ export default function EmrDashboard() {
                             </div>
                           </div>
                         ))}
-                        {isSuperAdmin(profile) && (
+                        {isSuperAdmin(profile) && orderAccess.allowed && (
                           <div className="flex gap-2">
                             <Button size="sm" variant="outline" onClick={() => setActiveTab('orders')}>
                               Manage orders
@@ -1654,6 +1663,7 @@ export default function EmrDashboard() {
                 onOrderAdded={() => setLabsRefreshToken((token) => token + 1)}
                 onLabsGenerated={() => setLabsRefreshToken((token) => token + 1)}
                 onImagingStudyUpdated={() => setImagingRefreshToken((token) => token + 1)}
+                orderAccess={orderAccess}
               />
             </TabsContent>
 
@@ -2055,6 +2065,7 @@ export default function EmrDashboard() {
               <Button
                 onClick={async () => {
                   if (!medForm.name.trim()) return;
+                  if (!orderAccess.allowed) return; // same order write decision as the Orders tab
                   const request = capturePatientRequest();
                   const newOrder: MedicalOrder = {
                     id: crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(),
