@@ -37,3 +37,6 @@ create table if not exists public.walkthrough_progress (
   id uuid primary key default gen_random_uuid(), enrollment_id uuid, user_id uuid not null,
   video_id uuid not null, video_version integer not null, position_seconds numeric,
   watched_intervals jsonb, completion_method text, completed_at timestamptz, last_activity_at timestamptz);
+-- The generated preview recreated medical_orders without client grants. Production (Supabase default privileges) grants
+-- table privileges to authenticated; RLS policies and the guards decide. Restore that so the PR 95 guard is what refuses.
+grant select, insert, update, delete on public.medical_orders to authenticated, service_role;
