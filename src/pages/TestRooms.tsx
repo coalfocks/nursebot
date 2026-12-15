@@ -8,6 +8,8 @@ import { isTestUser } from '../lib/roles';
 import type { Database } from '../lib/database.types';
 import { fetchSpecialtiesForRoom } from '../lib/roomHelpers';
 import { testUserAssignmentRpcArgs, type AssignmentCreateRow } from '../lib/assignmentCreation';
+import { isLibraryRoom } from '../lib/classAssignmentEligibility';
+import { PRACTICE_LOCKED_MESSAGE, PracticeLockedError, startPracticeAttempt } from '../lib/practiceCases';
 
 type RpcError = {
   code?: string;
@@ -33,7 +35,33 @@ type Room = Database['public']['Tables']['rooms']['Row'] & {
 type AssignmentSummary = Pick<
   Database['public']['Tables']['student_room_assignments']['Row'],
   'id' | 'room_id' | 'status' | 'created_at'
-> & { case_key_version?: string | null; is_sandbox?: boolean };
+> & { case_key_version?: string | null; is_sandbox?: boolean; completed_at?: string | null };
+
+type VerifiedSession = AssignmentSummary & { student_id: string | null; completed_at: string | null };
+
+const SESSION_COLUMNS = 'id, room_id, status, created_at, case_key_version, is_sandbox, completed_at';
+const VERIFY_COLUMNS = `${SESSION_COLUMNS}, student_id`;
+
+/** Same statuses the attempt-orders guard treats as writable (assigned, in_progress, bedside). */
+export const WRITABLE_TEST_SESSION_STATUSES = ['assigned', 'in_progress', 'bedside'] as const;
+
+export const isWritableTestSession = (session: Pick<AssignmentSummary, 'status' | 'completed_at'>) =>
+  (WRITABLE_TEST_SESSION_STATUSES as readonly string[]).includes(String(session.status ?? '')) && !session.completed_at;
+
+/** Attempt rows cleared by the destructive reset of an ACTIVE sandbox session, in order. */
+export const TEST_SESSION_RESET_TABLES = [
+  'lab_results',
+  'medical_orders',
+  'vital_signs',
+  'clinical_notes',
+  'imaging_studies',
+  'chat_messages',
+] as const;
+
+export const RESET_ACTIVE_CONFIRM = 'Reset this room? This clears labs, orders, vitals, notes, imaging, and chat for your test session.';
+export const RESET_COMPLETED_CONFIRM = 'Start a fresh session? Your completed session, grades, feedback and MAR history stay unchanged.';
+export const STATUS_UNCONFIRMED_MESSAGE = 'Could not confirm the session status. Nothing was changed.';
+export const COMPLETED_NOTE = 'Completed sessions are kept; Reset starts a new one.';
 
 export default function TestRooms() {
   const { user, profile } = useAuthStore();
@@ -48,6 +76,13 @@ export default function TestRooms() {
   const [checkingMarRoomIds, setCheckingMarRoomIds] = useState<Set<number>>(new Set());
   const [checkingRoomId, setCheckingRoomId] = useState<number | null>(null);
   const pendingAssignmentsRef = useRef<Map<number, AssignmentCreateRow>>(new Map());
+  // Pending Library (gated) attempt ids per room: reused on retry so a lost response replays instead of duplicating.
+  const pendingLibraryAttemptRef = useRef<Map<number, string>>(new Map());
+  // Synchronous per-room lock: a double click or rapid clicks run exactly one reset / fresh start / open.
+  const roomActionLockRef = useRef<Set<number>>(new Set());
+  const assignmentsRef = useRef<Map<number, AssignmentSummary>>(assignmentsByRoom);
+  assignmentsRef.current = assignmentsByRoom;
+  const [libraryRoomId, setLibraryRoomId] = useState<number | null>(null);
   const marReadinessRequestRef = useRef<Map<number, number>>(new Map());
   const pendingMarReadinessRef = useRef<Set<string>>(new Set());
 
@@ -101,8 +136,10 @@ export default function TestRooms() {
       try {
         const { data, error: assignmentsError } = await supabase
           .from('student_room_assignments')
-          .select('id, room_id, status, created_at, case_key_version, is_sandbox')
+          .select(SESSION_COLUMNS)
           .eq('student_id', user.id)
+          // Test Rooms only ever lists, opens or resets this user's own SANDBOX sessions (never classroom attempts).
+          .eq('is_sandbox', true)
           .order('created_at', { ascending: false });
 
         if (assignmentsError) throw assignmentsError;
@@ -110,6 +147,8 @@ export default function TestRooms() {
         if (isMounted) {
           const nextMap = new Map<number, AssignmentSummary>();
           (data ?? []).forEach((assignment) => {
+            const row = assignment as AssignmentSummary & { student_id?: string | null };
+            if (row.is_sandbox !== true || (row.student_id !== undefined && row.student_id !== user.id)) return;
             if (!nextMap.has(assignment.room_id)) {
               nextMap.set(assignment.room_id, assignment as AssignmentSummary);
             }
@@ -124,18 +163,101 @@ export default function TestRooms() {
       }
     };
 
+    // The Learning Library room is started only through its gated server RPC (seven-video playback gate).
+    const loadLibraryRoom = async () => {
+      try {
+        const { data, error: cardError } = await callGeneratedRpc('get_learning_library_practice_card', {});
+        const roomId = Number((data as { roomId?: unknown } | null)?.roomId);
+        if (!cardError && Number.isInteger(roomId) && isMounted) setLibraryRoomId(roomId);
+      } catch {
+        // Older servers: fall back to the Room 101 naming rule.
+      }
+    };
+
     void loadRooms();
     void loadAssignments();
+    void loadLibraryRoom();
 
     return () => {
       isMounted = false;
     };
   }, [user, canAccess, navigate]);
 
+  const isLibraryRoomId = (roomId: number) => {
+    if (libraryRoomId !== null && roomId === libraryRoomId) return true;
+    const room = rooms.find((candidate) => candidate.id === roomId);
+    return room ? isLibraryRoom(room) : false;
+  };
+
+  const readSandboxSession = async (assignmentId: string) => {
+    if (!user) return null;
+    const { data, error: readError } = await supabase
+      .from('student_room_assignments')
+      .select(SESSION_COLUMNS)
+      .eq('id', assignmentId)
+      .eq('student_id', user.id)
+      .eq('is_sandbox', true)
+      .maybeSingle();
+    if (readError || !data) return null;
+    return data as AssignmentSummary;
+  };
+
+  const setRoomSession = (roomId: number, session: AssignmentSummary | null) => {
+    setAssignmentsByRoom((prev) => {
+      const next = new Map(prev);
+      if (session) next.set(roomId, session);
+      else next.delete(roomId);
+      assignmentsRef.current = next;
+      return next;
+    });
+  };
+
+  /** Learning Library room: one gated server call (replay, resume, seven-video gate, create). Never the ungated chain. */
+  const startLibraryAttempt = async (roomId: number) => {
+    if (!user) return null;
+    const pendingId = pendingLibraryAttemptRef.current.get(roomId) ?? crypto.randomUUID();
+    pendingLibraryAttemptRef.current.set(roomId, pendingId);
+    let startedId: string;
+    try {
+      const started = await startPracticeAttempt(supabase as unknown as Parameters<typeof startPracticeAttempt>[0], {
+        role: 'test_user', userId: user.id, schoolId: profile?.school_id ?? null, roomId, assignmentId: pendingId,
+      });
+      startedId = started.assignmentId;
+    } catch (err) {
+      console.error('Library test session start refused', err);
+      setError(err instanceof PracticeLockedError
+        ? `${PRACTICE_LOCKED_MESSAGE} Nothing was changed.`
+        : `${err instanceof Error ? err.message : 'The Library session could not be started.'} Nothing was changed.`);
+      return null;
+    }
+    const data = await readSandboxSession(startedId);
+    if (!data || data.room_id !== roomId) {
+      setError('The test session may have been created, but its readback failed. Retry the same room to reconcile it.');
+      return null;
+    }
+    pendingLibraryAttemptRef.current.delete(roomId);
+    setRoomSession(roomId, data);
+    return data;
+  };
+
+  /** Server view of the seven-video gate (get_learning_library_practice_card playback coverage). Fails closed. */
+  const libraryGateOpen = async () => {
+    try {
+      const { data, error: cardError } = await callGeneratedRpc('get_learning_library_practice_card', {});
+      const playback = (data as { playback?: { covered?: unknown; total?: unknown } } | null)?.playback;
+      const covered = Number(playback?.covered);
+      const total = Number(playback?.total);
+      return !cardError && Number.isFinite(covered) && Number.isFinite(total) && total > 0 && covered >= total;
+    } catch {
+      return false;
+    }
+  };
+
   const ensureTestAssignment = async (roomId: number, forceNew = false) => {
     if (!user) return null;
-    const existing = assignmentsByRoom.get(roomId);
+    const existing = assignmentsRef.current.get(roomId);
     if (!forceNew && existing?.case_key_version) return existing;
+    if (isLibraryRoomId(roomId)) return startLibraryAttempt(roomId);
 
     const { data: published, error: publishedError } = await callGeneratedRpc('get_mar_eligible_case_version', { p_room_id: roomId });
     const caseVersion = typeof (published as { caseVersion?: unknown } | null)?.caseVersion === 'string'
@@ -169,22 +291,27 @@ export default function TestRooms() {
       return null;
     }
 
-    const { data, error: readbackError } = await supabase
-      .from('student_room_assignments')
-      .select('id, room_id, status, created_at, case_key_version, is_sandbox')
-      .eq('id', assignment.id)
-      .maybeSingle();
-    if (readbackError || !data) {
-      console.error('Test assignment committed but readback failed', readbackError);
+    const data = await readSandboxSession(assignment.id);
+    if (!data) {
+      console.error('Test assignment committed but readback failed');
       setError('The test session may have been created, but its readback failed. Retry the same room to reconcile it.');
       return null;
     }
 
     pendingAssignmentsRef.current.delete(roomId);
-    const nextMap = new Map(assignmentsByRoom);
-    nextMap.set(roomId, data as AssignmentSummary);
-    setAssignmentsByRoom(nextMap);
-    return data as AssignmentSummary;
+    setRoomSession(roomId, data);
+    return data;
+  };
+
+  /** Runs one creation/reset action per room at a time; extra clicks while it runs are ignored. */
+  const withRoomLock = async (roomId: number, action: () => Promise<void>) => {
+    if (roomActionLockRef.current.has(roomId)) return;
+    roomActionLockRef.current.add(roomId);
+    try {
+      await action();
+    } finally {
+      roomActionLockRef.current.delete(roomId);
+    }
   };
 
   const handleCheckMarReadiness = async (roomId: number) => {
@@ -251,7 +378,7 @@ export default function TestRooms() {
     });
   };
 
-  const handleOpenRoom = async (roomId: number) => {
+  const handleOpenRoom = (roomId: number) => withRoomLock(roomId, async () => {
     setOpeningRoomId(roomId);
     setError(null);
     try {
@@ -262,9 +389,9 @@ export default function TestRooms() {
     } finally {
       setOpeningRoomId(null);
     }
-  };
+  });
 
-  const handleStartFreshRoom = async (roomId: number) => {
+  const handleStartFreshRoom = (roomId: number) => withRoomLock(roomId, async () => {
     setOpeningRoomId(roomId);
     setError(null);
     try {
@@ -275,16 +402,20 @@ export default function TestRooms() {
     } finally {
       setOpeningRoomId(null);
     }
-  };
+  });
 
-  const handleResetRoom = async (roomId: number) => {
-    const assignment = assignmentsByRoom.get(roomId);
-    if (!assignment) return;
+  /**
+   * Reset is decided ONLY by the session status re-read from the server (never the cached list):
+   *  - not this user's sandbox session, or the read fails -> nothing changes;
+   *  - completed / any non-writable status -> a NEW attempt is started; the completed attempt, its rows, grades,
+   *    feedback, chat and frozen MAR snapshot are never deleted or updated;
+   *  - active (assigned / in_progress / bedside) -> the destructive sandbox reset, stopping at the first error.
+   */
+  const handleResetRoom = (roomId: number) => withRoomLock(roomId, async () => {
+    const cached = assignmentsRef.current.get(roomId);
+    if (!cached) return;
     if (!user) {
       setError('You must be signed in to reset a test session.');
-      return;
-    }
-    if (!window.confirm('Reset this room? This clears labs, orders, vitals, notes, imaging, and chat for your test session.')) {
       return;
     }
 
@@ -292,55 +423,73 @@ export default function TestRooms() {
     setError(null);
 
     try {
-      const results = await Promise.all([
-        supabase.from('lab_results').delete().eq('assignment_id', assignment.id),
-        supabase.from('medical_orders').delete().eq('assignment_id', assignment.id),
-        supabase.from('vital_signs').delete().eq('assignment_id', assignment.id),
-        supabase.from('clinical_notes').delete().eq('assignment_id', assignment.id),
-        supabase.from('imaging_studies').delete().eq('assignment_id', assignment.id),
-        supabase.from('chat_messages').delete().eq('assignment_id', assignment.id),
-      ]);
-
-      const firstError = results.find((result) => result.error);
-      if (firstError?.error) {
-        console.error('Failed to reset test session', firstError.error);
-        setError('Reset failed. Please try again.');
+      const { data, error: verifyError } = await supabase
+        .from('student_room_assignments')
+        .select(VERIFY_COLUMNS)
+        .eq('id', cached.id)
+        .eq('student_id', user.id)
+        .eq('is_sandbox', true)
+        .maybeSingle();
+      const session = data as VerifiedSession | null;
+      if (verifyError || !session) {
+        if (verifyError) console.error('Failed to confirm test session status', verifyError);
+        setError(STATUS_UNCONFIRMED_MESSAGE);
+        return;
+      }
+      if (session.id !== cached.id || session.student_id !== user.id || session.is_sandbox !== true || session.room_id !== roomId) {
+        setError('This is not your test session. Nothing was changed.');
+        return;
       }
 
-      const { error: deleteError } = await supabase
+      if (!isWritableTestSession(session)) {
+        // Completed attempt: keep it exactly as it is and start a new one.
+        if (!window.confirm(RESET_COMPLETED_CONFIRM)) return;
+        const fresh = await ensureTestAssignment(roomId, true);
+        if (!fresh) {
+          console.error('Failed to start a fresh test session');
+          setError((current) => `${current ?? 'A fresh session could not be started.'} Your completed session was not changed.`);
+        }
+        return;
+      }
+
+      if (isLibraryRoomId(roomId) && !(await libraryGateOpen())) {
+        // The replacement Library attempt would be refused by the server gate: do not clear the active one first.
+        setError(`${PRACTICE_LOCKED_MESSAGE} Nothing was changed.`);
+        return;
+      }
+      if (!window.confirm(RESET_ACTIVE_CONFIRM)) return;
+
+      for (const table of TEST_SESSION_RESET_TABLES) {
+        const { error: rowError } = await supabase.from(table).delete().eq('assignment_id', session.id);
+        if (rowError) {
+          console.error(`Failed to reset test session (${table})`, rowError);
+          setError('Reset failed. Your test session was kept; please try again.');
+          return;
+        }
+      }
+
+      const { data: removed, error: deleteError } = await supabase
         .from('student_room_assignments')
         .delete()
-        .eq('id', assignment.id);
+        .eq('id', session.id)
+        .eq('student_id', user.id)
+        .eq('is_sandbox', true)
+        .in('status', [...WRITABLE_TEST_SESSION_STATUSES])
+        .is('completed_at', null)
+        .select('id');
 
-      if (deleteError) {
-        console.error('Failed to remove old test session', deleteError);
-        setError('Reset failed. Please try again.');
+      if (deleteError || !Array.isArray(removed) || removed.length !== 1) {
+        console.error('Failed to remove old test session', deleteError ?? 'no active sandbox row matched');
+        setError('Reset failed. Your test session was kept; please try again.');
         return;
       }
 
-      setAssignmentsByRoom((prev) => {
-        const next = new Map(prev);
-        next.delete(roomId);
-        return next;
-      });
-      const newAssignment = await ensureTestAssignment(roomId);
-
+      setRoomSession(roomId, null);
+      const newAssignment = await ensureTestAssignment(roomId, true);
       if (!newAssignment) {
         console.error('Failed to create fresh test session');
-        setError('Reset succeeded, but a fresh session could not be created.');
-        setAssignmentsByRoom((prev) => {
-          const next = new Map(prev);
-          next.delete(roomId);
-          return next;
-        });
-        return;
+        setError('The old test session was cleared, but a fresh session could not be created. Click "Start session" to retry.');
       }
-
-      setAssignmentsByRoom((prev) => {
-        const next = new Map(prev);
-        next.set(roomId, newAssignment as AssignmentSummary);
-        return next;
-      });
     } catch (err) {
       console.error('Failed to reset test session', err);
       setError('Reset failed. Please try again.');
@@ -351,7 +500,7 @@ export default function TestRooms() {
         return next;
       });
     }
-  };
+  });
 
   if (!user) {
     return null;
@@ -365,7 +514,7 @@ export default function TestRooms() {
           <h1 className="text-2xl font-bold text-gray-900">Test Rooms</h1>
           <p className="mt-2 text-sm text-gray-600">
             Launch a sandbox session for any room without needing an admin assignment. Reset clears all data for your
-            test session only.
+            active test session only; completed sessions are kept and Reset starts a new one.
           </p>
         </div>
 
@@ -419,7 +568,7 @@ export default function TestRooms() {
                       type="button"
                       onClick={() => handleOpenRoom(room.id)}
                       className="inline-flex items-center rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
-                      disabled={isOpening}
+                      disabled={isOpening || isResetting}
                     >
                       {isOpening ? (
                         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -432,7 +581,7 @@ export default function TestRooms() {
                       type="button"
                       onClick={() => handleResetRoom(room.id)}
                       className="inline-flex items-center rounded-md border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60"
-                      disabled={!assignment || isResetting}
+                      disabled={!assignment || isResetting || isOpening}
                     >
                       {isResetting ? (
                         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -445,7 +594,7 @@ export default function TestRooms() {
                       type="button"
                       onClick={() => handleStartFreshRoom(room.id)}
                       className="inline-flex items-center rounded-md border border-blue-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-60"
-                      disabled={isOpening}
+                      disabled={isOpening || isResetting}
                       title="Creates a new immutable attempt and leaves this session's history unchanged"
                     >
                       Start fresh (preserve history)
@@ -465,6 +614,9 @@ export default function TestRooms() {
                       </span>
                     )}
                   </div>
+                  {assignment && !isWritableTestSession(assignment) && (
+                    <p className="mt-2 text-xs text-gray-500">{COMPLETED_NOTE}</p>
+                  )}
                   {marReadiness && (
                     <div className="mt-3 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-700" role="status">
                       {marReadiness.kind === 'rpc-error' && (
