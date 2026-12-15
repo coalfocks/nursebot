@@ -52,6 +52,7 @@ const RESET_ACTIVE_CONFIRM = 'Reset this room? This clears labs, orders, vitals,
 const RESET_COMPLETED_CONFIRM = 'Start a fresh session? Your completed session, grades, feedback and MAR history stay unchanged.';
 const STATUS_UNCONFIRMED_MESSAGE = 'Could not confirm the session status. Nothing was changed.';
 const RECONCILE_UNCONFIRMED_MESSAGE = 'Could not confirm whether the last reset went through. Nothing was opened or created; try again.';
+const RESET_UNRESOLVED_MESSAGE = 'Could not find your session or its replacement right now. Nothing was opened or created. Try again in a moment, or reload the page to see your current sessions.';
 const RESET_ALREADY_DONE_NOTICE = 'The earlier reset had already gone through. Your fresh session is ready; nothing was created again.';
 const COMPLETED_NOTE = 'Completed sessions are kept; Reset starts a new one.';
 
@@ -63,6 +64,7 @@ export default function TestRooms() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [offerReload, setOfferReload] = useState(false);
   const [openingRoomId, setOpeningRoomId] = useState<number | null>(null);
   const [resettingRoomIds, setResettingRoomIds] = useState<Set<number>>(new Set());
   const [marReadinessByRoom, setMarReadinessByRoom] = useState<Map<number, MarReadinessCheck>>(new Map());
@@ -304,10 +306,11 @@ export default function TestRooms() {
    * together, scoped to this tester, sandbox and room:
    *  - replacement exists, original gone -> the reset went through: adopt the replacement (never create another);
    *  - original exists, no replacement   -> nothing happened: the same ids can be retried safely;
-   *  - neither                           -> the session is gone; clear the stale cache;
+   *  - neither id is visible             -> unknown too (transient empty read, or another tab already replaced it with a
+   *                                         different id): keep BOTH ids, the caller must not open or create anything;
    *  - the read fails                    -> unknown: the caller must not open or create anything.
    */
-  type PendingReset = { kind: 'none' } | { kind: 'original' } | { kind: 'replacement'; session: AssignmentSummary } | { kind: 'gone' } | { kind: 'unknown' };
+  type PendingReset = { kind: 'none' } | { kind: 'original' } | { kind: 'replacement'; session: AssignmentSummary } | { kind: 'empty' } | { kind: 'unknown' };
   const reconcilePendingReset = async (roomId: number): Promise<PendingReset> => {
     const pending = pendingResetRef.current.get(roomId);
     if (!pending || !user) return { kind: 'none' };
@@ -332,17 +335,20 @@ export default function TestRooms() {
       return { kind: 'replacement', session: replacement };
     }
     if (original) return { kind: 'original' };
-    pendingResetRef.current.delete(roomId);
-    setRoomSession(roomId, null);
-    return { kind: 'gone' };
+    // Neither id is visible. That can be a transient empty read, or another tab/session that already replaced this
+    // session with a DIFFERENT id. Either way the real state is unknown: keep both pending ids and let the caller block
+    // creation and navigation until a retry or a reload shows the truth.
+    return { kind: 'empty' };
   };
+
+  const blockUnresolvedReset = () => { setError(RESET_UNRESOLVED_MESSAGE); setOfferReload(true); };
 
   /** After a reset whose outcome is unknown: look at both ids and tell the truth without opening or creating anything. */
   const explainUnconfirmedReset = async (roomId: number) => {
     const outcome = await reconcilePendingReset(roomId);
     if (outcome.kind === 'replacement') setNotice(RESET_ALREADY_DONE_NOTICE);
     else if (outcome.kind === 'original') setError('Reset could not be confirmed. Your test session is unchanged; click Reset again to retry safely.');
-    else if (outcome.kind === 'gone') setError('That test session no longer exists. Nothing was created; use Start session.');
+    else if (outcome.kind === 'empty') blockUnresolvedReset();
     else setError('Reset could not be confirmed. Nothing was opened or created; check again in a moment.');
   };
 
@@ -425,9 +431,11 @@ export default function TestRooms() {
     setOpeningRoomId(roomId);
     setError(null);
     setNotice(null);
+    setOfferReload(false);
     try {
       const pendingReset = await reconcilePendingReset(roomId);
       if (pendingReset.kind === 'unknown') { setError(RECONCILE_UNCONFIRMED_MESSAGE); return; }
+      if (pendingReset.kind === 'empty') { blockUnresolvedReset(); return; }
       if (pendingReset.kind === 'replacement') { navigate(`/assignment/${pendingReset.session.id}`); return; }
       const assignment = await ensureTestAssignment(roomId);
       if (assignment) {
@@ -442,9 +450,11 @@ export default function TestRooms() {
     setOpeningRoomId(roomId);
     setError(null);
     setNotice(null);
+    setOfferReload(false);
     try {
       const pendingReset = await reconcilePendingReset(roomId);
       if (pendingReset.kind === 'unknown') { setError(RECONCILE_UNCONFIRMED_MESSAGE); return; }
+      if (pendingReset.kind === 'empty') { blockUnresolvedReset(); return; }
       if (pendingReset.kind === 'replacement') { navigate(`/assignment/${pendingReset.session.id}`); return; }
       const assignment = await ensureTestAssignment(roomId, true);
       if (assignment) {
@@ -473,12 +483,13 @@ export default function TestRooms() {
     setResettingRoomIds((prev) => new Set(prev).add(roomId));
     setError(null);
     setNotice(null);
+    setOfferReload(false);
 
     try {
       const pendingReset = await reconcilePendingReset(roomId);
       if (pendingReset.kind === 'unknown') { setError(RECONCILE_UNCONFIRMED_MESSAGE); return; }
       if (pendingReset.kind === 'replacement') { setNotice(RESET_ALREADY_DONE_NOTICE); return; }
-      if (pendingReset.kind === 'gone') { setError('That test session no longer exists. Nothing was changed; use Start session.'); return; }
+      if (pendingReset.kind === 'empty') { blockUnresolvedReset(); return; }
 
       const { data, error: verifyError } = await supabase
         .from('student_room_assignments')
@@ -601,6 +612,15 @@ export default function TestRooms() {
         {error && (
           <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
             {error}
+            {offerReload && (
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="ml-3 rounded border border-red-300 bg-white px-2 py-0.5 text-xs font-medium text-red-700 hover:bg-red-100"
+              >
+                Reload page
+              </button>
+            )}
           </div>
         )}
 

@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,6 +21,7 @@ const fake = vi.hoisted(() => ({
   verifyReadError: false,
   reconcileReadError: false,
   failReadbackOnce: false,
+  reconcileEmpty: false,
   createFailures: 0,
   resetReply: null as null | ((args: Record<string, unknown>) => RpcReply | null),
   libraryReply: null as null | ((args: Record<string, unknown>) => RpcReply),
@@ -59,8 +60,12 @@ vi.mock('../lib/supabase', () => {
         if (table === 'student_room_assignments' && fake.reconcileReadError && call.filters.some((f) => f.op === 'in' && f.column === 'id')) {
           return { data: null, error: { message: 'synthetic reconcile read failure' } };
         }
+        if (table === 'student_room_assignments' && fake.reconcileEmpty && call.filters.some((f) => f.op === 'in' && f.column === 'id')) {
+          return { data: [], error: null };
+        }
         if (table === 'student_room_assignments' && single && fake.failReadbackOnce && !call.columns?.includes('student_id')) {
           fake.failReadbackOnce = false;
+  fake.reconcileEmpty = false;
           return { data: null, error: { message: 'synthetic readback failure' } };
         }
         const found = rows.filter((row) => matches(row, call.filters)).map((row) => ({ ...row }));
@@ -442,6 +447,63 @@ describe('Test Rooms reset of an ACTIVE sandbox session (one atomic server call)
     expect(creates()).toHaveLength(0);
     expect(resets()).toHaveLength(1);
     expect(fake.db.student_room_assignments.filter((row) => row.room_id === 2)).toHaveLength(1);
+  });
+
+  describe.each([
+    ['Start session', /Start session/],
+    ['Start fresh (preserve history)', /Start fresh/],
+  ])('after a committed reset and a failed readback, an empty two-id lookup: %s', (_label, buttonName) => {
+    const commitThenFailReadback = async () => {
+      await renderPage();
+      fake.failReadbackOnce = true;
+      fireEvent.click(button('SYN-2', /Reset session/));
+      expect(await screen.findByText(/could not be read back/)).toBeInTheDocument();
+      await waitFor(() => expect(within(card('SYN-2')).getByRole('button', { name: /Start session/ })).toBeInTheDocument());
+      return String(resets()[0].args.p_new_assignment_id);
+    };
+    const expectBlocked = async () => {
+      expect(await screen.findByText(/Could not find your session or its replacement right now/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Reload page' })).toBeInTheDocument();
+      expect(creates()).toHaveLength(0);
+      expect(fake.navigate).not.toHaveBeenCalled();
+      expect(resets()).toHaveLength(1);
+    };
+
+    it('transient empty read: creates and opens nothing, keeps both ids, and a later retry opens the replacement', async () => {
+      const freshId = await commitThenFailReadback();
+      fake.reconcileEmpty = true;
+      fireEvent.click(button('SYN-2', buttonName));
+      await expectBlocked();
+      // Still blocked on a second try (the pending ids were kept, not dropped).
+      await waitFor(() => expect(button('SYN-2', buttonName)).not.toBeDisabled());
+      fireEvent.click(button('SYN-2', buttonName));
+      await waitFor(() => expect(screen.getAllByText(/Could not find your session or its replacement right now/).length).toBeGreaterThan(0));
+      expect(creates()).toHaveLength(0);
+      expect(fake.navigate).not.toHaveBeenCalled();
+      // The lookup works again: the same two ids resolve to the replacement.
+      fake.reconcileEmpty = false;
+      fireEvent.click(button('SYN-2', buttonName));
+      await waitFor(() => expect(fake.navigate).toHaveBeenCalledWith(`/assignment/${freshId}`));
+      expect(creates()).toHaveLength(0);
+      expect(fake.db.student_room_assignments.filter((row) => row.room_id === 2)).toHaveLength(1);
+    });
+
+    it('a second tab already replaced the session with a different id: creates and opens nothing until the page is reloaded', async () => {
+      const freshId = await commitThenFailReadback();
+      // The other tab's replacement (different id) supersedes the one this tab created.
+      fake.db.student_room_assignments = fake.db.student_room_assignments.filter((row) => row.id !== freshId);
+      fake.db.student_room_assignments.push(session('syn-other-tab-2', 2, 'assigned', { created_at: '2026-12-15T13:00:00Z' }));
+      fireEvent.click(button('SYN-2', buttonName));
+      await expectBlocked();
+      expect(fake.db.student_room_assignments.filter((row) => row.room_id === 2).map((row) => row.id)).toEqual(['syn-other-tab-2']);
+      // Reload: a fresh page lists the real current session and opens it, still creating nothing.
+      cleanup();
+      fake.navigate.mockReset();
+      await renderPage();
+      fireEvent.click(button('SYN-2', /Continue session/));
+      await waitFor(() => expect(fake.navigate).toHaveBeenCalledWith('/assignment/syn-other-tab-2'));
+      expect(creates()).toHaveLength(0);
+    });
   });
 
   it('refuses to clear a stale active row that holds assessed work (grade 0), unchanged and with a clear message', async () => {
