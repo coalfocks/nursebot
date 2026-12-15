@@ -12,7 +12,8 @@
 \set ON_ERROR_STOP on
 select set_config('request.jwt.claims', '', false);
 delete from public.lab_results where test_name = 'als-rest insert'
-  or (source_order_id in ('95e0b000-0000-4000-8000-000000000012', '95e0b000-0000-4000-8000-000000000013'));
+  or (source_order_id in ('95e0b000-0000-4000-8000-000000000012', '95e0b000-0000-4000-8000-000000000013'))
+  or (source_order_id = '95e0af00-0000-4000-8000-000000000011' and test_name = 'Sodium'); -- REST repeat-panel probe
 begin;
 insert into public.medical_orders (id, patient_id, school_id, room_id, assignment_id, override_scope, category, order_name, status, priority, ordered_by, order_time, lab_generation_status, lab_generation_error)
 select v.id::uuid, r.patient_id, 'a0000000-0000-4000-8000-00000000000a', case when v.scope = 'baseline' then null else r.id end, v.att::uuid, v.scope, 'Lab', v.name, 'Active', 'STAT', v.by,
