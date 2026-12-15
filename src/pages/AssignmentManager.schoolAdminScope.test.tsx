@@ -25,7 +25,12 @@ vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => null 
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => mocks.auth }));
 vi.mock('../lib/supabase', () => ({ supabase: {
   // Item 15 eligibility list: the server rule is not deployed here (function missing) -> client mirror only.
-  rpc: () => Promise.resolve({ data: null, error: { code: 'PGRST202', message: 'function missing' } }),
+  // MAR lookups answer "confirmed: no MAR" (a PGRST202 there is a lookup failure, not "no MAR"); other RPCs are absent.
+  rpc: (name: string) => Promise.resolve(
+    name === 'get_mar_published_case_version' ? { data: {}, error: null }
+      : name === 'get_manual_mar_packet' ? { data: null, error: null }
+        : { data: null, error: { code: 'PGRST202', message: 'function missing' } },
+  ),
   functions: { invoke: vi.fn() },
   from: (table: string) => {
     let selected = '';
