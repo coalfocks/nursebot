@@ -105,6 +105,9 @@ describe('school viewing and own-student assignment routes stay open', () => {
     ['/admin/rooms', 'page:room-management'],
     ['/admin/patients', 'page:admin-patients'],
     ['/emr', 'page:emr'],
+    // /cases/:caseId/manage is grading of the admin's own students (case_feedback + assignment status), not
+    // case authoring: it reads the case and never writes teaching content, so it stays open.
+    ['/cases/syn-case/manage', 'page:case-manager'],
   ])('school admin can still open %s', async (path, text) => {
     await visit(path, roles.schoolAdminOwning);
     expect(screen.getByText(text)).toBeInTheDocument();
