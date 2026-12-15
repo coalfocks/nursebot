@@ -21,20 +21,20 @@ beforeEach(() => { vi.clearAllMocks(); });
 describe('MAR publish refusals (server: only Super Admin can publish)', () => {
   it.each(refusals)('publish from saved history maps "$message" to the Super Admin message', async (error) => {
     mocks.rpc.mockResolvedValue({ data: null, error });
-    await expect(emrApi.publishManualMarPacketFromHistory(119, 1, 'room-119-mar-v1', 'req-1'))
+    await expect(emrApi.publishManualMarPacketFromHistory(119, 1, 'room-119-mar-v1', '00000000-0000-4000-8000-000000000181'))
       .resolves.toEqual({ ok: false, error: MAR_PUBLISH_SUPER_ADMIN_ONLY_MESSAGE });
   });
 
   it.each(refusals)('manual packet save maps "$message" to the Super Admin message', async (error) => {
     mocks.rpc.mockResolvedValue({ data: null, error });
-    await expect(emrApi.saveManualMarPacket(packet, 'req-2')).resolves.toEqual({ ok: false, error: MAR_PUBLISH_SUPER_ADMIN_ONLY_MESSAGE });
+    await expect(emrApi.saveManualMarPacket(packet, '00000000-0000-4000-8000-000000000182')).resolves.toEqual({ ok: false, error: MAR_PUBLISH_SUPER_ADMIN_ONLY_MESSAGE });
   });
 
   it('keeps every other error code verbatim (conflicts and network errors keep their own handling)', async () => {
     mocks.rpc.mockResolvedValue({ data: null, error: { message: 'MANUAL_MAR_REVISION_CONFLICT', code: 'P0001' } });
-    await expect(emrApi.saveManualMarPacket(packet, 'req-3')).resolves.toEqual({ ok: false, error: 'MANUAL_MAR_REVISION_CONFLICT' });
+    await expect(emrApi.saveManualMarPacket(packet, '00000000-0000-4000-8000-000000000183')).resolves.toEqual({ ok: false, error: 'MANUAL_MAR_REVISION_CONFLICT' });
     mocks.rpc.mockResolvedValue({ data: null, error: { message: 'Failed to fetch' } });
-    await expect(emrApi.publishManualMarPacketFromHistory(119, 1, 'room-119-mar-v1', 'req-4')).resolves.toEqual({ ok: false, error: 'Failed to fetch' });
+    await expect(emrApi.publishManualMarPacketFromHistory(119, 1, 'room-119-mar-v1', '00000000-0000-4000-8000-000000000184')).resolves.toEqual({ ok: false, error: 'Failed to fetch' });
   });
 
   it('isMarPublishRefusal recognises only role refusals', () => {
