@@ -8,8 +8,14 @@ import { Trash2, Edit, Lock } from 'lucide-react';
 import {
   buildPatientCreatePayload,
   buildPatientUpdatePayload,
+  canEditAdminPatient,
   createRequestSequencer,
   fetchAdminPatients,
+  fetchTeachingChartIds,
+  isTeachingChartLocked,
+  patientWriteErrorMessage,
+  TEACHING_CHART_READ_ONLY_TOOLTIP,
+  withTeachingCharts,
   formatCalendarDate,
   formatRoomLabels,
   sharingBadge,
@@ -51,6 +57,11 @@ export default function AdminPatients() {
       const rows = await fetchAdminPatients(scopedSchoolId);
       if (!sequencer.current.isCurrent(token)) return;
       setPatients(rows);
+      // Mark charts linked by rooms the list cannot show (archived, QA, other schools). Label only:
+      // the database guard (20261215030000) enforces read-only regardless.
+      void fetchTeachingChartIds(rows.map((r) => r.id)).then((linked) => {
+        if (linked && sequencer.current.isCurrent(token)) setPatients(withTeachingCharts(rows, linked));
+      });
     } catch (err) {
       if (!sequencer.current.isCurrent(token)) return;
       console.error('Failed to load patients', err);
@@ -85,7 +96,8 @@ export default function AdminPatients() {
       setError('Please fill all required fields.');
       return;
     }
-    if (editingId && !rowsById.get(editingId)?.editable) {
+    const editingRow = editingId ? rowsById.get(editingId) : undefined;
+    if (editingId && (!editingRow || !canEditAdminPatient(editingRow, profile))) {
       setError('This patient is read-only in the current school scope.');
       return;
     }
@@ -111,14 +123,14 @@ export default function AdminPatients() {
       await latestFetch.current();
     } catch (err) {
       console.error('Failed to save patient', err);
-      setError('Failed to save patient.');
+      setError(patientWriteErrorMessage(err, 'Failed to save patient.'));
     } finally {
       setIsSaving(false);
     }
   };
 
   const startEdit = (patient: AdminPatientRow) => {
-    if (!patient.editable) return;
+    if (!canEditAdminPatient(patient, profile)) return;
     setEditingId(patient.id);
     setForm({
       firstName: patient.first_name ?? '',
@@ -131,8 +143,11 @@ export default function AdminPatients() {
   };
 
   const handleDelete = async (patient: AdminPatientRow) => {
-    if (!patient.editable) return;
-    if (!window.confirm(`Delete patient ${patient.first_name} ${patient.last_name}? This will unlink from rooms.`)) {
+    if (!canEditAdminPatient(patient, profile)) return;
+    const prompt = patient.teaching_chart
+      ? `Delete teaching chart ${patient.first_name} ${patient.last_name}? It is linked to a case room; deleting unlinks it from every room that uses it.`
+      : `Delete patient ${patient.first_name} ${patient.last_name}? This will unlink from rooms.`;
+    if (!window.confirm(prompt)) {
       return;
     }
     try {
@@ -146,7 +161,7 @@ export default function AdminPatients() {
       await latestFetch.current();
     } catch (err) {
       console.error('Failed to delete patient', err);
-      alert('Failed to delete patient.');
+      alert(patientWriteErrorMessage(err, 'Failed to delete patient.'));
     }
   };
 
@@ -295,8 +310,14 @@ export default function AdminPatients() {
                     {patients.map((p) => {
                       const badge = sharingBadge(p);
                       const rooms = formatRoomLabels(p.room_labels);
+                      const teachingLocked = isTeachingChartLocked(p, profile);
                       return (
-                        <tr key={p.id} data-testid="admin-patient-row" data-access={p.access}>
+                        <tr
+                          key={p.id}
+                          data-testid="admin-patient-row"
+                          data-access={p.access}
+                          data-teaching-chart={p.teaching_chart ? 'true' : 'false'}
+                        >
                           <td className="px-3 py-2 text-slate-900">
                             <div>
                               {p.last_name}, {p.first_name}
@@ -318,6 +339,25 @@ export default function AdminPatients() {
                                 <Lock className="h-3 w-3 mr-1" /> Read-only
                               </span>
                             )}
+                            {p.teaching_chart && (
+                              <span
+                                data-testid="teaching-chart-badge"
+                                title={teachingLocked ? TEACHING_CHART_READ_ONLY_TOOLTIP : 'Teaching chart linked to a case room.'}
+                                className="mt-1 ml-1 inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800"
+                              >
+                                Teaching chart
+                              </span>
+                            )}
+                            {teachingLocked && p.access !== 'shared' && (
+                              <span
+                                data-testid="teaching-chart-read-only"
+                                title={TEACHING_CHART_READ_ONLY_TOOLTIP}
+                                aria-label={`Read-only: ${TEACHING_CHART_READ_ONLY_TOOLTIP}`}
+                                className="mt-1 ml-1 inline-flex items-center text-[11px] text-slate-500"
+                              >
+                                <Lock className="h-3 w-3 mr-1" /> Read-only
+                              </span>
+                            )}
                           </td>
                           <td className="px-3 py-2 text-slate-600">{p.mrn}</td>
                           <td className="px-3 py-2 text-slate-600">
@@ -327,7 +367,7 @@ export default function AdminPatients() {
                           <td className="px-3 py-2 text-slate-600">{p.school_id || '—'}</td>
                           {isSuperAdmin(profile) && (
                             <td className="px-3 py-2 text-slate-600 space-x-2">
-                              {p.editable ? (
+                              {canEditAdminPatient(p, profile) ? (
                                 <>
                                   <button
                                     type="button"

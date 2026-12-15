@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { canEditCaseContent, type Profile } from './roles';
 
 /**
  * Admin > Patients list rows, as returned by the server-side RPC
@@ -20,6 +21,8 @@ export interface AdminPatientRow {
   editable: boolean;
   default_all_schools: boolean;
   room_labels: string[];
+  /** Linked as rooms.patient_id by at least one room (any room, any school, archived included). */
+  teaching_chart: boolean;
 }
 
 export const ADMIN_PATIENTS_RPC = 'admin_list_school_patients';
@@ -54,6 +57,8 @@ const normalizeRow = (raw: unknown): AdminPatientRow => {
     editable: access !== 'shared' && r.editable === true,
     default_all_schools: r.default_all_schools === true,
     room_labels: labels,
+    // A visible linking room always means a teaching chart; links the list cannot show are merged in later.
+    teaching_chart: labels.length > 0,
   };
 };
 
@@ -62,6 +67,52 @@ export async function fetchAdminPatients(schoolId: string | null, client: RpcCli
   if (error) throw new AdminPatientsError(error.message ?? 'Failed to load patients.', error.code ?? null);
   if (!Array.isArray(data)) throw new AdminPatientsError('Unexpected patients response.', null);
   return data.map(normalizeRow);
+}
+
+export const TEACHING_CHART_IDS_RPC = 'patient_teaching_chart_ids';
+
+/**
+ * Which of the given patients are TEACHING CHARTS (rooms.patient_id of any room). Server helper from
+ * 20261215030000 (NOT APPLIED). Returns null when the helper is unavailable, so callers keep the
+ * visible-room fallback; the database trigger is the real guard either way.
+ */
+export async function fetchTeachingChartIds(
+  ids: readonly string[],
+  client: RpcClient = supabase as unknown as RpcClient,
+): Promise<Set<string> | null> {
+  const unique = Array.from(new Set(ids.filter(Boolean)));
+  if (!unique.length) return new Set();
+  try {
+    const { data, error } = await client.rpc(TEACHING_CHART_IDS_RPC, { p_patient_ids: unique });
+    if (error || !Array.isArray(data)) return null;
+    return new Set(data.filter((v): v is string => typeof v === 'string'));
+  } catch {
+    return null;
+  }
+}
+
+export function withTeachingCharts(rows: readonly AdminPatientRow[], linked: Set<string> | null): AdminPatientRow[] {
+  if (!linked) return [...rows];
+  return rows.map((r) => (r.teaching_chart || !linked.has(r.id) ? r : { ...r, teaching_chart: true }));
+}
+
+/** Teaching charts are read-only for everyone who cannot edit case content (all but Super Admin). */
+export const isTeachingChartLocked = (row: Pick<AdminPatientRow, 'teaching_chart'>, profile: Profile | null | undefined) =>
+  row.teaching_chart && !canEditCaseContent(profile);
+
+/** Edit/Delete allowed: server says editable AND it is not a locked teaching chart. */
+export const canEditAdminPatient = (row: Pick<AdminPatientRow, 'editable' | 'teaching_chart'>, profile: Profile | null | undefined) =>
+  row.editable && !isTeachingChartLocked(row, profile);
+
+export const TEACHING_CHART_READ_ONLY_TOOLTIP =
+  'Teaching chart linked to a case room. Read-only: only a Super Admin can edit, replace or delete it. You can still view it and assign the case to your students.';
+
+/** User-facing message for a refused patient write. */
+export function patientWriteErrorMessage(err: unknown, fallback: string): string {
+  const msg = String((err as { message?: unknown } | null)?.message ?? '');
+  if (msg.includes('TEACHING_CHART_READ_ONLY')) return 'This patient is a teaching chart linked to a case room. Only a Super Admin can edit or delete it.';
+  if (msg.includes('CASE_READ_ONLY')) return 'Only a Super Admin can link, unlink or replace a case patient.';
+  return fallback;
 }
 
 const STAGE = /^(.*\S)\s+([A-Z])$/;
