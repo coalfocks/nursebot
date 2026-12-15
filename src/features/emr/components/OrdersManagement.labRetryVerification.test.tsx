@@ -24,6 +24,20 @@ const { api, auth, invoke } = vi.hoisted(() => ({
   invoke: vi.fn(),
 }));
 vi.mock('../lib/api', () => ({ emrApi: api }));
+// A stand-in for the order form: one button places a NEW CBC through the real handleOrderPlaced path.
+vi.mock('./OrderEntry', async () => {
+  const React = await import('react');
+  return {
+    OrderEntry: ({ patient, assignmentId, onOrderPlaced }: { patient: { id: string; roomId?: number | null }; assignmentId?: string; onOrderPlaced: (o: unknown) => void }) =>
+      React.createElement('button', {
+        onClick: () => onOrderPlaced({
+          id: 'draft', patientId: patient.id, assignmentId: assignmentId ?? null, roomId: patient.roomId ?? null, overrideScope: 'assignment',
+          category: 'Lab', orderName: 'CBC with differential', priority: 'STAT', status: 'Active', orderedBy: 'Student',
+          orderTime: '2026-12-15T07:00:00Z', recordVersion: 1,
+        }),
+      }, 'Stub place CBC'),
+  };
+});
 vi.mock('../../../stores/authStore', () => ({ useAuthStore: () => auth }));
 vi.mock('../../../lib/supabase', () => ({ supabase: { functions: { invoke } } }));
 // Short lookup timeout for the hung-read case (the production bound is LAB_RESULT_LOOKUP_TIMEOUT_MS).
@@ -265,6 +279,19 @@ describe('unconfirmed order status save: generation pauses, the learner rechecks
   });
 });
 
+describe('assessPersistedLabPanel: the expected patient is required when known', () => {
+  const requested = templates().map((t) => ({ testName: t.testName, unit: t.unit, referenceRange: t.referenceRange }));
+  const typed = (over: (i: number) => Record<string, unknown> = () => ({})): LabResult[] => templates().map((_t, i) => row('o1', i, over(i))) as unknown as LabResult[];
+  const known = { orderId: 'o1', assignmentId: ATTEMPT, patientId: T201.id };
+  it.each([['empty string', ''], ['undefined', undefined], ['null', null]])('a result with a %s patient id is NOT a match', (_l, patientId) => {
+    expect(assessPersistedLabPanel(requested, typed((i) => (i === 0 ? { patientId } : {})), known)).toMatchObject({ complete: false, reason: expect.stringMatching(/no patient id/i) });
+  });
+  it('when the expected patient is unknown the patient is not judged', () => {
+    expect(assessPersistedLabPanel(requested, typed(() => ({ patientId: '' })), { ...known, patientId: null })).toEqual({ complete: true });
+    expect(assessPersistedLabPanel(requested, typed(), { ...known, patientId: undefined })).toEqual({ complete: true });
+  });
+});
+
 describe('assessPersistedLabPanel: result state and stage', () => {
   const requested = templates().map((t) => ({ testName: t.testName, unit: t.unit, referenceRange: t.referenceRange }));
   const stageScope = { orderId: 'o1', assignmentId: ATTEMPT, patientId: T201.id, roomId: 201 };
@@ -371,5 +398,79 @@ describe('result state, stage, bounded re-read and stale alerts (component)', ()
     await act(async () => { fireEvent.click(again[again.length - 1]); });
     await settle();
     expect((await screen.findAllByText(/could not check existing results/i)).length).toBeGreaterThan(0);
+  });
+});
+
+describe('a NEWLY PLACED CBC: lost result-save response, then a failed / timed-out re-read', () => {
+  const placeNewCbc = async (profile: typeof roles.learner) => {
+    auth.profile = profile;
+    const setup = { profile, assignmentId: ATTEMPT, attempt: 'active' as const };
+    api.listOrders.mockResolvedValue([]);
+    render(ui(setup));
+    await waitFor(() => expect(api.listOrders).toHaveBeenCalled());
+    await settle();
+    await clickButton(/new order/i);
+    await clickButton(/stub place cbc/i);
+    await settle();
+  };
+  const rereadFailures = [
+    ['re-read rejects (PostgREST)', () => Promise.reject(Object.assign(new Error('PGRST 503'), { code: 'PGRST000' }))],
+    ['re-read never answers (timeout)', () => new Promise<never>(() => {})],
+  ] as const;
+  const profiles = [['student', roles.learner], ['sandbox / test user', roles.testUser]] as const;
+
+  it.each(profiles.flatMap(([who, profile]) => rereadFailures.map(([how, failing]) => [who, profile, how, failing] as const)))(
+    '%s, %s: the failed row shows Retry labs IMMEDIATELY (no Orders reopen); retry rechecks the same order, clears the alert, keeps one panel',
+    async (_who, profile, _how, failing) => {
+      api.listLabResultsForOrder.mockReset();
+      api.listLabResultsForOrder.mockImplementationOnce(failing as never);
+      api.addLabResults.mockResolvedValue({ ok: false, error: 'response lost' });
+      await placeNewCbc(profile);
+      await waitFor(() => expect(statusCalls('failed')).toBe(1), { timeout: 3000 });
+      // Retry is on the row right away: listOrders was only called for the initial mount.
+      expect(api.listOrders).toHaveBeenCalledTimes(1);
+      expect(await screen.findByRole('button', { name: /retry labs/i })).toBeInTheDocument();
+      expect((await screen.findAllByText(/results could not be generated/i)).length).toBeGreaterThan(0);
+      expect(labWrites()).toBe(1);
+      // The first (lost-response) save actually persisted the rows: the retry's read finds exactly this order's panel.
+      api.listLabResultsForOrder.mockReset();
+      api.listLabResultsForOrder.mockResolvedValue(panel('saved-CBC with differential'));
+      await clickButton(/retry labs/i);
+      await waitFor(() => expect(statusCalls('completed')).toBe(1));
+      await waitFor(() => expect(screen.queryByText(/results could not be generated/i)).not.toBeInTheDocument());
+      expect(api.listLabResultsForOrder.mock.calls.every(([id]) => id === 'saved-CBC with differential')).toBe(true);
+      expect(labWrites()).toBe(1); // still exactly one insert: no duplicate panel
+      expect(screen.queryByRole('button', { name: /retry labs/i })).not.toBeInTheDocument();
+    },
+  );
+
+  it('results already saved (lost response) and the re-read succeeds: completed at once, one insert, no retry needed', async () => {
+    api.listLabResultsForOrder.mockReset();
+    api.listLabResultsForOrder.mockResolvedValue(panel('saved-CBC with differential'));
+    api.addLabResults.mockResolvedValue({ ok: false, error: 'response lost' });
+    await placeNewCbc(roles.learner);
+    await waitFor(() => expect(statusCalls('completed')).toBe(1));
+    expect(statusCalls('failed')).toBe(0);
+    expect(labWrites()).toBe(1);
+    expect(screen.queryByRole('button', { name: /retry labs/i })).not.toBeInTheDocument();
+  });
+
+  it('results saved WITHOUT a patient id (re-read) are not a match: failed, Retry offered at once', async () => {
+    api.listLabResultsForOrder.mockReset();
+    api.listLabResultsForOrder.mockResolvedValue(panel('saved-CBC with differential', (i) => (i === 0 ? { patientId: '' } : {})));
+    api.addLabResults.mockResolvedValue({ ok: false, error: 'response lost' });
+    await placeNewCbc(roles.learner);
+    await waitFor(() => expect(statusCalls('failed')).toBe(1));
+    expect(statusCalls('completed')).toBe(0);
+    expect(await screen.findByRole('button', { name: /retry labs/i })).toBeInTheDocument();
+  });
+
+  it('a first read of existing results with a missing patient id is not completed either', async () => {
+    api.listLabResultsForOrder.mockResolvedValue(panel('lab-failed', () => ({ patientId: undefined })));
+    await renderOrders(learnerActive, [failedLab()]);
+    await clickButton(/retry labs/i);
+    await waitFor(() => expect(statusCalls('failed')).toBe(1));
+    expect(statusCalls('completed')).toBe(0);
+    expect(labWrites()).toBe(0);
   });
 });

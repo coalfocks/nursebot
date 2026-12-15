@@ -323,6 +323,17 @@ export function OrdersManagement({
       if (result === ORDER_WRITE_REFUSED) return 'refused';
       if (result !== true) { setLabStatusUnconfirmed(orderId, true); return 'unconfirmed'; }
       setLabStatusUnconfirmed(orderId, false);
+      // Show the confirmed status on THIS row now (a newly placed order is only in local state, so without this its
+      // Retry labs / completed state would not appear until Orders is reopened). Same order id only.
+      if (writeGate.isCurrent(token)) {
+        setOrders((prev) => prev.map((order) => (order.id === orderId ? {
+          ...order,
+          labGenerationStatus: state.labGenerationStatus ?? order.labGenerationStatus,
+          labGenerationError: state.labGenerationError ?? null,
+          labGenerationAttemptedAt: state.labGenerationAttemptedAt ?? order.labGenerationAttemptedAt,
+        } : order)));
+      }
+      if (state.labGenerationStatus === 'completed') clearLabAlertFor(orderId);
       return 'saved';
     } catch (error) {
       console.error('Lab status write was not confirmed', error);
@@ -331,8 +342,14 @@ export function OrdersManagement({
       return 'unconfirmed';
     }
   };
-  // The order whose failed lookup produced the current page alert, so a later successful lookup of THAT order clears it.
+  // The order that produced the current page alert (failed lookup or failed generation). A later success for THAT order
+  // clears it; an alert owned by another order, or replaced by an unrelated message, is left alone.
   const lookupAlertOrderId = useRef<string | null>(null);
+  const clearLabAlertFor = (orderId: string) => {
+    if (lookupAlertOrderId.current !== orderId) return;
+    lookupAlertOrderId.current = null;
+    setOrderSaveError((current) => (current && (current.includes('could not check existing results') || current.includes('results could not be generated')) ? null : current));
+  };
   const autoRecoveredLabOrderIds = useRef<Set<string>>(new Set());
 
   const retryLabGeneration = async (order: MedicalOrder) => {
@@ -404,10 +421,7 @@ export function OrdersManagement({
       }
       if (!writeGate.isCurrent(token)) return;
       setLabLookupFailed(saved.id, false);
-      if (lookupAlertOrderId.current === saved.id) {
-        lookupAlertOrderId.current = null;
-        setOrderSaveError((current) => (current && current.includes('could not check existing results') ? null : current));
-      }
+      clearLabAlertFor(saved.id);
     }
     // The claim is the start of generation: if it is not confirmed, nothing is generated for this order (another tab or
     // a lost write may already own it). The learner rechecks the same order; a confirmed claim clears the warning.
@@ -598,6 +612,7 @@ export function OrdersManagement({
       const message = persistedAssessment.reason === 'results could not be re-read' ? baseMessage : `${baseMessage} (saved results: ${persistedAssessment.reason})`;
       const failedSave = await saveLabStatus(saved.id, { labGenerationStatus: 'failed', labGenerationError: message }, token);
       if (failedSave === 'refused') return;
+      lookupAlertOrderId.current = saved.id;
       setOrderSaveError(`${saved.orderName} was ordered, but results could not be generated: ${message}`);
     }
   };

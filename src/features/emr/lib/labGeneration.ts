@@ -92,7 +92,10 @@ export const assessPersistedLabPanel = (requested: RequestedLab[], persisted: re
   for (const row of persisted) {
     if (row.sourceOrderId !== scope.orderId) return { complete: false, reason: `a result belongs to a different order (${row.testName || 'unnamed'})` };
     if ((row.assignmentId ?? null) !== (scope.assignmentId ?? null)) return { complete: false, reason: `a result belongs to a different attempt (${row.testName || 'unnamed'})` };
-    if (scope.patientId && row.patientId && row.patientId !== scope.patientId) return { complete: false, reason: `a result belongs to a different patient (${row.testName || 'unnamed'})` };
+    // When the expected patient is known a row must name exactly that patient: a missing/empty patient id is NOT a match.
+    if (scope.patientId && row.patientId !== scope.patientId) {
+      return { complete: false, reason: `a result ${row.patientId ? 'belongs to a different patient' : 'has no patient id'} (${row.testName || 'unnamed'})` };
+    }
     if (scope.roomId !== undefined && (row.roomId ?? null) !== (scope.roomId ?? null)) return { complete: false, reason: `a result belongs to a different stage (${row.testName || 'unnamed'})` };
     // A canceled, rejected or pending row is not a result and never counts toward completion (nor does a deleted one).
     if (row.deletedAt) return { complete: false, reason: `a result was deleted (${row.testName || 'unnamed'})` };
