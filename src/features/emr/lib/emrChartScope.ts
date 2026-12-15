@@ -66,3 +66,40 @@ export function isRoomLinkInDirectory(
   if (isReservedOrQaRoom(room, room.school_name)) return false;
   return isRoomVisibleToSchool(room, schoolId);
 }
+
+/** A chart link (patientId / roomId / assignmentId query params) that is unambiguous enough to resolve. */
+export type EmrChartLink = {
+  ok: true;
+  patientId: string | null;
+  roomId: number | null;
+  assignmentId: string | null;
+  /** Any chart target at all (patient or room): no auto-selection of the first listed chart. */
+  hasTarget: boolean;
+  key: string;
+};
+export type EmrChartLinkResult = EmrChartLink | { ok: false; hasTarget: true; key: string };
+
+const LINK_PARAMS = ['patientId', 'roomId', 'assignmentId'] as const;
+
+/**
+ * Parse chart-link params. Conflicting links are rejected instead of silently preferring one value:
+ * a param repeated with different values, or a roomId that is not a plain positive integer ("12abc", "-1", "1.5").
+ * Whether patientId / roomId / assignmentId resolve to the SAME chart is checked where they are resolved.
+ */
+export function parseEmrChartLink(params: URLSearchParams): EmrChartLinkResult {
+  const values = LINK_PARAMS.map((name) => Array.from(new Set(params.getAll(name).filter((v) => v !== ''))));
+  const key = JSON.stringify(values);
+  const [patientIds, roomIds, assignmentIds] = values;
+  if (values.some((v) => v.length > 1) || (roomIds.length === 1 && !/^[1-9]\d{0,15}$/.test(roomIds[0]))) {
+    return { ok: false, hasTarget: true, key };
+  }
+  const roomId = roomIds.length ? Number(roomIds[0]) : null;
+  return {
+    ok: true,
+    patientId: patientIds[0] ?? null,
+    roomId: roomId !== null && Number.isSafeInteger(roomId) ? roomId : null,
+    assignmentId: assignmentIds[0] ?? null,
+    hasTarget: Boolean(patientIds.length || roomIds.length),
+    key,
+  };
+}
