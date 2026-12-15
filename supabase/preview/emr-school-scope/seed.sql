@@ -11,3 +11,7 @@ values
   ('95e00000-0000-4000-8000-0000000000b2', 'b9100000-0000-4000-8000-000000000007', 208, 'b9100000-0000-4000-8000-000000000004',
    'assigned', 'a0000000-0000-4000-8000-00000000000b', null, null)
 on conflict (id) do nothing;
+-- The base fixture leaves Student B's learner_program NULL, which hides every assigned room from them under the
+-- "Students view assigned rooms" policy. Give the synthetic learner a program so learner B QA is meaningful.
+update public.profiles set learner_program = 'medical'
+where id = 'b9100000-0000-4000-8000-000000000007' and learner_program is null;

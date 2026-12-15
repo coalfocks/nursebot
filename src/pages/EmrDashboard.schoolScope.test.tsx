@@ -241,6 +241,18 @@ describe('EMR school scope: Super Admin, grading and learners unchanged', () => 
     expect(api.getRoomScope).not.toHaveBeenCalled();
   });
 
+  it.each(['/emr?roomId=999', '/emr?patientId=does-not-exist'])(
+    'Super Admin invalid link %s: clear message, list kept, no request loop',
+    async (url) => {
+      signIn('super_admin', null, 'sa-1');
+      render(ui(url));
+      await waitFor(() => expect(screen.getByTestId('emr-open-message')).toHaveTextContent('This chart link is invalid'));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(listed()).toHaveLength(5);
+      expect(api.getPatientByRoomId.mock.calls.length + api.getPatient.mock.calls.length).toBeLessThanOrEqual(3);
+    },
+  );
+
   it('school admin grading link (assignment scope) still opens a shared teaching chart', async () => {
     signIn('school_admin', SA);
     api.getMarAssignmentContext.mockResolvedValue({ assignmentId: 'asg-1', roomId: 101, patientId: 'shared-1', schoolId: SA });

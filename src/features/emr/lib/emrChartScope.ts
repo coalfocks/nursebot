@@ -37,6 +37,8 @@ export const canOpenChartOutsideDirectory = (profile: Profile | null | undefined
 
 export const EMR_CHART_NOT_AVAILABLE_MESSAGE =
   'This chart is not available for your school. It may belong to another school, be archived, or the link may be invalid.';
+/** Super Admin (full access): the linked chart or room does not exist / is deleted. */
+export const EMR_CHART_LINK_INVALID_MESSAGE = 'This chart link is invalid or the chart no longer exists.';
 export const EMR_DIRECTORY_UNAVAILABLE_MESSAGE = 'Unable to load your school\'s patient directory. Please refresh and try again.';
 
 /** Room fields needed to authorize a room link (no chart body). */

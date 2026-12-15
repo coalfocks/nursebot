@@ -12,6 +12,7 @@ import type {
 import { emrApi } from '../features/emr/lib/api';
 import { PatientSidebar } from '../features/emr/components/PatientSidebar';
 import {
+  EMR_CHART_LINK_INVALID_MESSAGE,
   EMR_CHART_NOT_AVAILABLE_MESSAGE,
   EMR_DIRECTORY_UNAVAILABLE_MESSAGE,
   canOpenChartOutsideDirectory,
@@ -363,8 +364,9 @@ export default function EmrDashboard() {
       void (async () => {
         const patient = await emrApi.getPatientByRoomId(Number.parseInt(roomIdParam, 10));
         if (!patient || (patientIdParam && patient.id !== patientIdParam)) {
+          // Keep the list (clearing it re-ran this effect in a loop) and say why nothing opened.
           setSelectedPatient(null);
-          setPatients([]);
+          setTestAssignmentError(EMR_CHART_LINK_INVALID_MESSAGE);
           return;
         }
         setTestAssignmentError(null);
@@ -390,6 +392,10 @@ export default function EmrDashboard() {
     if (patientIdParam) {
       void (async () => {
         const patient = await emrApi.getPatient(patientIdParam);
+        if (!patient) {
+          setSelectedPatient(null);
+          setTestAssignmentError(EMR_CHART_LINK_INVALID_MESSAGE);
+        }
         if (patient) {
           setPatients((prev) => {
             if (prev.some((p) => p.id === patient.id)) return prev;
