@@ -51,7 +51,7 @@ export const validateCompleteLabPanel = (requested: RequestedLab[], generated: u
     const key = canonicalLabKey(testName);
     const expected = requestedByName.get(key);
     if (!expected || seen.has(key)) throw new Error(`Lab generator returned an unexpected or duplicate test: ${testName || index + 1}.`);
-    if (result.value === null || result.value === undefined || result.value === '') throw new Error(`Lab generator returned no value for ${expected.testName}.`);
+    if (!hasLabResultValue(result.value)) throw new Error(`Lab generator returned no value for ${expected.testName}.`);
     seen.add(key);
     return {
       id: typeof result.id === 'string' ? result.id : `generated-lab-${Date.now()}-${index}`,
@@ -63,4 +63,37 @@ export const validateCompleteLabPanel = (requested: RequestedLab[], generated: u
       resultTime: typeof result.resultTime === 'string' ? result.resultTime : new Date().toISOString(), orderedBy: 'EMR Auto',
     } as LabResult;
   });
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Exact verification of a panel that is already persisted for ONE order of ONE attempt. A row count is never enough:
+// after an uncertain save a duplicate can stand in for a missing test, and a blank value is not a result.
+// A valid zero (0, "0") IS a result. Rows must be for exactly this order id and attempt (and patient when known).
+// ---------------------------------------------------------------------------------------------------------------
+export type LabPanelScope = { orderId: string; assignmentId: string | null; patientId?: string | null };
+export type LabPanelAssessment = { complete: true } | { complete: false; reason: string };
+
+export const hasLabResultValue = (value: unknown): boolean => {
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value === 'string') return value.trim() !== '';
+  return false;
+};
+
+export const assessPersistedLabPanel = (requested: RequestedLab[], persisted: readonly LabResult[], scope: LabPanelScope): LabPanelAssessment => {
+  if (!Array.isArray(persisted)) return { complete: false, reason: 'results could not be read' };
+  const wantedKeys = new Map(requested.map((test) => [canonicalLabKey(test.testName), test.testName]));
+  const seen = new Set<string>();
+  for (const row of persisted) {
+    if (row.sourceOrderId !== scope.orderId) return { complete: false, reason: `a result belongs to a different order (${row.testName || 'unnamed'})` };
+    if ((row.assignmentId ?? null) !== (scope.assignmentId ?? null)) return { complete: false, reason: `a result belongs to a different attempt (${row.testName || 'unnamed'})` };
+    if (scope.patientId && row.patientId && row.patientId !== scope.patientId) return { complete: false, reason: `a result belongs to a different patient (${row.testName || 'unnamed'})` };
+    const key = canonicalLabKey(row.testName ?? '');
+    if (!wantedKeys.has(key)) return { complete: false, reason: `unexpected test ${row.testName || 'unnamed'}` };
+    if (seen.has(key)) return { complete: false, reason: `duplicate result for ${wantedKeys.get(key)}` };
+    if (!hasLabResultValue(row.value)) return { complete: false, reason: `no value for ${wantedKeys.get(key)}` };
+    seen.add(key);
+  }
+  const missing = [...wantedKeys.entries()].filter(([key]) => !seen.has(key)).map(([, name]) => name);
+  if (missing.length) return { complete: false, reason: `missing ${missing.join(', ')}` };
+  return { complete: true };
 };

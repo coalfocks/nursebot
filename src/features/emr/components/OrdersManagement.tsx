@@ -14,7 +14,7 @@ import { useAuthStore } from '../../../stores/authStore';
 import { isSuperAdmin } from '../../../lib/roles';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { readSupabaseErrorDiagnostic } from '../../../lib/supabaseErrorDiagnostic';
-import { shouldGenerateLabForOrder, validateCompleteLabPanel } from '../lib/labGeneration';
+import { assessPersistedLabPanel, shouldGenerateLabForOrder, validateCompleteLabPanel } from '../lib/labGeneration';
 import { LAB_GENERATION_TIMEOUT_MS, LAB_RESULT_LOOKUP_TIMEOUT_MS, canRetryLabGeneration, isStaleLabGeneration, withTimeout } from '../lib/labGenerationRecovery';
 import { firstRuntimeTime, formatStudentRelativeTime } from '../lib/studentDisplayTime';
 import { ORDER_READ_ONLY_MESSAGES, ORDER_WRITE_REFUSED, checkOrderWriteTarget, useOrderWriteGate } from '../lib/orderAccess';
@@ -303,6 +303,34 @@ export function OrdersManagement({
     if (failed) next.add(orderId); else next.delete(orderId);
     return next;
   });
+  // Orders whose lab status write was not confirmed (rejected, errored or threw). Generation is paused for that order
+  // until the learner rechecks the SAME order; the warning clears only after a confirmed status write.
+  const [labStatusUnconfirmedOrderIds, setLabStatusUnconfirmedOrderIds] = useState<ReadonlySet<string>>(() => new Set());
+  const setLabStatusUnconfirmed = (orderId: string, unconfirmed: boolean) => setLabStatusUnconfirmedOrderIds((prev) => {
+    if (prev.has(orderId) === unconfirmed) return prev;
+    const next = new Set(prev);
+    if (unconfirmed) next.add(orderId); else next.delete(orderId);
+    return next;
+  });
+  // One gated lab-status write whose outcome is never assumed: 'saved' only when the API confirmed it.
+  const saveLabStatus = async (
+    orderId: string,
+    state: Parameters<typeof emrApi.updateLabGenerationState>[1],
+    token: OrderWriteToken,
+  ): Promise<'saved' | 'refused' | 'unconfirmed'> => {
+    try {
+      const result = await writeGate.write(token, () => emrApi.updateLabGenerationState(orderId, state));
+      if (result === ORDER_WRITE_REFUSED) return 'refused';
+      if (result !== true) { setLabStatusUnconfirmed(orderId, true); return 'unconfirmed'; }
+      setLabStatusUnconfirmed(orderId, false);
+      return 'saved';
+    } catch (error) {
+      console.error('Lab status write was not confirmed', error);
+      if (!writeGate.isCurrent(token)) return 'refused';
+      setLabStatusUnconfirmed(orderId, true);
+      return 'unconfirmed';
+    }
+  };
   const autoRecoveredLabOrderIds = useRef<Set<string>>(new Set());
 
   const retryLabGeneration = async (order: MedicalOrder) => {
@@ -374,10 +402,13 @@ export function OrdersManagement({
       if (!writeGate.isCurrent(token)) return;
       setLabLookupFailed(saved.id, false);
     }
-    if ((await writeGate.write(token, () => emrApi.updateLabGenerationState(saved.id, {
+    // The claim is the start of generation: if it is not confirmed, nothing is generated for this order (another tab or
+    // a lost write may already own it). The learner rechecks the same order; a confirmed claim clears the warning.
+    const claim = await saveLabStatus(saved.id, {
       labGenerationStatus: 'generating',
       labGenerationAttemptedAt: new Date().toISOString(),
-    }))) === ORDER_WRITE_REFUSED) return;
+    }, token);
+    if (claim !== 'saved') return;
     let expectedLabCount = 0;
     try {
       const requestedTests = resolveLabTemplates(saved.orderName).map((template) => ({
@@ -390,8 +421,12 @@ export function OrdersManagement({
       }
       expectedLabCount = requestedTests.length;
       if (existingResults.length) {
+        // Exactly this order, this attempt, every requested test once with a value (a valid zero counts).
+        const assessment = assessPersistedLabPanel(requestedTests, existingResults, { orderId: saved.id, assignmentId: effectiveAssignmentId, patientId: patient.id });
+        if (!assessment.complete) throw new Error(`Existing lab results are not a complete panel: ${assessment.reason}.`);
         validateCompleteLabPanel(requestedTests, existingResults);
-        await gated(token, () => emrApi.updateLabGenerationState(saved.id, { labGenerationStatus: 'completed' }));
+        const completedSave = await saveLabStatus(saved.id, { labGenerationStatus: 'completed' }, token);
+        if (completedSave === 'refused') return;
         onLabsGenerated?.();
         return;
       }
@@ -526,20 +561,36 @@ export function OrdersManagement({
       if (!writeResult.ok) {
         throw new Error(`Could not save generated labs: ${writeResult.error}`);
       }
-      await gated(token, () => emrApi.updateLabGenerationState(saved.id, { labGenerationStatus: 'completed' }));
+      const completedSave = await saveLabStatus(saved.id, { labGenerationStatus: 'completed' }, token);
+      if (completedSave === 'refused') return;
       onLabsGenerated?.();
     } catch (err) {
       if (err instanceof OrderWriteDropped || !writeGate.isCurrent(token)) return; // chart/attempt moved on: write nothing
       console.error('Failed to generate ordered labs', await readSupabaseErrorDiagnostic(err));
       // A failed re-read is unknown: never treated as complete; the order is marked failed (Retry labs re-checks first).
-      const persisted = await emrApi.listLabResultsForOrder(saved.id).catch(() => []);
-      if (expectedLabCount > 0 && persisted.length >= expectedLabCount) {
-        if ((await writeGate.write(token, () => emrApi.updateLabGenerationState(saved.id, { labGenerationStatus: 'completed' }))) === ORDER_WRITE_REFUSED) return;
+      // A row COUNT proves nothing after an uncertain save (a duplicate can hide a missing test, a blank is not a
+      // result). Re-read the SAME order id and judge exactly: this order, this attempt, each requested test once, with
+      // a value (a valid zero counts). A failed re-read is unknown, never complete.
+      let persistedAssessment: ReturnType<typeof assessPersistedLabPanel> = { complete: false, reason: 'results could not be re-read' };
+      try {
+        const persisted = await emrApi.listLabResultsForOrder(saved.id);
+        const requestedForCheck = resolveLabTemplates(saved.orderName).map((template) => ({ testName: template.testName, unit: template.unit, referenceRange: template.referenceRange }));
+        persistedAssessment = expectedLabCount > 0
+          ? assessPersistedLabPanel(requestedForCheck, persisted, { orderId: saved.id, assignmentId: effectiveAssignmentId, patientId: patient.id })
+          : { complete: false, reason: 'no panel template' };
+      } catch {
+        // keep the unknown outcome
+      }
+      if (persistedAssessment.complete) {
+        const completedSave = await saveLabStatus(saved.id, { labGenerationStatus: 'completed' }, token);
+        if (completedSave === 'refused') return;
         onLabsGenerated?.();
         return;
       }
-      const message = err instanceof Error ? err.message : 'Lab generation failed. Retry this order.';
-      if ((await writeGate.write(token, () => emrApi.updateLabGenerationState(saved.id, { labGenerationStatus: 'failed', labGenerationError: message }))) === ORDER_WRITE_REFUSED) return;
+      const baseMessage = err instanceof Error ? err.message : 'Lab generation failed. Retry this order.';
+      const message = persistedAssessment.reason === 'results could not be re-read' ? baseMessage : `${baseMessage} (saved results: ${persistedAssessment.reason})`;
+      const failedSave = await saveLabStatus(saved.id, { labGenerationStatus: 'failed', labGenerationError: message }, token);
+      if (failedSave === 'refused') return;
       setOrderSaveError(`${saved.orderName} was ordered, but results could not be generated: ${message}`);
     }
   };
@@ -897,13 +948,15 @@ export function OrdersManagement({
                           {order.instructions && <div>Notes: {order.instructions}</div>}
                           <div>Ordered: {studentView ? formatStudentRelativeTime(order.orderTime, studentCaseClock) : (order.orderTime ? new Date(order.orderTime).toLocaleString() : 'Not recorded')}</div>
                           {order.scheduledTime && <div>Scheduled: {studentView ? formatStudentRelativeTime(order.scheduledTime, studentCaseClock) : new Date(order.scheduledTime).toLocaleString()}</div>}
-                          {(canRetryLabGeneration(order, Date.now()) || labLookupFailedOrderIds.has(order.id)) && canWriteOrder(order) && (
+                          {(canRetryLabGeneration(order, Date.now()) || labLookupFailedOrderIds.has(order.id) || labStatusUnconfirmedOrderIds.has(order.id)) && canWriteOrder(order) && (
                             <div className="flex flex-wrap items-center gap-2 text-red-600" title={order.labGenerationError ?? undefined}>
-                              <span>{labLookupFailedOrderIds.has(order.id)
-                                ? 'Could not check existing results — nothing was generated'
-                                : order.labGenerationStatus === 'failed' ? 'Lab result generation failed — retry needed' : 'Lab results did not finish generating'}</span>
+                              <span>{labStatusUnconfirmedOrderIds.has(order.id)
+                                ? 'Lab status could not be confirmed — generation is paused for this order'
+                                : labLookupFailedOrderIds.has(order.id)
+                                  ? 'Could not check existing results — nothing was generated'
+                                  : order.labGenerationStatus === 'failed' ? 'Lab result generation failed — retry needed' : 'Lab results did not finish generating'}</span>
                               <Button size="sm" variant="outline" disabled={recoveringLabOrderIds.current.has(order.id)} onClick={() => void retryLabGeneration(order).catch((error) => console.error('Lab retry failed', error))}>
-                                Retry labs
+                                {labStatusUnconfirmedOrderIds.has(order.id) ? 'Recheck order' : 'Retry labs'}
                               </Button>
                             </div>
                           )}
