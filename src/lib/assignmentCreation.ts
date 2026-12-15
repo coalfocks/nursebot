@@ -115,39 +115,74 @@ export const isMissingRpc = (error: RpcError) => Boolean(error) && (
   error?.code === 'PGRST202' || error?.code === '42883' || /could not find the function/i.test(error?.message ?? '')
 );
 
+export const MAR_LOOKUP_TIMEOUT_MS = 20000;
+
 const lookupFailure = (roomId: number, error: RpcError) => {
-  const failure = new Error(`MAR_HISTORY_LOOKUP_FAILED: the MAR history of room ${roomId} could not be checked (${error?.message ?? 'unknown error'}). Nothing was created; your draft is retained.`);
+  const detail = isMissingRpc(error)
+    ? `the MAR lookup function is unavailable (${error?.code || 'missing'}); this is not treated as "no MAR"`
+    : error?.message || error?.code || 'unknown error';
+  const failure = new Error(`MAR_HISTORY_LOOKUP_FAILED: the MAR history of room ${roomId} could not be checked (${detail}). Nothing was created; your draft is retained. Try again.`);
   (failure as Error & { code?: string }).code = 'MAR_HISTORY_LOOKUP_FAILED';
   return failure;
 };
 
-/** Read-only. Never publishes, never writes. A not-installed RPC means that source cannot exist. */
+/** One lookup call: a rejection, a timeout or ANY error response becomes a lookup failure. Never "no MAR". */
+async function lookup(
+  rpc: MarLookupRpc,
+  roomId: number,
+  name: string,
+  args: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<{ data: unknown; error: RpcError }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve(rpc(name, args)),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${name} timed out after ${Math.round(timeoutMs / 1000)}s`)), timeoutMs);
+      }),
+    ]);
+  } catch (error) {
+    throw lookupFailure(roomId, { message: error instanceof Error ? error.message : String(error) });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Read-only. Never publishes, never writes. Only a SUCCESSFUL lookup that confirms no published version and no
+ * accepted packet yields 'none'. Any error (including PGRST202 / 42883 "function not found", a schema-cache miss,
+ * a non-2xx, a network failure or a timeout) on either lookup throws MAR_HISTORY_LOOKUP_FAILED, so the caller
+ * stops the whole run before its first write.
+ */
 export async function resolveRoomMarPlan(
   rpc: MarLookupRpc,
   room: { id: number; patient_id?: string | null },
+  options: { timeoutMs?: number } = {},
 ): Promise<RoomMarPlan> {
-  const published = await rpc('get_mar_published_case_version', { p_room_id: room.id });
-  if (published.error && !isMissingRpc(published.error)) throw lookupFailure(room.id, published.error);
+  const timeoutMs = options.timeoutMs ?? MAR_LOOKUP_TIMEOUT_MS;
+  const published = await lookup(rpc, room.id, 'get_mar_published_case_version', { p_room_id: room.id }, timeoutMs);
+  if (!published || published.error) throw lookupFailure(room.id, published?.error ?? { message: 'empty response' });
   const publishedVersion = (published.data as { caseVersion?: unknown } | null)?.caseVersion;
-  if (!published.error && typeof publishedVersion === 'string' && publishedVersion.trim()) {
+  if (typeof publishedVersion === 'string' && publishedVersion.trim()) {
     return { source: 'automatic', caseVersion: publishedVersion, unconfirmed: false };
   }
   if (!room.patient_id) return { source: 'none', caseVersion: null, unconfirmed: false };
 
   const caseVersion = authoredMarCaseVersion(room.id);
-  const packet = await rpc('get_manual_mar_packet', {
+  const packet = await lookup(rpc, room.id, 'get_manual_mar_packet', {
     p_patient_id: room.patient_id,
     p_room_id: room.id,
     p_assignment_id: null,
     p_case_version: caseVersion,
-  });
+  }, timeoutMs);
+  if (!packet) throw lookupFailure(room.id, { message: 'empty response' });
   if (packet.error) {
-    if (isMissingRpc(packet.error)) return { source: 'none', caseVersion: null, unconfirmed: false };
     // Manual packets are readable by the owning school's admins and Super Admin only, so another school's admin
-    // assigning a shared case without a published version cannot see whether it has a packet. Pin the stable room
-    // case key anyway: the security-definer AFTER INSERT trigger freezes the packet if one exists; if none exists
-    // the learner sees the same "no MAR snapshot" state as an unversioned row (nothing reads the key for grading).
-    if (/MANUAL_MAR_SCHOOL_SCOPE_MISMATCH/.test(packet.error.message ?? '')) {
+    // assigning a shared case without a published version cannot see whether it has a packet. This explicit,
+    // server-raised scope refusal is an answer, not a lookup failure: pin the stable room case key so the
+    // security-definer AFTER INSERT trigger freezes the packet if one exists. Every other error fails closed.
+    if (!isMissingRpc(packet.error) && /MANUAL_MAR_SCHOOL_SCOPE_MISMATCH/.test(packet.error.message ?? '')) {
       return { source: 'manual', caseVersion, unconfirmed: true };
     }
     throw lookupFailure(room.id, packet.error);
@@ -157,6 +192,45 @@ export async function resolveRoomMarPlan(
     return { source: 'manual', caseVersion: packetVersion, unconfirmed: false };
   }
   return { source: 'none', caseVersion: null, unconfirmed: false };
+}
+
+/** Upper bound on ids per read-back request and therefore on rows per response (well under PostgREST db-max-rows). */
+export const ASSIGNMENT_READBACK_CHUNK = 100;
+
+export type AssignmentVersionRow = { id: string; case_key_version: string | null };
+export type AssignmentVersionChunkReader = (ids: string[]) => PromiseLike<{ data: AssignmentVersionRow[] | null; error: unknown }>;
+
+const readBackError = (message: string) => {
+  const error = new Error(`ASSIGNMENT_READBACK_UNEXPECTED: ${message}`);
+  (error as Error & { code?: string }).code = 'ASSIGNMENT_READBACK_UNEXPECTED';
+  return error;
+};
+
+/**
+ * Reads back id -> case_key_version for every requested assignment in chunks of at most 100 ids, so no single
+ * response can be truncated by an API row cap, and merges the chunks. Ids are primary keys, so a chunk can never
+ * legitimately return more rows than ids; if it does (or returns an id it was not asked for) we fail rather than
+ * under- or over-confirm.
+ */
+export async function readBackAssignmentVersions(
+  readChunk: AssignmentVersionChunkReader,
+  ids: readonly string[],
+): Promise<Map<string, string | null>> {
+  const unique = [...new Set(ids)];
+  const versions = new Map<string, string | null>();
+  for (let from = 0; from < unique.length; from += ASSIGNMENT_READBACK_CHUNK) {
+    const chunk = unique.slice(from, from + ASSIGNMENT_READBACK_CHUNK);
+    const { data, error } = await readChunk(chunk);
+    if (error) throw error;
+    const rows = data ?? [];
+    if (rows.length > chunk.length) throw readBackError(`a read-back of ${chunk.length} ids returned ${rows.length} rows.`);
+    const wanted = new Set(chunk);
+    for (const row of rows) {
+      if (!wanted.has(row.id)) throw readBackError(`the read-back returned an assignment that was not requested (${row.id}).`);
+      versions.set(row.id, row.case_key_version ?? null);
+    }
+  }
+  return versions;
 }
 
 /** Columns of the direct insert. The no-MAR row keeps exactly the pre-existing shape. */

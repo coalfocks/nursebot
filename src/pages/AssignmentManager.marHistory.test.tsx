@@ -30,6 +30,14 @@ const mocks = vi.hoisted(() => ({
   packets: {} as Record<number, string>,
   packetScopeRefused: new Set<number>(),
   lookupFails: false,
+  // Per-lookup errors keyed by `${rpcName}:${roomId}` or `${rpcName}:*` (e.g. PGRST202 schema-cache miss).
+  lookupErrors: {} as Record<string, { code: string; message: string }>,
+  // While set, every MAR lookup waits for it (simulates a slow lookup so a second click can land mid-run).
+  lookupGate: null as Promise<void> | null,
+  // Emulates PostgREST db-max-rows: a single read never returns more than this many rows.
+  maxRowsPerRead: Number.POSITIVE_INFINITY,
+  readInSizes: [] as number[],
+  readRowCounts: [] as number[],
   // 'commit-then-lose': the RPC commits but the response is lost; 'lose-before-commit': nothing is committed.
   loseNextMaterialize: null as null | 'commit-then-lose' | 'lose-before-commit',
   loseNextInsert: null as null | 'commit-then-lose',
@@ -41,8 +49,13 @@ vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { ch
 vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => null }));
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => mocks.auth }));
 vi.mock('../lib/supabase', () => ({ supabase: {
-  rpc: (name: string, args: Record<string, unknown> = {}) => {
+  rpc: async (name: string, args: Record<string, unknown> = {}) => {
     mocks.rpcCalls.push({ name, args });
+    if (name === 'get_mar_published_case_version' || name === 'get_manual_mar_packet') {
+      if (mocks.lookupGate) await mocks.lookupGate;
+      const forced = mocks.lookupErrors[`${name}:${Number(args.p_room_id)}`] ?? mocks.lookupErrors[`${name}:*`];
+      if (forced) return { data: null, error: forced };
+    }
     if (name === 'get_mar_published_case_version') {
       if (mocks.lookupFails) return Promise.resolve(err('', 'TypeError: Failed to fetch'));
       const version = mocks.published[Number(args.p_room_id)];
@@ -86,7 +99,9 @@ vi.mock('../lib/supabase', () => ({ supabase: {
     let selected = '';
     let inIds: unknown[] | null = null;
     const query: Record<string, unknown> = {};
-    ['eq', 'order', 'or', 'range', 'neq', 'is', 'limit'].forEach((name) => { query[name] = () => query; });
+    let limit: number | null = null;
+    ['eq', 'order', 'or', 'range', 'neq', 'is'].forEach((name) => { query[name] = () => query; });
+    query.limit = (count: number) => { limit = count; return query; };
     query.in = (_col: string, ids: unknown[]) => { inIds = ids; return query; };
     query.select = (cols?: string) => { selected = cols ?? ''; return query; };
     query.maybeSingle = () => Promise.resolve({ data: null, error: null });
@@ -106,7 +121,12 @@ vi.mock('../lib/supabase', () => ({ supabase: {
       if (table === 'profiles') data = mocks.profiles;
       if (table === 'rooms') data = mocks.rooms;
       if (table === 'student_room_assignments' && inIds && /^id/.test(selected)) {
-        data = mocks.rows.filter((row) => inIds!.includes(row.id)).map((row) => ({ id: row.id, case_key_version: row.case_key_version }));
+        const wanted = new Set(inIds);
+        const matched = mocks.rows.filter((row) => wanted.has(row.id)).map((row) => ({ id: row.id, case_key_version: row.case_key_version }));
+        const capped = matched.slice(0, Math.min(mocks.maxRowsPerRead, limit ?? Number.POSITIVE_INFINITY));
+        mocks.readInSizes.push(inIds.length);
+        mocks.readRowCounts.push(capped.length);
+        data = capped;
       }
       return Promise.resolve({ data, error: null }).then(resolve);
     };
@@ -127,6 +147,11 @@ beforeEach(() => {
   mocks.loseNextMaterialize = null;
   mocks.loseNextInsert = null;
   mocks.lookupFails = false;
+  mocks.lookupErrors = {};
+  mocks.lookupGate = null;
+  mocks.maxRowsPerRead = Number.POSITIVE_INFINITY;
+  mocks.readInSizes = [];
+  mocks.readRowCounts = [];
   mocks.auth.user = { id: 'syn-admin-a' };
   mocks.auth.profile = { id: 'syn-admin-a', role: 'school_admin', school_id: 'syn-school-a' };
   mocks.profiles = [
@@ -138,8 +163,9 @@ beforeEach(() => {
     room(12, 'SYN-MANUAL', 'syn-school-a', null),
     room(13, 'SYN-NOMAR', 'syn-school-a', null),
     room(204, '204', 'syn-school-c', []),
+    room(404, 'L&D 04 A', 'syn-school-a', null),
   ];
-  mocks.published = { 11: 'room-11-mar-v1', 204: 'room-204-manual-r1' };
+  mocks.published = { 11: 'room-11-mar-v1', 204: 'room-204-manual-r1', 404: 'room-404-mar-v1' };
   mocks.packets = { 12: 'room-12-mar-v1', 204: 'room-204-mar-v1' };
   mocks.packetScopeRefused = new Set();
 });
@@ -285,4 +311,179 @@ describe('Assign Cases keeps frozen MAR history for new assignments', () => {
     expect(mocks.rows[0]).toMatchObject({ via: 'insert', case_key_version: 'room-204-mar-v1' });
     expect(materializeCalls()).toHaveLength(0);
   });
+});
+
+// Hardening for three defects reproduced on 6ee4a46 with synthetic data (failing-first).
+const selectBulk = (names: string[]) => {
+  fireEvent.click(screen.getByRole('radio', { name: /Bulk/ }));
+  for (const name of names) {
+    const label = screen.getAllByText(name).map((node) => node.closest('label')).find(Boolean)!;
+    fireEvent.click(within(label).getByRole('checkbox'));
+  }
+};
+const deferred = () => {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => { release = resolve; });
+  return { promise, release };
+};
+const createButton = () => screen.getByRole('button', { name: /^(Create \d+ assignment|Creating)/ });
+const writes = () => mocks.rows.length + materializeCalls().length + mocks.inserts.length;
+
+describe('Assign Cases: double submit during the MAR lookup', () => {
+  it('single: a second click while the lookup is pending is ignored (204 and L&D 04 A created once)', async () => {
+    const gate = deferred();
+    mocks.lookupGate = gate.promise;
+    await openAssign();
+    fireEvent.click(screen.getByRole('button', { name: /Synthetic Student A1/ }));
+    pickRooms([/Room 204/, /Room L&D 04 A/]);
+    setWindow();
+    const button = createButton();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    fireEvent.keyDown(button, { key: 'Enter' });
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    gate.release();
+    mocks.lookupGate = null;
+    await screen.findByText(/ASSIGNMENT_CREATE_CONFIRMED/);
+    expect(rowsFor(204)).toHaveLength(1);
+    expect(rowsFor(404)).toHaveLength(1);
+    expect(mocks.rpcCalls.filter((call) => call.name === 'get_mar_published_case_version')).toHaveLength(2);
+  });
+
+  it('bulk: a double click during the lookup creates each learner x room exactly once', async () => {
+    const gate = deferred();
+    mocks.lookupGate = gate.promise;
+    mocks.auth.user = { id: 'syn-super' };
+    mocks.auth.profile = { id: 'syn-super', role: 'super_admin', school_id: null };
+    await openAssign();
+    selectBulk(['Synthetic Student A1', 'Synthetic Student A2']);
+    pickRooms([/Room 204/, /Room L&D 04 A/]);
+    setWindow();
+    const button = createButton();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    gate.release();
+    mocks.lookupGate = null;
+    await screen.findByText(/ASSIGNMENT_CREATE_CONFIRMED/);
+    expect(mocks.rows).toHaveLength(4);
+    expect(rowsFor(204)).toHaveLength(2);
+    expect(rowsFor(404)).toHaveLength(2);
+    expect(materializeCalls()).toHaveLength(4);
+  });
+});
+
+describe('Assign Cases: any MAR lookup error stops the whole run before any write', () => {
+  const failsThenRetries = async (key: string, roomLabel: RegExp, roomId: number, expected: Record<string, unknown>) => {
+    mocks.lookupErrors = { [key]: { code: 'PGRST202', message: 'Could not find the function in the schema cache' } };
+    await openAssign();
+    fireEvent.click(screen.getByRole('button', { name: /Synthetic Student A1/ }));
+    pickRooms([roomLabel]);
+    setWindow();
+    submit();
+    expect((await screen.findAllByText(/MAR_HISTORY_LOOKUP_FAILED/)).length).toBeGreaterThan(0);
+    expect(writes()).toBe(0);
+    expect(screen.queryByText(/original request is retained/)).not.toBeInTheDocument();
+    // The draft is intact: same selection, Create still enabled, so the admin can retry.
+    expect(createButton()).toHaveTextContent('Create 1 assignment');
+    expect(createButton()).toBeEnabled();
+    mocks.lookupErrors = {};
+    submit();
+    await screen.findByText(/ASSIGNMENT_CREATE_CONFIRMED/);
+    expect(rowsFor(roomId)).toHaveLength(1);
+    expect(rowsFor(roomId)[0]).toMatchObject(expected);
+  };
+
+  it('PGRST202 on get_mar_published_case_version: nothing written, draft kept, retry works', async () => {
+    await failsThenRetries('get_mar_published_case_version:*', /Room SYN-AUTO/, 11, { via: 'rpc', case_key_version: 'room-11-mar-v1' });
+  });
+
+  it('first lookup succeeds, PGRST202 on get_manual_mar_packet: nothing written, retry keeps the manual version', async () => {
+    await failsThenRetries('get_manual_mar_packet:*', /Room SYN-MANUAL/, 12, { via: 'insert', case_key_version: 'room-12-mar-v1' });
+    expect(mocks.rpcCalls.filter((call) => call.name === 'get_mar_published_case_version').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('42883 and a non-2xx without a code also fail closed', async () => {
+    mocks.lookupErrors = { 'get_manual_mar_packet:13': { code: '42883', message: 'function get_manual_mar_packet does not exist' } };
+    await openAssign();
+    fireEvent.click(screen.getByRole('button', { name: /Synthetic Student A1/ }));
+    pickRooms([/Room SYN-NOMAR/]);
+    setWindow();
+    submit();
+    expect((await screen.findAllByText(/MAR_HISTORY_LOOKUP_FAILED/)).length).toBeGreaterThan(0);
+    expect(writes()).toBe(0);
+  });
+
+  it('bulk: one case lookup fails -> no partial writes for ANY case or learner', async () => {
+    mocks.auth.user = { id: 'syn-super' };
+    mocks.auth.profile = { id: 'syn-super', role: 'super_admin', school_id: null };
+    mocks.lookupErrors = { 'get_manual_mar_packet:13': { code: 'PGRST202', message: 'Could not find the function in the schema cache' } };
+    await openAssign();
+    selectBulk(['Synthetic Student A1', 'Synthetic Student A2']);
+    pickRooms([/Room SYN-AUTO/, /Room SYN-MANUAL/, /Room 204/, /Room SYN-NOMAR/]);
+    setWindow();
+    submit();
+    expect((await screen.findAllByText(/MAR_HISTORY_LOOKUP_FAILED/)).length).toBeGreaterThan(0);
+    expect(writes()).toBe(0);
+    expect(createButton()).toHaveTextContent('Create 8 assignments for 2 students');
+    mocks.lookupErrors = {};
+    submit();
+    await screen.findByText(/ASSIGNMENT_CREATE_CONFIRMED/);
+    expect(mocks.rows).toHaveLength(8);
+    expect(rowsFor(13).every((row) => row.case_key_version === null)).toBe(true);
+  });
+});
+
+describe('Assign Cases: read-backs stay under a 1,000-row API cap (17 learners x 60 cases)', () => {
+  const big = () => {
+    mocks.auth.user = { id: 'syn-super' };
+    mocks.auth.profile = { id: 'syn-super', role: 'super_admin', school_id: null };
+    mocks.profiles = Array.from({ length: 17 }, (_, index) => ({
+      id: `syn-learner-${index + 1}`, full_name: `Synthetic Learner ${String(index + 1).padStart(2, '0')}`, role: 'student', school_id: 'syn-school-a', study_year: 1, created_at: recent,
+    }));
+    mocks.rooms = Array.from({ length: 60 }, (_, index) => room(1000 + index, `BIG-${String(index).padStart(2, '0')}`, 'syn-school-a', null));
+    mocks.published = {};
+    mocks.packets = {};
+    // 20 automatic, 20 manual, 20 no-MAR.
+    for (let index = 0; index < 20; index += 1) mocks.published[1000 + index] = `room-${1000 + index}-mar-v1`;
+    for (let index = 20; index < 40; index += 1) mocks.packets[1000 + index] = `room-${1000 + index}-mar-v1`;
+    mocks.maxRowsPerRead = 1000;
+  };
+  const fill = async () => {
+    await openAssign();
+    selectBulk(mocks.profiles.map((profile) => String(profile.full_name)));
+    pickRooms(mocks.rooms.map((entry) => new RegExp(`Room ${String(entry.room_number)}\\b`)));
+    const inputs = document.querySelectorAll('input[type="datetime-local"]');
+    fireEvent.change(inputs[0], { target: { value: '2031-03-03T00:00' } });
+    fireEvent.change(inputs[1], { target: { value: '2031-03-04T23:00' } });
+  };
+
+  it('1,020 created rows are all confirmed; no read asks for or returns more than 100 rows', async () => {
+    big();
+    await fill();
+    submit();
+    await screen.findByText(/ASSIGNMENT_CREATE_CONFIRMED/, undefined, { timeout: 20000 });
+    expect(mocks.rows).toHaveLength(1020);
+    expect(Math.max(...mocks.readInSizes)).toBeLessThanOrEqual(100);
+    expect(Math.max(...mocks.readRowCounts)).toBeLessThanOrEqual(100);
+    expect(mocks.rows.filter((row) => row.via === 'rpc')).toHaveLength(340);
+  }, 60000);
+
+  it('lost response on the large bulk: retry confirms all 1,020 with no duplicates and unchanged windows', async () => {
+    big();
+    mocks.loseNextInsert = 'commit-then-lose';
+    await fill();
+    submit();
+    expect(await screen.findByText(/original request is retained/, undefined, { timeout: 20000 })).toBeInTheDocument();
+    const windowsBefore = new Map(mocks.rows.map((row) => [row.id, `${row.window_start}|${row.window_end}|${row.effective_date}`]));
+    const insertsBefore = mocks.inserts.length;
+    submit();
+    await screen.findByText(/ASSIGNMENT_CREATE_CONFIRMED/, undefined, { timeout: 20000 });
+    expect(mocks.rows).toHaveLength(1020);
+    expect(new Set(mocks.rows.map((row) => row.id)).size).toBe(1020);
+    expect(new Set(mocks.rows.map((row) => `${row.student_id}:${row.room_id}`)).size).toBe(1020);
+    expect(mocks.inserts.length).toBe(insertsBefore);
+    for (const row of mocks.rows) expect(`${row.window_start}|${row.window_end}|${row.effective_date}`).toBe(windowsBefore.get(row.id));
+    expect(Math.max(...mocks.readInSizes)).toBeLessThanOrEqual(100);
+  }, 60000);
 });

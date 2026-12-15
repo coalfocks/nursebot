@@ -26,6 +26,9 @@ import {
   pendingAssignmentInsert,
   pendingMaterializationArgs,
   resolveRoomMarPlan,
+  readBackAssignmentVersions,
+  ASSIGNMENT_READBACK_CHUNK,
+  type AssignmentVersionRow,
   type MarLookupRpc,
   type PendingAssignmentCreate,
   type RoomMarPlan,
@@ -113,6 +116,9 @@ export default function AssignmentManager() {
   const [createStatus, setCreateStatus] = useState<AssignmentCreateStatus | null>(null);
   const [pendingAssignmentCreate, setPendingAssignmentCreate] = useState<PendingAssignmentCreate | null>(null);
   const [createInFlight, setCreateInFlight] = useState(false);
+  // Synchronous re-entry guard for Create. React state lags a render, so a second click (or Enter on the focused
+  // button) during the MAR lookup would otherwise start a second run and duplicate every row.
+  const createLockRef = useRef(false);
   const [editingAssignment, setEditingAssignment] = useState<{
     id: string;
     window_start: string;
@@ -477,14 +483,16 @@ export default function AssignmentManager() {
   };
 
   const readBackCreatedAssignments = async (request: PendingAssignmentCreate) => {
-    const { data, error } = await supabase
-      .from('student_room_assignments')
-      .select('id, case_key_version')
-      .in('id', request.assignments.map((assignment) => assignment.id));
-    if (error) throw error;
-    const versions = new Map<string, string | null>(
-      ((data ?? []) as Array<{ id: string; case_key_version: string | null }>).map((row) => [row.id, row.case_key_version ?? null]),
-    );
+    // Chunks of <=100 ids: a bulk request (e.g. 17 learners x 60 cases = 1,020 rows) must never be read back in one
+    // response that an API row cap (PostgREST db-max-rows) could silently truncate.
+    const versions = await readBackAssignmentVersions(async (ids) => {
+      const { data, error } = await supabase
+        .from('student_room_assignments')
+        .select('id, case_key_version')
+        .in('id', ids)
+        .limit(ASSIGNMENT_READBACK_CHUNK);
+      return { data: (data ?? null) as AssignmentVersionRow[] | null, error };
+    }, request.assignments.map((assignment) => assignment.id));
     const existingIds = new Set(versions.keys());
     return {
       existingIds,
@@ -545,19 +553,29 @@ export default function AssignmentManager() {
   };
 
   const handleAssign = async () => {
+    // Lock synchronously BEFORE the first MAR lookup; released only when the run completes or fails.
+    if (createLockRef.current) return;
+    createLockRef.current = true;
+    setCreateInFlight(true);
+    try {
+      await runAssign();
+    } finally {
+      createLockRef.current = false;
+      setCreateInFlight(false);
+    }
+  };
+
+  const runAssign = async () => {
     let activeRequestId = pendingAssignmentCreate?.requestId;
     const fail = (code: string, message: string) => {
       setCreateStatus({ kind: 'error', code, message, requestId: activeRequestId });
     };
-
-    if (createInFlight) return;
 
     // An uncertain response owns its original rows. Read them back first;
     // never rebuild a request from editable form state or create duplicates.
     if (pendingAssignmentCreate) {
       const request = pendingAssignmentCreate;
       activeRequestId = request.requestId;
-      setCreateInFlight(true);
       setCreateStatus({ kind: 'info', code: 'ASSIGNMENT_CREATE_RETRYING', message: `Checking the original request before retrying ${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}…`, requestId: request.requestId });
       try {
         await confirmAssignmentCreate(request);
@@ -573,10 +591,8 @@ export default function AssignmentManager() {
         }
       } catch (error) {
         console.error('Error retrying assignment creation:', error);
-        const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'ASSIGNMENT_CREATE_RETRY_FAILED';
+        const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code ? error.code : 'ASSIGNMENT_CREATE_RETRY_FAILED';
         setCreateStatus({ kind: 'error', code, message: error instanceof Error ? error.message : 'The original creation request is still unconfirmed. Your draft is retained.', requestId: request.requestId });
-      } finally {
-        setCreateInFlight(false);
       }
       return;
     }
@@ -669,7 +685,9 @@ export default function AssignmentManager() {
       const windowEndUTC = windowEndUTCDate.toISOString();
 
       // Create N x M assignments (each student gets each room)
-      // Resolve each room's MAR source ONCE, read-only, before any write. A failed lookup creates nothing.
+      // Resolve each room's MAR source ONCE, read-only, before any write. Every lookup for every room completes
+      // before the first write; any lookup failure (incl. PGRST202) stops the whole run with nothing written.
+      setCreateStatus({ kind: 'info', code: 'MAR_HISTORY_CHECKING', message: `Checking MAR history for ${selectedRoomsData.length} case${selectedRoomsData.length === 1 ? '' : 's'}…` });
       const marPlans = new Map<number, RoomMarPlan>();
       for (const room of selectedRoomsData) {
         marPlans.set(room.id, await resolveRoomMarPlan(assignmentRpc, room));
@@ -718,7 +736,10 @@ export default function AssignmentManager() {
           const studentEffectiveDate = new Date(currentCaseMs);
 
           const numericRoomId = parseInt(roomId, 10);
-          const marPlan = marPlans.get(numericRoomId) ?? { source: 'none' as const, caseVersion: null, unconfirmed: false };
+          const marPlan = marPlans.get(numericRoomId);
+          if (!marPlan) {
+            throw Object.assign(new Error(`MAR_HISTORY_LOOKUP_FAILED: room ${roomId} has no checked MAR history. Nothing was created; your draft is retained.`), { code: 'MAR_HISTORY_LOOKUP_FAILED' });
+          }
           assignments.push({
             id: crypto.randomUUID(),
             student_id: studentId,
@@ -739,7 +760,6 @@ export default function AssignmentManager() {
       const request: PendingAssignmentCreate = { requestId, planVersion: PENDING_ASSIGNMENT_PLAN_VERSION, assignments };
       persistPendingAssignmentCreate(request);
       setCreateStatus({ kind: 'info', code: 'ASSIGNMENT_CREATE_PENDING', message: `Creating ${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}…`, requestId });
-      setCreateInFlight(true);
       await confirmAssignmentCreate(request);
 
       setCreateStatus({ kind: 'success', code: 'ASSIGNMENT_CREATE_CONFIRMED', message: `Assignment creation confirmed (${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}). The student can now open the case when it becomes active.`, requestId });
@@ -754,10 +774,8 @@ export default function AssignmentManager() {
       }
     } catch (error) {
       console.error('Error assigning case:', error);
-      const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'ASSIGNMENT_CREATE_FAILED';
+      const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code ? error.code : 'ASSIGNMENT_CREATE_FAILED';
       setCreateStatus({ kind: 'error', code, message: error instanceof Error ? error.message : 'Assignment creation failed; no confirmation was received. Your draft is retained.', requestId: activeRequestId });
-    } finally {
-      setCreateInFlight(false);
     }
   };
 
