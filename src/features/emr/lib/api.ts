@@ -1,3 +1,4 @@
+import { releasedStageAttempts, type LearnerStageOptions } from './learnerStages';
 import { supabase } from '../../../lib/supabase';
 import { resolveAssignmentRoom } from '../../../lib/assignmentBaseline';
 import type { Database } from '../../../lib/database.types';
@@ -19,7 +20,11 @@ import type {
 } from './types';
 
 import { resolveOverrideScope, scopeMatchesContext, type RoomLineage } from './scope';
+import { fetchAdminPatients } from '../../../lib/adminPatients';
+import { isRoomLinkInDirectory, type EmrRoomScope } from './emrChartScope';
 import { normalizeTemperatureF } from './temperature';
+import { LabResultLookupError } from './labGenerationRecovery';
+import { OrdersLoadError } from './ordersLoad';
 import { sortVitalsLatestFirst } from './vitalSelection';
 import { resolveFlowsheetVitals, type FlowsheetObservation, type FlowsheetValues } from './vitalFlowsheet';
 import { mapManualMarPacket, type ManualMarPacket, type ManualMarPacketResult, type ManualMarReadiness } from './manualMar';
@@ -30,6 +35,7 @@ type LabResultRow = Database['public']['Tables']['lab_results']['Row'];
 type MedicalOrderRow = Database['public']['Tables']['medical_orders']['Row'];
 
 const deriveScope = resolveOverrideScope;
+const DIRECTORY_ID_CHUNK = 100;
 
 type VitalRow = Database['public']['Tables']['vital_signs']['Row'] & {
   oxygen_device?: string | null;
@@ -187,11 +193,15 @@ const imagingOrderMatchesStudy = (orderName: string, studyName: string) => {
   return Boolean(modality);
 };
 
-const getRoomLineage = async (roomId?: number | null): Promise<RoomLineage | null> => {
-  if (!roomId) return null;
+// The stage sequence of a room (this room, then the room it continues from, ...). `issue` says when the walk could not be
+// completed - a room row that could not be read or does not exist, or a sequence that loops back on itself - because the
+// earlier stages' records would then be silently missing from the lineage.
+const resolveRoomLineage = async (roomId?: number | null, strict = false): Promise<{ lineage: RoomLineage | null; issue: string | null }> => {
+  if (!roomId) return { lineage: null, issue: null };
   const visited = new Set<number>();
   const lineage: number[] = [];
   let current: number | null | undefined = roomId;
+  let issue: string | null = null;
 
   while (current && !visited.has(current)) {
     visited.add(current);
@@ -203,13 +213,27 @@ const getRoomLineage = async (roomId?: number | null): Promise<RoomLineage | nul
       .maybeSingle();
     if (error) {
       console.error('Error fetching room continuity', error);
+      // A partial lineage would silently hide the orders of earlier stages: strict callers treat it as unavailable.
+      if (strict) throw new OrdersLoadError('Could not read the room continuity needed to list orders.', error);
+      issue = 'a stage of this sequence could not be read';
       break;
     }
-    current = data?.continues_from ?? null;
+    if (!data) {
+      issue = 'a stage of this sequence was not found';
+      break;
+    }
+    const next: number | null = data.continues_from ?? null;
+    if (next && visited.has(next)) {
+      issue = 'the stage sequence loops back on itself';
+      break;
+    }
+    current = next;
   }
 
-  return lineage;
+  return { lineage, issue };
 };
+const getRoomLineage = async (roomId?: number | null, strict = false): Promise<RoomLineage | null> =>
+  (await resolveRoomLineage(roomId, strict)).lineage;
 
 const mapPatient = (
   row: Database['public']['Tables']['patients']['Row'],
@@ -519,6 +543,9 @@ export const emrApi = {
     actorRole: string | null | undefined,
     actorSchoolId: string | null | undefined,
     roomId: number,
+    // `onUnconfirmed`: the lookup itself FAILED (assignment or room read error, room not readable) - null then means "could not
+    // confirm", not "this is not your assignment". Callers that gate actions on the answer must treat it as unconfirmed.
+    options?: { onUnconfirmed?: (reason: string) => void },
   ): Promise<{
     assignmentId: string;
     roomId: number;
@@ -541,7 +568,11 @@ export const emrApi = {
       return null;
     }
     const { data: assignment, error: assignmentError } = await assignmentQuery.maybeSingle();
-    if (assignmentError || !assignment) return null;
+    if (assignmentError) {
+      options?.onUnconfirmed?.('the assignment lookup failed');
+      return null;
+    }
+    if (!assignment) return null; // read fine, nothing matches: not this actor's assignment
 
     const { data: room, error: roomError } = await marSupabase
       .from('rooms')
@@ -551,7 +582,10 @@ export const emrApi = {
     // Shared stages may have a different primary room school. The assignment's
     // school is the authorized scope; RLS controls whether this actor may read
     // the shared room itself.
-    if (roomError || !room?.patient_id) return null;
+    if (roomError || !room?.patient_id) {
+      options?.onUnconfirmed?.(roomError ? 'the room lookup failed' : 'the room could not be read');
+      return null;
+    }
 
     return {
       assignmentId: assignment.id,
@@ -587,47 +621,157 @@ export const emrApi = {
     });
   },
 
-  async listPatientsForStudent(studentId: string): Promise<Patient[]> {
+  /**
+   * EMR directory for one school: exactly the server-authorized Admin > Patients list
+   * (admin_list_school_patients derives/forces the caller's school on the server), then the chart rows for
+   * those ids only. Throws when the directory cannot be loaded: callers must fail closed, never fall back
+   * to the unscoped list.
+   */
+  async listPatientDirectory(schoolId: string): Promise<Patient[]> {
+    const rows = await fetchAdminPatients(schoolId);
+    const ids = Array.from(new Set(rows.map((r) => r.id).filter(Boolean)));
+    const byId = new Map<string, Patient>();
+    for (let i = 0; i < ids.length; i += DIRECTORY_ID_CHUNK) {
+      const { data, error } = await supabase
+        .from('patients')
+        .select('*, room:room_id(id, room_number)')
+        .in('id', ids.slice(i, i + DIRECTORY_ID_CHUNK))
+        .is('deleted_at', null);
+      if (error) throw new Error(error.message || 'Failed to load patients.');
+      for (const row of data ?? []) {
+        const patient = mapPatient(row);
+        const roomData = row.room as { id: number; room_number: string } | null;
+        if (roomData?.room_number) patient.room = roomData.room_number;
+        byId.set(patient.id, patient);
+      }
+    }
+    // The room links of a chart come from rooms.patient_id, NOT from patients.room_id (which may be blank, or point at just
+    // one stage of a shared chart). The server list names the eligible linking rooms (room_labels); a room counts only if it is
+    // also eligible for this school here (active, not reserved/QA, visible, chart in directory). The FULL authorized set is
+    // resolved for every chart that has labels:
+    //   one label  -> the exact room (when found exactly once);
+    //   several    -> explicit stage choices, never a default - but only when every named stage was found exactly once;
+    //   otherwise (a stage missing, e.g. only C came back, or two rooms with the same label) the stages are UNVERIFIED:
+    //   no stage is chosen or guessed and the chart says so.
+    const labelsById = new Map(rows.map((row) => [row.id, new Set(row.room_labels.map((label) => label.trim()).filter(Boolean))]));
+    // Only charts the server says have eligible linking rooms need a room lookup.
+    const toResolve = ids.filter((id) => byId.has(id) && (labelsById.get(id)?.size ?? 0) > 0);
+    if (toResolve.length) {
+      const directoryIds = new Set(ids);
+      const byLabel = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+      for (let i = 0; i < toResolve.length; i += DIRECTORY_ID_CHUNK) {
+        const chunk = toResolve.slice(i, i + DIRECTORY_ID_CHUNK);
+        const { data, error } = await supabase
+          .from('rooms')
+          .select('id, room_number, patient_id, school_id, available_school_ids, is_active, school:school_id(name)')
+          .in('patient_id', chunk);
+        // Fail closed like the rest of the directory: a failed link lookup must not pass as "no room".
+        if (error || !Array.isArray(data)) throw new Error(error?.message || 'Failed to load room links.');
+        const linked = new Map<string, Array<{ id: number; label: string }>>();
+        for (const raw of data as unknown as Array<Omit<EmrRoomScope, 'school_name'> & { school?: { name?: string | null } | null }>) {
+          const room: EmrRoomScope = {
+            id: raw.id,
+            room_number: raw.room_number ?? null,
+            patient_id: raw.patient_id ?? null,
+            school_id: raw.school_id ?? null,
+            available_school_ids: raw.available_school_ids ?? null,
+            is_active: raw.is_active ?? null,
+            school_name: raw.school?.name ?? null,
+          };
+          const label = (room.room_number ?? '').trim();
+          if (!room.patient_id || !label) continue;
+          if (!labelsById.get(room.patient_id)?.has(label)) continue; // not named by the server-authorized list
+          if (!isRoomLinkInDirectory(room, schoolId, directoryIds)) continue;
+          const list = linked.get(room.patient_id) ?? [];
+          if (!list.some((choice) => choice.id === room.id)) list.push({ id: room.id, label });
+          linked.set(room.patient_id, list);
+        }
+        for (const patientId of chunk) {
+          const patient = byId.get(patientId);
+          const expected = labelsById.get(patientId);
+          if (!patient || !expected) continue;
+          const found = (linked.get(patientId) ?? []).sort((a, b) => byLabel(a.label, b.label));
+          const expectedSorted = Array.from(expected).sort(byLabel);
+          const duplicated = expectedSorted.filter((label) => found.filter((choice) => choice.label === label).length > 1);
+          const missing = expectedSorted.filter((label) => !found.some((choice) => choice.label === label));
+          if (expected.size === 1) {
+            if (found.length === 1) {
+              patient.roomId = found[0].id;
+              patient.room = found[0].label;
+            } else if (duplicated.length) {
+              patient.roomId = null;
+              patient.room = expectedSorted.join(' / ');
+              patient.roomStagesUnverified = `more than one room is labelled ${duplicated.join(', ')}`;
+            }
+            continue; // none found: unchanged (as before)
+          }
+          // Shared chart: patients.room_id (maybe just one stage) is never a default.
+          patient.roomId = null;
+          patient.room = expectedSorted.join(' / ');
+          if (!missing.length && !duplicated.length && found.length === expected.size) {
+            patient.roomChoices = found;
+          } else {
+            patient.roomStagesUnverified = duplicated.length
+              ? `more than one room is labelled ${duplicated.join(', ')}`
+              : `stage${missing.length === 1 ? '' : 's'} ${missing.join(', ')} could not be found`;
+          }
+        }
+      }
+    }
+    // Directory order (last, first name) and membership come from the server list.
+    return ids.map((id) => byId.get(id)).filter((p): p is Patient => Boolean(p));
+  },
+
+  /** Room fields needed to authorize a room link, without reading the chart body. Legacy patients.room_id link included. */
+  async getRoomScope(roomId: number): Promise<EmrRoomScope | null> {
+    if (!Number.isFinite(roomId)) return null;
+    const { data, error } = await supabase
+      .from('rooms')
+      .select('id, room_number, patient_id, school_id, available_school_ids, is_active, school:school_id(name)')
+      .eq('id', roomId)
+      .maybeSingle();
+    if (error || !data) return null;
+    const row = data as unknown as Omit<EmrRoomScope, 'school_name'> & { school?: { name?: string | null } | null };
+    let patientId = row.patient_id ?? null;
+    if (!patientId) {
+      const { data: legacy } = await supabase.from('patients').select('id').eq('room_id', roomId).is('deleted_at', null).maybeSingle();
+      patientId = (legacy as { id?: string } | null)?.id ?? null;
+    }
+    return {
+      id: row.id,
+      room_number: row.room_number ?? null,
+      patient_id: patientId,
+      school_id: row.school_id ?? null,
+      available_school_ids: row.available_school_ids ?? null,
+      is_active: row.is_active ?? null,
+      school_name: row.school?.name ?? null,
+    };
+  },
+
+  async listPatientsForStudent(studentId: string, options: LearnerStageOptions = {}): Promise<Patient[]> {
     const { data, error } = await supabase
       .from('student_room_assignments')
-      .select(
-        `
-        id,
-        status,
-        room:room_id (
-          id,
-          room_number,
-          patient:patient_id (*)
-        )
-      `,
-      )
+      .select('id, room_id, student_id, school_id, status, created_at, effective_date, window_start, is_sandbox, case_key_version')
       .eq('student_id', studentId)
-      .in('status', ['assigned', 'in_progress', 'bedside', 'completed']);
-
-    if (error) {
-      console.error('Error fetching student patients', error);
-      return [];
-    }
-
-    const patients = (data ?? [])
-      .map((row) => {
-        const patientRow = row.room?.patient as Database['public']['Tables']['patients']['Row'] | null;
-        if (!patientRow) return null;
-        const roomId = row.room?.id ?? patientRow.room_id ?? null;
-        const patient = mapPatient(patientRow, roomId);
-        return {
-          ...patient,
-          room: row.room?.room_number ?? patient.room,
-        };
-      })
-      .filter(Boolean) as Patient[];
-
-    const seen = new Set<string>();
-    return patients.filter((p) => {
-      if (seen.has(p.id)) return false;
-      seen.add(p.id);
-      return true;
-    });
+      .in('status', ['assigned', 'in_progress', 'bedside', 'completed'])
+      .order('created_at', { ascending: false });
+    if (error || !Array.isArray(data)) throw new Error('Released stage assignments could not be loaded.');
+    const released = releasedStageAttempts(data.filter(row => row.student_id === studentId), options);
+    if (!released.length) return [];
+    // Fetch charts ONLY after selecting released stages. Future assignment metadata
+    // must not cause an unreleased patient's chart to be fetched into this browser.
+    const { data: rooms, error: roomsError } = await supabase.from('rooms')
+      .select('id, room_number, patient:patient_id (*)').in('id', released.map(row => row.room_id));
+    if (roomsError || !Array.isArray(rooms)) throw new Error('Released stage charts could not be loaded.');
+    // RLS and the owner query authorize rows; only the exact forward room->patient
+    // link supplies a stage. Never fall back to patients.room_id or create a retry.
+    return released.flatMap(row => {
+      const room = rooms.find(room => room.id === row.room_id);
+      if (!room?.patient) return [];
+      const patient = mapPatient(room.patient as Database['public']['Tables']['patients']['Row'], row.room_id);
+      return [{ ...patient, room: room.room_number, assignmentId: row.id,
+        assignmentStatus: row.status, caseVersion: row.case_key_version }];
+    }).sort((a, b) => (a.room ?? '').localeCompare(b.room ?? '', undefined, { numeric: true }));
   },
 
   async listClinicalNotes(patientId: string, assignmentId?: string, roomId?: number | null, includeAssignmentChain = true): Promise<ClinicalNote[]> {
@@ -1349,8 +1493,29 @@ export const emrApi = {
     };
   },
 
-  async listOrders(patientId: string, assignmentId?: string, roomId?: number | null, onError?: (message: string) => void): Promise<MedicalOrder[]> {
-    const targetRooms = await getRoomLineage(roomId);
+  // With `onError` the caller is told when the list is UNAVAILABLE (query error, null/non-array data, or a room-continuity
+  // read that failed so earlier stages might be missing): it must then not treat the returned [] as "no orders".
+  // Without `onError` the historical lenient behavior is unchanged for the other callers.
+  // `onIncomplete` (optional) is told when the list is returned but earlier stages of a multi-stage sequence could not be fully
+  // read (a missing stage row, a loop): the orders of those stages may be absent, so the caller must flag the history.
+  async listOrders(
+    patientId: string,
+    assignmentId?: string,
+    roomId?: number | null,
+    onError?: (message: string) => void,
+    onIncomplete?: (reason: string) => void,
+  ): Promise<MedicalOrder[]> {
+    const unavailable = 'Unable to load saved medical orders. Refresh the chart and try again.';
+    let targetRooms: RoomLineage | null;
+    try {
+      const resolved = await resolveRoomLineage(roomId, Boolean(onError));
+      targetRooms = resolved.lineage;
+      if (resolved.issue) onIncomplete?.(resolved.issue);
+    } catch (lineageError) {
+      console.error('Error fetching order room continuity', lineageError);
+      onError?.(unavailable);
+      return [];
+    }
     const { data, error } = await supabase
       .from('medical_orders')
       .select('*')
@@ -1358,9 +1523,9 @@ export const emrApi = {
       .is('deleted_at', null)
       .order('order_time', { ascending: false });
 
-    if (error) {
+    if (error || (onError && !Array.isArray(data))) {
       console.error('Error fetching orders', error);
-      onError?.('Unable to load saved medical orders. Refresh the chart and try again.');
+      onError?.(unavailable);
       return [];
     }
 
@@ -1651,23 +1816,43 @@ export const emrApi = {
   // Returns false when the write fails so callers can tell a stuck order from a saved one.
   async updateLabGenerationState(orderId: string, state: Pick<MedicalOrder, 'labGenerationStatus' | 'labGenerationError' | 'labGenerationAttemptedAt'>): Promise<boolean> {
     const client = marSupabase;
-    const { error } = await client.from('medical_orders').update({
+    // An update that matches ZERO rows (wrong id, row hidden by RLS) reports no error, so success is only claimed when
+    // exactly this order's row comes back carrying the status that was requested.
+    const { data, error } = await client.from('medical_orders').update({
       lab_generation_status: state.labGenerationStatus,
       lab_generation_error: state.labGenerationError ?? null,
       lab_generation_attempted_at: state.labGenerationAttemptedAt ?? new Date().toISOString(),
-    }).eq('id', orderId);
+    }).eq('id', orderId).select('id, lab_generation_status');
     if (error) {
       console.error('Error updating lab generation state', error);
+      return false;
+    }
+    const saved = (Array.isArray(data) ? data : []) as Array<{ id?: string; lab_generation_status?: string | null }>;
+    if (saved.length !== 1 || saved[0].id !== orderId || (state.labGenerationStatus !== undefined && saved[0].lab_generation_status !== state.labGenerationStatus)) {
+      console.error('Lab generation state update was not confirmed', { orderId, requested: state.labGenerationStatus, returnedRows: saved.length });
       return false;
     }
     return true;
   },
 
+  // Results of exactly one order. Rejects with LabResultLookupError when the read fails (never resolves [] for an
+  // unknown outcome): callers must not generate a panel unless a successful read confirmed there is none.
   async listLabResultsForOrder(orderId: string): Promise<LabResult[]> {
     const client = marSupabase;
-    const { data, error } = await client.from('lab_results').select('*').eq('source_order_id', orderId).is('deleted_at', null);
-    if (error) return [];
-    return (data ?? []).map((row: LabResultRow) => mapLabResult(row, row.patient_id ?? ''));
+    let response: { data: LabResultRow[] | null; error: { message?: string; code?: string } | null; status?: number };
+    try {
+      response = await client.from('lab_results').select('*').eq('source_order_id', orderId).is('deleted_at', null);
+    } catch (error) {
+      throw new LabResultLookupError(`Could not read lab results for order ${orderId}.`, error);
+    }
+    const { data, error, status } = response;
+    if (error || !Array.isArray(data)) {
+      throw new LabResultLookupError(
+        `Could not read lab results for order ${orderId}${error?.code ? ` (${error.code})` : status ? ` (HTTP ${status})` : ''}.`,
+        error,
+      );
+    }
+    return data.map((row: LabResultRow) => mapLabResult(row, row.patient_id ?? ''));
   },
 
   async updateOrder(

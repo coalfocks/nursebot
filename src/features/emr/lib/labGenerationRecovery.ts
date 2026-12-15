@@ -4,6 +4,21 @@ import type { MedicalOrder } from './types';
 // leaves the order in 'generating' forever (the deterministic fallback never runs).
 export const LAB_GENERATION_TIMEOUT_MS = 45_000;
 
+// Upper bound on reading the results of one order before (re)generating. A read that does not answer in time is
+// UNKNOWN, exactly like a failed read: nothing is generated or written.
+export const LAB_RESULT_LOOKUP_TIMEOUT_MS = 15_000;
+
+// The results of one order could not be read (PostgREST/HTTP error, network failure, timeout, no data). This is
+// never "no results": generating after it could create a duplicate panel for the same order.
+export class LabResultLookupError extends Error {
+  readonly cause?: unknown;
+  constructor(message: string, cause?: unknown) {
+    super(message);
+    this.name = 'LabResultLookupError';
+    this.cause = cause;
+  }
+}
+
 // A 'generating' order whose claim is older than this is treated as abandoned (the
 // tab closed, the request hung before the timeout existed, or a status write was lost).
 // It is longer than the timeout plus the local fallback and DB writes.

@@ -19,7 +19,9 @@ export function PatientSidebar({ selectedPatient, onPatientSelect, patients }: P
       patient.firstName.toLowerCase().includes(searchTerm.toLowerCase()) ||
       patient.lastName.toLowerCase().includes(searchTerm.toLowerCase()) ||
       patient.mrn.includes(searchTerm) ||
-      (patient.room ?? '').includes(searchTerm),
+      // The room label (and each stage label of a shared chart) is searchable, case-insensitively.
+      (patient.room ?? '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (patient.roomChoices ?? []).some((choice) => choice.label.toLowerCase().includes(searchTerm.toLowerCase())),
   );
 
   return (
@@ -37,12 +39,16 @@ export function PatientSidebar({ selectedPatient, onPatientSelect, patients }: P
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto space-y-2">
+      <div className="flex-1 overflow-y-auto space-y-2" data-testid="emr-patient-list">
         {filteredPatients.map((patient) => (
           <Card
-            key={patient.id}
+            key={`${patient.id}:${patient.roomId ?? "none"}:${patient.assignmentId ?? "none"}`}
+            data-testid="emr-patient-item"
+            data-patient-id={patient.id}
+            data-room-id={patient.roomId}
+            data-assignment-id={patient.assignmentId}
             className={`p-3 cursor-pointer transition-colors hover:bg-accent ${
-              selectedPatient?.id === patient.id ? 'bg-accent border-primary' : ''
+              selectedPatient?.id === patient.id && (!patient.assignmentId || (selectedPatient.roomId === patient.roomId && selectedPatient.assignmentId === patient.assignmentId)) ? 'bg-accent border-primary' : ''
             }`}
             onClick={() => onPatientSelect(patient)}
           >
@@ -57,7 +63,7 @@ export function PatientSidebar({ selectedPatient, onPatientSelect, patients }: P
                 </div>
               </div>
               <Badge variant="outline" className="text-xs">
-                Room {patient.room}
+                {patient.roomStagesUnverified ? `Room ${patient.room} · stages unverified` : patient.room ? `Room ${patient.room}` : 'No room link'}
               </Badge>
             </div>
 

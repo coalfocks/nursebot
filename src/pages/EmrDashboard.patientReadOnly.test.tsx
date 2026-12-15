@@ -91,9 +91,9 @@ const renderAs = async (role: string) => {
 beforeEach(() => {
   vi.resetAllMocks();
   api.listPatients.mockResolvedValue([PA]);
-  api.listPatientsForStudent.mockResolvedValue([PA]);
+  api.listPatientsForStudent.mockResolvedValue([{ ...PA, assignmentId: 'asg-1' }]);
   // Learners and test users open the chart from an assignment link (the production route).
-  api.getMarAssignmentContext.mockResolvedValue({ patientId: 'pA', roomId: 3102 });
+  api.getMarAssignmentContext.mockResolvedValue({ assignmentId: 'asg-1', patientId: 'pA', roomId: 3102, schoolId: 'school-1', status: 'in_progress', caseVersion: null });
   api.getPatientByRoomId.mockResolvedValue(PA);
   api.listOrders.mockResolvedValue([]);
   api.listVitals.mockResolvedValue([reading]);

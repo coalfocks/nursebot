@@ -1,3 +1,4 @@
+import { SchoolTeachingMar } from '../features/emr/components/SchoolTeachingMar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, FileText, TestTube, Pill, Calendar, User, Droplets, Plus, Edit, Lock } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
@@ -11,6 +12,17 @@ import type {
 } from '../features/emr/lib/types';
 import { emrApi } from '../features/emr/lib/api';
 import { PatientSidebar } from '../features/emr/components/PatientSidebar';
+import {
+  EMR_CHART_LINK_INVALID_MESSAGE,
+  EMR_CHART_NOT_AVAILABLE_MESSAGE,
+  EMR_DIRECTORY_UNAVAILABLE_MESSAGE,
+  canOpenChartOutsideDirectory,
+  emrDirectoryScope,
+  emrDirectoryScopeKey,
+  isRoomLinkInDirectory,
+  parseEmrChartLink,
+} from '../features/emr/lib/emrChartScope';
+import { useChartContextEpoch, useEpochState } from '../features/emr/lib/useChartContextEpoch';
 import { ClinicalNotes } from '../features/emr/components/ClinicalNotes';
 import { isLearnerChartView, redactStaffIdentity } from '../features/emr/lib/staffIdentityRedaction';
 import { LabResults } from '../features/emr/components/LabResults';
@@ -33,12 +45,16 @@ import { MedicationAdministrationRecord } from '../features/emr/components/Medic
 import { ImagingStudies } from '../features/emr/components/ImagingStudies';
 import { Card, CardContent, CardHeader, CardTitle } from '../features/emr/components/ui/Card';
 import { Button } from '../features/emr/components/ui/Button';
+import { ORDERS_LOAD_TIMEOUT_MS } from '../features/emr/lib/ordersLoad';
+import { subscribeAssignmentCompleted } from '../lib/assignmentSignal';
+import { withTimeout } from '../features/emr/lib/labGenerationRecovery';
 import { Badge } from '../features/emr/components/ui/Badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../features/emr/components/ui/Tabs';
 import Navbar from '../components/Navbar';
 import AdminLayout from '../components/admin/AdminLayout';
 import { useAuthStore } from '../stores/authStore';
 import { canEditCaseContent, hasAdminAccess, isSuperAdmin, isTestUser } from '../lib/roles';
+import { decideOrderWriteAccess, resolveOrderAttemptState } from '../features/emr/lib/orderAccess';
 import { supabase } from '../lib/supabase';
 import { fetchSpecialtiesForRoom, hasObgynSpecialty } from '../lib/roomHelpers';
 import { useRequestIdentity } from '../hooks/useRequestIdentity';
@@ -48,7 +64,6 @@ import { useEmrMonitoring } from '../features/emr/monitoring/useEmrMonitoring';
 import { resolveEmrTab } from '../features/emr/lib/emrTabs';
 import { datetimeLocalToUtc } from '../features/emr/lib/labDisplayTime';
 import { normalizeTemperatureC } from '../features/emr/lib/temperature';
-import { testUserAssignmentRpcArgs, type AssignmentCreateRow } from '../lib/assignmentCreation';
 import { ageFromDateOfBirth } from '../lib/patientAge';
 import { LEARNER_PATIENT_BANNER_CLASS } from '../features/emr/learnerPatientBanner';
 
@@ -65,45 +80,108 @@ type OverviewVitalsEditor = {
   unconfirmed?: UnconfirmedSaveState;
 };
 
-type GeneratedRpcResult = { data: unknown; error: { code?: string; message?: string } | null };
-const callGeneratedRpc = (name: string, args: Record<string, unknown>) =>
-  (supabase as unknown as { rpc: (rpcName: string, rpcArgs: Record<string, unknown>) => Promise<GeneratedRpcResult> }).rpc(name, args);
+const NO_PATIENTS: Patient[] = [];
+// Per-chart UI state empties (module constants: useEpochState needs referentially stable empties).
+const NO_LABS: LabResult[] = [];
+const NO_ORDERS: MedicalOrder[] = [];
+type MedsState = { status: 'loading' | 'error' | 'ready'; incomplete: string | null };
+const MEDS_LOADING: MedsState = { status: 'loading', incomplete: null };
+const NO_SECTIONS: CustomOverviewSection[] = [];
+const NO_SECTION_ERRORS: Record<string, string> = {};
+const NO_UPLOADS: Record<string, { uploading: boolean; error?: string }> = {};
+const EMPTY_MED_FORM = { name: '', dose: '', route: '', frequency: '', priority: 'Routine' as 'Routine' | 'STAT' | 'Timed' };
+const EMPTY_IO_FORM: IntakeOutput = { intake: { iv: '', oral: '', other: '' }, output: { urine: '', stool: '', other: '' }, notes: '' };
+const EMPTY_SANDBOX_LAB_FORM = { testName: '', value: '', unit: '', referenceRange: '', status: 'Normal' };
+type BaselineEditForm = { firstName: string; lastName: string; mrn: string; roomNumber: string };
+type RoomMeta = { id?: number; room_number?: string; delivery_note?: string; isObgyn?: boolean };
+const baselineEditFormFor = (patient: Patient | null): BaselineEditForm => ({
+  firstName: patient?.firstName ?? '',
+  lastName: patient?.lastName ?? '',
+  mrn: patient?.mrn ?? '',
+  roomNumber: patient?.room ?? '',
+});
+const defaultBaselineLabTimestamp = (hours: number) => new Date(Date.now() - hours * 60 * 60 * 1000).toISOString().slice(0, 16);
+const ASSIGNMENT_LINK_DENIED_MESSAGE = 'This assignment is not authorized for the requested room and patient.';
+const LEARNER_LINK_DENIED_MESSAGE = 'This patient or room is not authorized for your assignment.';
+/**
+ * A listed chart that owns this exact room: its resolved single room, or one of its stage choices (L&D A-C).
+ * `ids` (school admins) additionally requires the chart to be in the authorized directory. Never matches a patient
+ * named by a different patientId param.
+ */
+const listedRoomMatch = (list: Patient[], roomId: number, patientId: string | null, ids: ReadonlySet<string> | null): Patient | null => {
+  const matches = list.filter((p) => (!patientId || p.id === patientId) && (!ids || ids.has(p.id)) && (p.roomId === roomId || p.roomChoices?.some((c) => c.id === roomId)));
+  if (matches.length !== 1) return null;
+  const chart = matches[0];
+  const choice = chart.roomChoices?.find((c) => c.id === roomId);
+  return choice ? { ...chart, roomId, room: choice.label } : chart;
+};
 
 export default function EmrDashboard() {
-  const { profile, user } = useAuthStore();
-  const [searchParams] = useSearchParams();
+  const { profile, user, activeSchoolId } = useAuthStore();
+  const [searchParams, setSearchParams] = useSearchParams();
   const showAdminLayout = useMemo(() => hasAdminAccess(profile), [profile]);
-  const assignmentId = searchParams.get('assignmentId') || undefined;
-  const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
-  const [patients, setPatients] = useState<Patient[]>([]);
-  const [sandboxLabs, setSandboxLabs] = useState<LabResult[]>([]);
-  const [medicationOrders, setMedicationOrders] = useState<MedicalOrder[]>([]);
-  const [labsRefreshToken, setLabsRefreshToken] = useState(0);
-  const [isEditingCustomSections, setIsEditingCustomSections] = useState(false);
-  const [customSectionDraft, setCustomSectionDraft] = useState<CustomOverviewSection[]>([]);
-  const [customSectionErrors, setCustomSectionErrors] = useState<Record<string, string>>({});
-  const [imageUploadState, setImageUploadState] = useState<Record<string, { uploading: boolean; error?: string }>>(
-    {},
+  // Admin EMR list/search/open use the same server-authorized directory as Admin > Patients (see emrChartScope.ts).
+  const directoryScope = useMemo(() => emrDirectoryScope(profile, activeSchoolId), [profile, activeSchoolId]);
+  const directoryKey = emrDirectoryScopeKey(user?.id, directoryScope);
+  const chartLink = useMemo(() => parseEmrChartLink(searchParams), [searchParams]);
+  // Chart context: account, role, school scope (profile school + Super Admin picker) and chart-link params.
+  // Any change starts a new epoch: list, selection, directory and denial reset at once and every read started
+  // under an older epoch is ignored (late success, denial or error alike). Tab changes are not part of it.
+  const chartContext = useChartContextEpoch(
+    JSON.stringify([user?.id ?? null, profile?.id ?? null, profile?.role ?? null, profile?.school_id ?? null, directoryKey, chartLink.key]),
   );
-  const [modalContent, setModalContent] = useState<{ type: 'image' | 'text'; content: string; title: string } | null>(null);
-  // Overview vitals + its editor carry the chart isolation key they were created under (same key as the flowsheet).
+  const { epoch: chartEpoch, epochRef: chartEpochRef, capture: captureChartContext, isCurrent: isCurrentChartContext } = chartContext;
+  // Loaded chart list ids (null = Super Admin full access); null state = list not loaded yet for this context.
+  const [directory, setDirectory] = useEpochState<{ ids: ReadonlySet<string> | null } | null>(chartEpochRef, chartEpoch, null);
+  const assignmentId = chartLink.ok ? chartLink.assignmentId ?? undefined : undefined;
+  const [selectedPatient, setSelectedPatient] = useEpochState<Patient | null>(chartEpochRef, chartEpoch, null);
+  const [patients, setPatients] = useEpochState<Patient[]>(chartEpochRef, chartEpoch, NO_PATIENTS);
+  // The user's explicit sidebar choice in this chart context supersedes any direct-link resolution still pending
+  // (or re-run later) for the same context: the last explicit selection wins. A new link/context = new epoch.
+  const sidebarPickEpochRef = useRef<string | null>(null);
+  const isLinkSuperseded = useCallback(() => sidebarPickEpochRef.current === chartEpochRef.current, [chartEpochRef]);
+  // Admins: the address IS the selection. A sidebar pick or stage choice pushes patientId (+ roomId when the chart has an
+  // exact room; assignmentId and any previous roomId are dropped, `tab` is kept). The new address starts a new chart
+  // context, which resolves it against the server-authorized directory like any direct link - so header, orders,
+  // refresh, Back and Forward can never disagree. Learner cards also pin the exact attempt in the address.
+  const pickChartFromSidebar = useCallback(
+    (patient: Patient) => {
+      if (isLearnerChartView(profile) && !patient.assignmentId) return;
+      const sameChart = selectedPatient?.id === patient.id && (selectedPatient.roomId ?? null) === (patient.roomId ?? null) && selectedPatient?.assignmentId === patient.assignmentId;
+      if ((showAdminLayout || patient.assignmentId) && !sameChart) {
+        const next = new URLSearchParams();
+        const tab = searchParams.get('tab');
+        if (tab) next.set('tab', tab);
+        next.set('patientId', patient.id);
+        if (patient.roomId) next.set('roomId', String(patient.roomId));
+        if (patient.assignmentId) next.set('assignmentId', patient.assignmentId);
+        if (next.toString() !== searchParams.toString()) {
+          setSearchParams(next);
+          return;
+        }
+      }
+      sidebarPickEpochRef.current = chartEpochRef.current;
+      setSelectedPatient(patient);
+    },
+    [chartEpochRef, searchParams, selectedPatient, setSearchParams, setSelectedPatient, showAdminLayout, profile],
+  );
+  // The last directory list loaded for THIS account/scope: shown (only) while the next address re-reads the directory,
+  // so a pick does not blank the sidebar. Never shown for another account or school scope.
+  const lastDirectoryListRef = useRef<{ key: string; list: Patient[] } | null>(null);
+  const [labsRefreshToken, setLabsRefreshToken] = useState(0);
+  // Overview vitals carry the chart isolation key they were read under (same key as the flowsheet).
   const [overviewVitalsState, setOverviewVitals] = useState<{ key: string; vital: VitalSigns | null } | null>(null);
-  const [vitalsEditorState, setVitalsEditor] = useState<OverviewVitalsEditor | null>(null);
-  const [vitalsNoticeState, setVitalsNotice] = useState<{ key: string; text: string } | null>(null);
   // The tab the learner clicked (null until they click). What actually shows is resolved below, once Monitoring's availability is known.
   const [userTab, setActiveTab] = useState<string | null>(null);
-  const [derivedAssignmentId, setDerivedAssignmentId] = useState<string | undefined>(undefined);
-  const [derivedAssignmentRoomId, setDerivedAssignmentRoomId] = useState<number | null>(null);
   const [assignmentStatus, setAssignmentStatus] = useState<string | null>(null);
   const [assignmentStatusKey, setAssignmentStatusKey] = useState<string | null>(null);
   const [assignmentCaseVersion, setAssignmentCaseVersion] = useState<string | null>(null);
-  const [, setIsEnsuringAssignment] = useState(false);
-  const [testAssignmentError, setTestAssignmentError] = useState<string | null>(null);
+  const [testAssignmentError, setTestAssignmentError] = useEpochState<string | null>(chartEpochRef, chartEpoch, null);
   const forceBaseline = isSuperAdmin(profile);
   const isTestUserProfile = isTestUser(profile);
   const effectiveAssignmentId = forceBaseline
     ? undefined
-    : assignmentId ?? (selectedPatient?.roomId === derivedAssignmentRoomId ? derivedAssignmentId : undefined);
+    : isLearnerChartView(profile) ? selectedPatient?.assignmentId : assignmentId;
   const educatorAccess = hasAdminAccess(profile);
   // Learner and sandbox/test-user chart: staff identity is hidden in what is shown (display only; stored data unchanged).
   const learnerChartView = isLearnerChartView(profile);
@@ -115,14 +193,49 @@ export default function EmrDashboard() {
     requestedTab: searchParams.get('tab'),
     monitoring: monitoringTab ? 'available' : monitoring.status === 'loading' ? 'loading' : 'unavailable',
   });
-  const writableAssignmentStatuses = new Set(['assigned', 'in_progress', 'bedside']);
-  const studentEmrReadOnly = !educatorAccess && (
-    !effectiveAssignmentId || assignmentStatusKey !== effectiveAssignmentId || !assignmentStatus || !writableAssignmentStatuses.has(assignmentStatus)
-  );
+  // Attempt state from the verified read of THIS attempt (learners/test users: only their own, see getMarAssignmentContext).
+  const orderAttemptState = resolveOrderAttemptState({ assignmentId: effectiveAssignmentId, statusKey: assignmentStatusKey, status: assignmentStatus });
+  const studentEmrReadOnly = !educatorAccess && orderAttemptState !== 'active';
+  // The single order write decision for the Orders tab and every order write on this page (incl. automatic ones).
+  const orderAccess = decideOrderWriteAccess({
+    profile,
+    forceBaseline,
+    assignmentId: effectiveAssignmentId,
+    attempt: orderAttemptState,
+    patientId: selectedPatient?.id ?? '',
+    roomId: selectedPatient?.roomId ?? null,
+  });
   const patientRequest = useRequestIdentity(
-    `${selectedPatient?.id ?? 'none'}:${selectedPatient?.roomId ?? 'none'}:${effectiveAssignmentId ?? 'none'}`,
+    `${chartEpoch}:${selectedPatient?.id ?? 'none'}:${selectedPatient?.roomId ?? 'none'}:${effectiveAssignmentId ?? 'none'}`,
   );
   const { capture: capturePatientRequest, isCurrent: isCurrentPatientRequest } = patientRequest;
+  // Per-chart UI scope: unsaved drafts, added custom sections, edit modes, open dialogs and per-chart reads belong to
+  // exactly one chart identity: chart context (account, role, school scope, link) + patient + room/stage + attempt.
+  // Any change gives a NEW scope (A -> B -> A included), so all of it reads as empty in the same render that shows the
+  // next chart (nothing old is ever painted) and an earlier visit's drafts never come back. The chart body below is
+  // keyed by it too, so tab components (lab/notes/orders/MAR/imaging/vitals forms and their dialogs) remount.
+  // Tab switches are not part of it: same-chart drafts and dialogs survive Overview <-> Labs etc.
+  const chartDraftScope = useChartContextEpoch(
+    JSON.stringify([chartEpoch, selectedPatient?.id ?? null, selectedPatient?.roomId ?? null, effectiveAssignmentId ?? null]),
+  );
+  const { epoch: chartDraftKey, epochRef: chartDraftRef, capture: captureChartDraft, isCurrent: isCurrentChartDraft } = chartDraftScope;
+  const [sandboxLabs, setSandboxLabs] = useEpochState(chartDraftRef, chartDraftKey, NO_LABS);
+  const [medicationOrders, setMedicationOrders] = useEpochState(chartDraftRef, chartDraftKey, NO_ORDERS);
+  // Overview "Active Medications": loading / error (retry) / ready (confirmed, possibly empty); `incomplete` = earlier stages of a
+  // multi-stage sequence could not be fully read. Per chart (resets with it); only the newest response for this chart applies.
+  const [medsState, setMedsState] = useEpochState<MedsState>(chartDraftRef, chartDraftKey, MEDS_LOADING);
+  const [isEditingCustomSections, setIsEditingCustomSections] = useEpochState(chartDraftRef, chartDraftKey, false);
+  const [customSectionDraft, setCustomSectionDraft] = useEpochState(chartDraftRef, chartDraftKey, NO_SECTIONS);
+  const [customSectionErrors, setCustomSectionErrors] = useEpochState(chartDraftRef, chartDraftKey, NO_SECTION_ERRORS);
+  const [imageUploadState, setImageUploadState] = useEpochState(chartDraftRef, chartDraftKey, NO_UPLOADS);
+  const [modalContent, setModalContent] = useEpochState<{ type: 'image' | 'text'; content: string; title: string } | null>(
+    chartDraftRef,
+    chartDraftKey,
+    null,
+  );
+  // The Overview vitals editor/notice also carry the vitals isolation key they were created under.
+  const [vitalsEditorState, setVitalsEditor] = useEpochState<OverviewVitalsEditor | null>(chartDraftRef, chartDraftKey, null);
+  const [vitalsNoticeState, setVitalsNotice] = useEpochState<{ key: string; text: string } | null>(chartDraftRef, chartDraftKey, null);
   // Chart isolation key for Overview vitals: account + patient + room (stage) + attempt, shared with the flowsheet.
   const accountId = user?.id ?? profile?.id ?? null;
   const vitalsKey = flowsheetIsolationKey({
@@ -142,47 +255,39 @@ export default function EmrDashboard() {
   // Super Admin authoring of one concrete room (no learner attempt); writes go through the audited flowsheet RPCs.
   const overviewVitalsEditable = isSuperAdmin(profile) && typeof selectedPatient?.roomId === 'number' && !effectiveAssignmentId;
   const isCurrentVitals = (requestKey: string, signal: AbortSignal) => !signal.aborted && vitalsKeyRef.current === requestKey;
-  const [showMedModal, setShowMedModal] = useState(false);
-  const [medForm, setMedForm] = useState({
-    name: '',
-    dose: '',
-    route: '',
-    frequency: '',
-    priority: 'Routine' as 'Routine' | 'STAT' | 'Timed',
-  });
-  const [ioModalOpen, setIoModalOpen] = useState(false);
-  const [ioForm, setIoForm] = useState<IntakeOutput>({
-    intake: { iv: '', oral: '', other: '' },
-    output: { urine: '', stool: '', other: '' },
-    notes: '',
-  });
+  const [showMedModal, setShowMedModal] = useEpochState(chartDraftRef, chartDraftKey, false);
+  const [medForm, setMedForm] = useEpochState(chartDraftRef, chartDraftKey, EMPTY_MED_FORM);
+  const [ioModalOpen, setIoModalOpen] = useEpochState(chartDraftRef, chartDraftKey, false);
+  const [ioForm, setIoForm] = useEpochState(chartDraftRef, chartDraftKey, EMPTY_IO_FORM);
   const [imagingRefreshToken, setImagingRefreshToken] = useState(0);
   // Disable sandbox mode - everyone should fetch from database
   // Superadmins see baseline scope, students see baseline + room + assignment scope
   const isSandbox = false;
-  const [sandboxLabForm, setSandboxLabForm] = useState({
-    testName: '',
-    value: '',
-    unit: '',
-    referenceRange: '',
-    status: 'Normal',
-  });
-  const [baselineLabSetId, setBaselineLabSetId] = useState('baseline-set-1');
-  const [baselineRelativeHours, setBaselineRelativeHours] = useState('12');
-  const [baselineLabTimestamp, setBaselineLabTimestamp] = useState(() => new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString().slice(0, 16));
-  const [isSavingSandboxLab, setIsSavingSandboxLab] = useState(false);
-  const [baselineEditForm, setBaselineEditForm] = useState({
-    firstName: '',
-    lastName: '',
-    mrn: '',
-    roomNumber: '',
-  });
-  const [roomMeta, setRoomMeta] = useState<{
-    id?: number;
-    room_number?: string;
-    delivery_note?: string;
-    isObgyn?: boolean;
-  } | null>(null);
+  const [sandboxLabForm, setSandboxLabForm] = useEpochState(chartDraftRef, chartDraftKey, EMPTY_SANDBOX_LAB_FORM);
+  const [baselineLabSetId, setBaselineLabSetId] = useEpochState(chartDraftRef, chartDraftKey, 'baseline-set-1');
+  const [baselineRelativeHours, setBaselineRelativeHours] = useEpochState(chartDraftRef, chartDraftKey, '12');
+  // '' = not edited on this chart: the default (12 h before this chart was opened) is shown and used.
+  const [baselineLabTimestampDraft, setBaselineLabTimestamp] = useEpochState(chartDraftRef, chartDraftKey, '');
+  const baselineDefaultTimestampRef = useRef<{ scope: string; value: string } | null>(null);
+  if (baselineDefaultTimestampRef.current?.scope !== chartDraftKey) {
+    baselineDefaultTimestampRef.current = { scope: chartDraftKey, value: defaultBaselineLabTimestamp(12) };
+  }
+  const baselineLabTimestamp = baselineLabTimestampDraft || baselineDefaultTimestampRef.current.value;
+  const [isSavingSandboxLab, setIsSavingSandboxLab] = useEpochState(chartDraftRef, chartDraftKey, false);
+  const selectedPatientRef = useRef(selectedPatient);
+  selectedPatientRef.current = selectedPatient;
+  // null = not edited on this chart: shows the open chart's own values (never the previous chart's).
+  const [baselineEditFormDraft, setBaselineEditFormDraft] = useEpochState<BaselineEditForm | null>(chartDraftRef, chartDraftKey, null);
+  const baselineEditForm = baselineEditFormDraft ?? baselineEditFormFor(selectedPatient);
+  const setBaselineEditForm = useCallback(
+    (next: BaselineEditForm | ((prev: BaselineEditForm) => BaselineEditForm)) =>
+      setBaselineEditFormDraft((prev) => {
+        const base = prev ?? baselineEditFormFor(selectedPatientRef.current);
+        return typeof next === 'function' ? next(base) : next;
+      }),
+    [setBaselineEditFormDraft],
+  );
+  const [roomMeta, setRoomMeta] = useEpochState<RoomMeta | null>(chartDraftRef, chartDraftKey, null);
   const patientAge = useMemo(() => ageFromDateOfBirth(selectedPatient?.dateOfBirth), [selectedPatient?.dateOfBirth]);
 
   const patientBMI = useMemo(() => {
@@ -194,124 +299,280 @@ export default function EmrDashboard() {
     return Math.round(bmi * 10) / 10;
   }, [selectedPatient?.weightKg, selectedPatient?.gender]);
 
+  const isAdminViewer = hasAdminAccess(profile);
+  const sidebarPatients =
+    patients === NO_PATIENTS && isAdminViewer && lastDirectoryListRef.current?.key === directoryKey ? lastDirectoryListRef.current.list : patients;
+  const linkRejectedMessage = !isAdminViewer
+    ? LEARNER_LINK_DENIED_MESSAGE
+    : canOpenChartOutsideDirectory(profile)
+      ? EMR_CHART_LINK_INVALID_MESSAGE
+      : EMR_CHART_NOT_AVAILABLE_MESSAGE;
+
+  // Chart list for this context (assignment scope, admin directory, or learner assignments).
   useEffect(() => {
+    let cancelled = false;
+    const token = captureChartContext();
+    const stale = () => cancelled || !isCurrentChartContext(token);
     void (async () => {
-      if (!user) return;
-      setTestAssignmentError(null);
-      const routeRoomId = searchParams.get('roomId');
+      if (!user) return; // signed out: the epoch changed, so list/selection/denial already read as empty
+      if (!chartLink.ok) setTestAssignmentError(linkRejectedMessage);
+      if (isLearnerChartView(profile)) {
+        try {
+          const data = await emrApi.listPatientsForStudent(user.id, {
+            sandboxOnly: isTestUserProfile, schoolId: profile?.school_id,
+            pinnedAssignmentId: chartLink.ok ? chartLink.assignmentId : null,
+          });
+          if (stale()) return;
+          setPatients(data);
+          setDirectory({ ids: new Set(data.map(patient => patient.id)) });
+          if (!chartLink.ok) { setSelectedPatient(null); return; }
+          const matches = chartLink.hasTarget ? data.filter(patient =>
+            (!chartLink.patientId || patient.id === chartLink.patientId)
+            && (chartLink.roomId === null || patient.roomId === chartLink.roomId)
+            && (!chartLink.assignmentId || patient.assignmentId === chartLink.assignmentId)) : data.slice(0, 1);
+          // Assignment links must still provide their exact room. Patient-only
+          // links shared by stages are ambiguous, never "first chart wins".
+          if ((chartLink.assignmentId && chartLink.roomId === null) || matches.length !== 1) {
+            setSelectedPatient(null);
+            if (chartLink.hasTarget) setTestAssignmentError(LEARNER_LINK_DENIED_MESSAGE);
+          } else {
+            const target = matches[0];
+            // Pin even the initial/default stage or a legacy room-only link.
+            // A reload must not silently switch to a newer retry of that stage.
+            if (!chartLink.assignmentId && target.assignmentId && target.roomId) {
+              const next = new URLSearchParams();
+              const tab = searchParams.get('tab');
+              if (tab) next.set('tab', tab);
+              next.set('patientId', target.id); next.set('roomId', String(target.roomId));
+              next.set('assignmentId', target.assignmentId);
+              setSearchParams(next, { replace: true });
+              return;
+            }
+            const scope = target.assignmentId && target.roomId ? await emrApi.getMarAssignmentContext(
+              target.assignmentId, user.id, profile?.role, profile?.school_id, target.roomId,
+            ) : null;
+            if (stale()) return;
+            if (!scope || scope.assignmentId !== target.assignmentId || scope.patientId !== target.id
+              || scope.roomId !== target.roomId || (profile?.school_id && scope.schoolId !== profile.school_id)) {
+              setSelectedPatient(null); setTestAssignmentError(LEARNER_LINK_DENIED_MESSAGE);
+            } else { setSelectedPatient(target); setTestAssignmentError(null); }
+          }
+        } catch (error) {
+          if (stale()) return;
+          console.error('Error loading released stage attempts', error);
+          setPatients([]); setSelectedPatient(null);
+          setTestAssignmentError('Released stage assignments could not be loaded. Reload to try again.');
+        }
+        return;
+      }
       // Assignment routes are scoped by the assignment, room, patient, and
       // school before the chart is allowed to render. This prevents a shared
       // stage URL or a stale broad list from selecting another patient's room.
-      if (assignmentId && routeRoomId) {
-        const routePatientId = searchParams.get('patientId');
-        const scope = await emrApi.getMarAssignmentContext(
-          assignmentId,
-          user.id,
-          profile?.role,
-          profile?.school_id,
-          Number.parseInt(routeRoomId, 10),
-        );
-        const patient = scope
-          ? await emrApi.getPatientByRoomId(Number.parseInt(routeRoomId, 10))
-          : null;
-        if (scope && patient && patient.id === scope.patientId) {
-          if (routePatientId && routePatientId !== patient.id) {
-            setPatients([]);
-            setSelectedPatient(null);
-            setTestAssignmentError('This assignment is not authorized for the requested room and patient.');
+      if (chartLink.ok && chartLink.assignmentId && chartLink.roomId !== null) {
+        const deny = () => {
+          setPatients([]);
+          setSelectedPatient(null);
+          setTestAssignmentError(ASSIGNMENT_LINK_DENIED_MESSAGE);
+        };
+        const routeRoomId = chartLink.roomId;
+        try {
+          const scope = await emrApi.getMarAssignmentContext(
+            chartLink.assignmentId,
+            user.id,
+            profile?.role,
+            profile?.school_id,
+            routeRoomId,
+          );
+          if (stale()) return;
+          const patient = scope ? await emrApi.getPatientByRoomId(routeRoomId) : null;
+          if (stale()) return;
+          // Room, patient and assignment must all name the same chart; any disagreement is rejected.
+          if (
+            !scope ||
+            !patient ||
+            patient.id !== scope.patientId ||
+            (scope.roomId !== undefined && scope.roomId !== null && Number(scope.roomId) !== routeRoomId) ||
+            (chartLink.patientId && chartLink.patientId !== patient.id)
+          ) {
+            deny();
             return;
           }
           setPatients([patient]);
           setSelectedPatient(patient);
-        } else {
-          setPatients([]);
-          setSelectedPatient(null);
-          setTestAssignmentError('This assignment is not authorized for the requested room and patient.');
+          setDirectory({ ids: new Set([patient.id]) });
+        } catch (error) {
+          if (stale()) return;
+          console.error('Error loading assignment chart', error);
+          deny();
         }
         return;
       }
-      if (assignmentId) {
+      if (chartLink.ok && chartLink.assignmentId) {
         setPatients([]);
         setSelectedPatient(null);
         setTestAssignmentError('This assignment link is missing its authorized room scope.');
         return;
       }
-      if (hasAdminAccess(profile)) {
-        const data = await emrApi.listPatients();
-        if (data.length) {
-          setPatients(data);
-          if (!searchParams.get('roomId') && !searchParams.get('patientId')) setSelectedPatient(data[0]);
-        }
-        return;
-      }
-
-      const data = await emrApi.listPatientsForStudent(user.id);
-      setPatients(data);
-      if (data.length && !searchParams.get('roomId') && !searchParams.get('patientId')) {
-        setSelectedPatient(data[0]);
-      } else {
-        if (!data.length) setSelectedPatient(null);
-      }
-    })();
-  }, [assignmentId, profile, searchParams, user]);
-
-  useEffect(() => {
-    const patientIdParam = searchParams.get('patientId');
-    const roomIdParam = searchParams.get('roomId');
-    if (assignmentId && roomIdParam) return;
-
-    if (!hasAdminAccess(profile) && (roomIdParam || patientIdParam)) {
-      if (!patients.length) return;
-      const matchingPatient = patients.find((patient) =>
-        (!patientIdParam || patient.id === patientIdParam) &&
-        (!roomIdParam || String(patient.roomId) === roomIdParam),
-      );
-      if (matchingPatient) {
-        setSelectedPatient(matchingPatient);
-      } else {
-        setSelectedPatient(null);
-        setTestAssignmentError('This patient or room is not authorized for your assignment.');
-      }
-      return;
-    }
-
-    if (roomIdParam) {
-      void (async () => {
-        const patient = await emrApi.getPatientByRoomId(Number.parseInt(roomIdParam, 10));
-        if (!patient || (patientIdParam && patient.id !== patientIdParam)) {
-          setSelectedPatient(null);
+      if (isAdminViewer) {
+        let data: Patient[];
+        try {
+          // Every address change (pick, Back, Forward, refresh) is a new chart context and re-reads the authorized
+          // directory, so access is revalidated each time.
+          data =
+            directoryScope.kind === 'school'
+              ? await emrApi.listPatientDirectory(directoryScope.schoolId)
+              : directoryScope.kind === 'all'
+                ? await emrApi.listPatients()
+                : [];
+        } catch (error) {
+          if (stale()) return;
+          console.error('Error loading EMR patient directory', error);
           setPatients([]);
+          setSelectedPatient(null);
+          setDirectory({ ids: new Set() });
+          setTestAssignmentError(EMR_DIRECTORY_UNAVAILABLE_MESSAGE);
           return;
         }
-        setTestAssignmentError(null);
-        setPatients((prev) => prev.some((p) => p.id === patient.id) ? prev : [...prev, patient]);
-        setSelectedPatient(patient);
-      })();
+        if (stale()) return;
+        setTestAssignmentError((prev) => (prev === EMR_DIRECTORY_UNAVAILABLE_MESSAGE ? null : prev));
+        lastDirectoryListRef.current = { key: directoryKey, list: data };
+        setPatients(data);
+        setDirectory({ ids: directoryScope.kind === 'all' ? null : new Set(data.map((p) => p.id)) });
+        if (!data.length) setSelectedPatient(null);
+        else if (!chartLink.hasTarget) setSelectedPatient((prev) => (prev && data.some((p) => p.id === prev.id) ? prev : data[0]));
+        return;
+      }
+
+      let data: Patient[];
+      try {
+        data = await emrApi.listPatientsForStudent(user.id);
+      } catch (error) {
+        if (stale()) return;
+        console.error('Error loading assigned charts', error);
+        data = [];
+      }
+      if (stale()) return;
+      setPatients(data);
+      setDirectory({ ids: new Set(data.map((p) => p.id)) });
+      if (!data.length) setSelectedPatient(null);
+      else if (!chartLink.hasTarget) setSelectedPatient((prev) => (prev && data.some((p) => p.id === prev.id) ? prev : data[0]));
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // Keyed on the chart context (not the whole query string): tab params never reload or clear the chart.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chartEpoch, isAdminViewer]);
+
+  // Chart links (patientId / roomId without an assignment): resolve exactly one chart or show why none opened.
+  useEffect(() => {
+    if (!chartLink.ok || chartLink.assignmentId || isLearnerChartView(profile)) return; // exact learner attempts resolve above
+    const { patientId: patientIdParam, roomId: roomIdParam } = chartLink;
+    if (!patientIdParam && roomIdParam === null) return;
+    if (isLinkSuperseded()) return; // the user already picked a chart from the sidebar in this context
+    let cancelled = false;
+    const token = captureChartContext();
+    const stale = () => cancelled || !isCurrentChartContext(token) || isLinkSuperseded();
+    const deny = (message: string) => {
+      setSelectedPatient(null);
+      setTestAssignmentError(message);
+    };
+    const open = (found: Patient) => {
+      // A room link into a chart shared by several stages keeps the stage choices of the directory entry.
+      const listed = patients.find((p) => p.id === found.id);
+      const patient =
+        listed && (listed.roomChoices || listed.roomStagesUnverified)
+          ? { ...found, roomChoices: found.roomChoices ?? listed.roomChoices, roomStagesUnverified: found.roomStagesUnverified ?? listed.roomStagesUnverified }
+          : found;
+      setTestAssignmentError(null);
+      setPatients((prev) => (prev.some((p) => p.id === patient.id) ? prev : [...prev, patient]));
+      setSelectedPatient(patient);
+    };
+
+    if (!isAdminViewer) {
+      if (!directory) return; // assigned charts not loaded yet for this context
+      const matches = patients.filter(
+        (patient) =>
+          (!patientIdParam || patient.id === patientIdParam) && (roomIdParam === null || patient.roomId === roomIdParam),
+      );
+      // Exactly one assigned chart, never "the first of several".
+      if (matches.length === 1) setSelectedPatient(matches[0]);
+      else deny(LEARNER_LINK_DENIED_MESSAGE);
       return;
     }
 
-    if (patients.length) {
-      const matchingPatient =
-        patients.find(
-          (p) =>
-            patientIdParam && p.id === patientIdParam,
-        ) || null;
+    // School admin direct links: only charts in the server-authorized directory, checked BEFORE any chart body
+    // is fetched. A Super Admin keeps full access (falls through to the unrestricted lookups below).
+    if (!canOpenChartOutsideDirectory(profile)) {
+      if (!directory) return;
+      const ids = directory.ids ?? new Set<string>();
+      if (roomIdParam === null) {
+        const matches = patientIdParam && ids.has(patientIdParam) ? patients.filter((p) => p.id === patientIdParam) : [];
+        if (matches.length === 1) setSelectedPatient(matches[0]);
+        else deny(EMR_CHART_NOT_AVAILABLE_MESSAGE);
+        return;
+      }
+      // A room the authorized directory itself resolved (single link or one of a shared chart's stages) opens locally.
+      const fromDirectory = listedRoomMatch(patients, roomIdParam, patientIdParam, ids);
+      if (fromDirectory) {
+        open(fromDirectory);
+        return;
+      }
+      void (async () => {
+        try {
+          const room = directoryScope.kind === 'school' ? await emrApi.getRoomScope(roomIdParam) : null;
+          if (stale()) return;
+          if (
+            !room ||
+            directoryScope.kind !== 'school' ||
+            !isRoomLinkInDirectory(room, directoryScope.schoolId, ids) ||
+            (patientIdParam && room.patient_id !== patientIdParam)
+          ) {
+            deny(EMR_CHART_NOT_AVAILABLE_MESSAGE);
+            return;
+          }
+          const patient = await emrApi.getPatientByRoomId(roomIdParam);
+          if (stale()) return;
+          if (!patient || patient.id !== room.patient_id) deny(EMR_CHART_NOT_AVAILABLE_MESSAGE);
+          else open(patient);
+        } catch (error) {
+          if (stale()) return;
+          console.error('Error opening EMR chart link', error);
+          deny(EMR_CHART_NOT_AVAILABLE_MESSAGE);
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
 
-      if (matchingPatient) {
-        setSelectedPatient(matchingPatient);
+    // Super Admin: full access by direct link, but room and patient must still name the same chart.
+    if (roomIdParam !== null) {
+      const fromList = listedRoomMatch(patients, roomIdParam, patientIdParam, null);
+      if (fromList) {
+        open(fromList);
         return;
       }
     }
-
-    if (patientIdParam) {
-      void (async () => {
-        const patient = await emrApi.getPatient(patientIdParam);
-        if (patient) {
-          setPatients((prev) => {
-            if (prev.some((p) => p.id === patient.id)) return prev;
-            return [...prev, patient];
-          });
-          setSelectedPatient(patient);
+    if (roomIdParam === null) {
+      const listed = patients.filter((p) => p.id === patientIdParam);
+      if (listed.length === 1) {
+        setSelectedPatient(listed[0]);
+        return;
+      }
+    }
+    void (async () => {
+      try {
+        const patient =
+          roomIdParam !== null ? await emrApi.getPatientByRoomId(roomIdParam) : await emrApi.getPatient(patientIdParam as string);
+        if (stale()) return;
+        // Keep the list (clearing it re-ran this effect in a loop) and say why nothing opened.
+        if (!patient || (patientIdParam && patient.id !== patientIdParam)) {
+          deny(EMR_CHART_LINK_INVALID_MESSAGE);
+          return;
+        }
+        open(patient);
+        if (roomIdParam === null) {
           setBaselineEditForm({
             firstName: patient.firstName,
             lastName: patient.lastName,
@@ -319,16 +580,23 @@ export default function EmrDashboard() {
             roomNumber: patient.room ?? '',
           });
         }
-      })();
-    }
-  }, [assignmentId, patients, profile?.role, profile?.school_id, searchParams]);
+      } catch (error) {
+        if (stale()) return;
+        console.error('Error opening EMR chart link', error);
+        deny(EMR_CHART_LINK_INVALID_MESSAGE);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chartEpoch, directory, isAdminViewer, patients]);
 
   useEffect(() => {
     if (!selectedPatient) return;
 
     const request = capturePatientRequest();
     setRoomMeta(null);
-    setMedicationOrders([]);
     setBaselineEditForm({
       firstName: selectedPatient.firstName,
       lastName: selectedPatient.lastName,
@@ -366,12 +634,52 @@ export default function EmrDashboard() {
           setBaselineEditForm((prev) => ({ ...prev, roomNumber: data.room_number }));
         }
       }
-      const orders = await emrApi.listOrders(selectedPatient.id, effectiveAssignmentId, selectedPatient.roomId ?? null);
-      if (!isCurrentPatientRequest(request)) return;
-      const meds = orders.filter((order) => order.category === 'Medication' && order.status === 'Active');
-      setMedicationOrders(meds);
     })();
-  }, [selectedPatient, effectiveAssignmentId, capturePatientRequest, isCurrentPatientRequest]);
+  }, [selectedPatient, effectiveAssignmentId, capturePatientRequest, isCurrentPatientRequest, setBaselineEditForm, setRoomMeta]);
+
+  // Active medications: read on opening a chart and again EVERY time Overview is shown (a medication discontinued in Orders
+  // must not linger). A pending or failed read is never "No active medications recorded"; a late response from another chart,
+  // or from before a local change, is discarded (and re-read).
+  const medsLoadSeq = useRef(0);
+  const medsMutations = useRef(0);
+  const loadMedications = useCallback(async (): Promise<void> => {
+    if (!selectedPatient) return;
+    const request = capturePatientRequest();
+    const seq = ++medsLoadSeq.current;
+    const mutationsAtStart = medsMutations.current;
+    setMedsState(MEDS_LOADING);
+    let unavailable = false;
+    let incomplete: string | null = null;
+    try {
+      // Bounded like the Orders tab: a read that never answers becomes the error state with Retry (a later reply is ignored).
+      const orders = await withTimeout(
+        emrApi.listOrders(
+          selectedPatient.id,
+          effectiveAssignmentId,
+          selectedPatient.roomId ?? null,
+          () => { unavailable = true; },
+          educatorAccess ? (reason) => { incomplete = reason; } : undefined,
+        ),
+        ORDERS_LOAD_TIMEOUT_MS,
+        'Active medications load',
+      );
+      if (!isCurrentPatientRequest(request) || seq !== medsLoadSeq.current) return; // another chart / a newer read
+      if (unavailable || !Array.isArray(orders)) throw new Error('Orders were unavailable.');
+      if (mutationsAtStart !== medsMutations.current) { void loadMedications(); return; } // raced a local change: read again
+      setMedicationOrders(orders.filter((order) => order.category === 'Medication' && order.status === 'Active'));
+      setMedsState({ status: 'ready', incomplete });
+    } catch (error) {
+      if (!isCurrentPatientRequest(request) || seq !== medsLoadSeq.current) return;
+      console.error('Could not load active medications', error);
+      setMedsState({ status: 'error', incomplete: null });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedPatient?.id, selectedPatient?.roomId, effectiveAssignmentId, educatorAccess, capturePatientRequest, isCurrentPatientRequest]);
+  useEffect(() => {
+    if (!selectedPatient || activeTab !== 'overview') return;
+    void loadMedications();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedPatient?.id, selectedPatient?.roomId, effectiveAssignmentId, activeTab]);
 
   const selectedPatientId = selectedPatient?.id ?? null;
   const selectedRoomId = selectedPatient?.roomId ?? null;
@@ -399,128 +707,163 @@ export default function EmrDashboard() {
     setOverviewVitals(null);
     void loadOverviewVitals(vitalsKey, controller.signal);
     return () => controller.abort();
-  }, [vitalsKey, loadOverviewVitals]);
+  }, [vitalsKey, loadOverviewVitals, setVitalsEditor, setVitalsNotice]);
 
-  useEffect(() => {
-    if (!selectedPatient || !user || forceBaseline) {
-      setDerivedAssignmentId(undefined);
-      setDerivedAssignmentRoomId(null);
-      setIsEnsuringAssignment(false);
-      setTestAssignmentError(null);
-      return;
-    }
-    const fetchAssignmentForPatient = async () => {
-      const request = capturePatientRequest();
-      if (assignmentId) {
-        setDerivedAssignmentId(undefined);
-        setDerivedAssignmentRoomId(null);
-        setIsEnsuringAssignment(false);
-        setTestAssignmentError(null);
-        return;
-      }
-      if (!selectedPatient.roomId) {
-        setDerivedAssignmentId(undefined);
-        setDerivedAssignmentRoomId(null);
-        setIsEnsuringAssignment(false);
-        setTestAssignmentError(null);
-        return;
-      }
-      if (isTestUserProfile) {
-        setIsEnsuringAssignment(true);
-      }
-      setTestAssignmentError(null);
-      const { data, error } = await supabase
-        .from('student_room_assignments')
-        .select('id, case_key_version')
-        .eq('student_id', user.id)
-        .eq('room_id', selectedPatient.roomId)
-        .in('status', ['assigned', 'in_progress', 'bedside', 'completed']);
-      if (!isCurrentPatientRequest(request)) return;
-      if (error) {
-        console.error('Failed to fetch assignment for patient', error);
-        setDerivedAssignmentId(undefined);
-        setIsEnsuringAssignment(false);
-        setTestAssignmentError('Unable to load the test session.');
-        return;
-      }
-      let assignmentRecord = data?.find((assignment) => Boolean(assignment.case_key_version)) ?? null;
-      if (!assignmentRecord && isTestUserProfile) {
-        const { data: published, error: publishedError } = await callGeneratedRpc('get_mar_eligible_case_version', {
-          p_room_id: selectedPatient.roomId,
-        });
-        const caseVersion = typeof (published as { caseVersion?: unknown } | null)?.caseVersion === 'string'
-          ? (published as { caseVersion: string }).caseVersion.trim()
-          : '';
-        if (publishedError || !caseVersion || !profile?.school_id) {
-          console.error('Failed to resolve immutable MAR case version', publishedError);
-          setIsEnsuringAssignment(false);
-          setTestAssignmentError('This test room is not ready for an immutable MAR session.');
-          return;
-        }
-        const assignment: AssignmentCreateRow = {
-          id: crypto.randomUUID(),
-          student_id: user.id,
-          room_id: selectedPatient.roomId,
-          assigned_by: user.id,
-          status: 'assigned',
-          effective_date: new Date().toISOString(),
-          window_start: new Date().toISOString(),
-          window_end: null,
-          school_id: profile.school_id,
-          case_key_version: caseVersion,
-        };
-        const { error: insertError } = await callGeneratedRpc(
-          'create_test_user_assignment_with_manual_snapshot',
-          testUserAssignmentRpcArgs(assignment),
-        );
-        if (!isCurrentPatientRequest(request)) return;
-        if (insertError) {
-          console.error('Failed to create test assignment', insertError);
-          setDerivedAssignmentId(undefined);
-          setIsEnsuringAssignment(false);
-          setTestAssignmentError('Unable to start a test session for this room.');
-          return;
-        }
-        assignmentRecord = { id: assignment.id, case_key_version: assignment.case_key_version };
-      }
-      if (!isCurrentPatientRequest(request)) return;
-      setDerivedAssignmentId(assignmentRecord?.id ?? undefined);
-      setDerivedAssignmentRoomId(selectedPatient.roomId);
-      setIsEnsuringAssignment(false);
-    };
-    void fetchAssignmentForPatient();
-  }, [selectedPatient, user, forceBaseline, assignmentId, isTestUserProfile, profile?.school_id, capturePatientRequest, isCurrentPatientRequest]);
-
+  // Learner attempts come only from the verified released-stage directory or
+  // its explicitly pinned historical link. Browsing never resolves by patient,
+  // prefers a MAR-versioned retry, or creates a sandbox assignment.
   const testAssignmentPending = Boolean(
     isTestUserProfile && selectedPatient?.roomId && !effectiveAssignmentId,
   );
 
+  // Assignment status of the learner's own attempt: read when the attempt opens and RE-CHECKED when the user returns to this
+  // window, the browser reconnects, or another window of this browser confirms the completion (the signal carries only the
+  // assignment id; the status is always re-read from the server). While a re-check runs, the browser is offline, or the check
+  // failed, order actions are suspended (an open form and its draft stay for the same active attempt). Only the newest reply
+  // for the open attempt applies; a stalled check times out and can be retried.
+  // idle = the newest read confirmed this attempt; checking = a read is in flight; failed = the read failed or timed out;
+  // stale = pending reads were invalidated (tab hidden, page hidden, offline) and no newer read has confirmed anything yet.
+  const [attemptCheck, setAttemptCheck] = useState<'idle' | 'checking' | 'failed' | 'stale'>('idle');
+  const [offline, setOffline] = useState(() => typeof navigator !== 'undefined' && navigator.onLine === false);
+  const attemptCheckSeq = useRef(0);
+  const offlineRef = useRef(offline); // automatic reads are skipped while offline ...
+  const pageHiddenRef = useRef(false); // ... and between pagehide and pageshow
+  offlineRef.current = offline;
+  const attemptCheckEnabled = Boolean(effectiveAssignmentId && !forceBaseline && selectedPatient?.roomId && user);
+  const selectedPatientIdForCheck = selectedPatient?.id ?? null;
+  const selectedRoomIdForCheck = selectedPatient?.roomId ?? null;
+  const readAttemptStatus = useCallback(async (mode: 'initial' | 'recheck'): Promise<void> => {
+    if (!effectiveAssignmentId || forceBaseline || !selectedPatientIdForCheck || !selectedRoomIdForCheck || !user) return;
+    const seq = ++attemptCheckSeq.current;
+    const assignmentKey = effectiveAssignmentId;
+    setAttemptCheck('checking'); // a newer read supersedes any read still pending (its reply is ignored)
+    try {
+      let lookupFailure: string | null = null;
+      const scope = await withTimeout(
+        emrApi.getMarAssignmentContext(assignmentKey, user.id, profile?.role, profile?.school_id, selectedRoomIdForCheck, {
+          onUnconfirmed: (reason) => { lookupFailure = reason; },
+        }),
+        ORDERS_LOAD_TIMEOUT_MS,
+        'Assignment status check',
+      );
+      if (seq !== attemptCheckSeq.current) return; // another attempt/chart or a newer check owns the result
+      // A FAILED lookup, or an empty/missing status, is UNCONFIRMED - never "not yours" and never a status: the catch below
+      // keeps the last confirmed status, keeps the draft, pauses actions and offers Retry check.
+      if (lookupFailure) throw new Error(`Assignment status unconfirmed: ${lookupFailure}.`);
+      if (scope && !scope.status?.trim()) throw new Error('Assignment status unconfirmed: the status is empty.');
+      // The newest reply must name THIS attempt, school, stage and patient; anything else is a confirmed mismatch: unresolved
+      // (read-only, the unsent form is cleared), never "active". A learner in a class needs a matching school.
+      const matches = Boolean(scope)
+        && scope!.assignmentId === assignmentKey
+        && scope!.patientId === selectedPatientIdForCheck
+        && scope!.roomId === selectedRoomIdForCheck
+        && (!profile?.school_id || scope!.schoolId === profile.school_id);
+      if (!scope || !matches) {
+        setAssignmentStatus(null);
+        setAssignmentStatusKey(assignmentKey);
+      } else {
+        setAssignmentStatus(scope.status);
+        setAssignmentStatusKey(assignmentKey);
+        // scenario_baseline_version is not a MAR case key. Only the immutable
+        // case_key_version can authorize an assignment snapshot read.
+        setAssignmentCaseVersion(scope.caseVersion);
+      }
+      setAttemptCheck('idle');
+    } catch (error) {
+      if (seq !== attemptCheckSeq.current) return;
+      console.error(mode === 'initial' ? 'Could not read the assignment status' : 'Could not re-check the assignment status', error);
+      setAttemptCheck('failed'); // the last confirmed status stays; actions stay suspended until a check succeeds
+    }
+  }, [effectiveAssignmentId, forceBaseline, selectedPatientIdForCheck, selectedRoomIdForCheck, user, profile?.role, profile?.school_id]);
   useEffect(() => {
     setAssignmentStatus(null);
     setAssignmentStatusKey(null);
     setAssignmentCaseVersion(null);
-    if (!effectiveAssignmentId || forceBaseline || !selectedPatient?.roomId || !user) return;
-    let active = true;
-    void emrApi.getMarAssignmentContext(
-      effectiveAssignmentId,
-      user.id,
-      profile?.role,
-      profile?.school_id,
-      selectedPatient.roomId,
-    ).then((scope) => {
-      if (!active) return;
-      if (!scope || scope.patientId !== selectedPatient.id || scope.roomId !== selectedPatient.roomId) {
-        setAssignmentStatusKey(effectiveAssignmentId);
-        return;
-      }
-      setAssignmentStatus(scope.status);
-      setAssignmentStatusKey(effectiveAssignmentId);
-      // scenario_baseline_version is not a MAR case key. Only the immutable
-      // case_key_version can authorize an assignment snapshot read.
-      setAssignmentCaseVersion(scope.caseVersion);
+    setAttemptCheck('idle');
+    if (!attemptCheckEnabled) return;
+    if (offlineRef.current || pageHiddenRef.current) {
+      setAttemptCheck('stale'); // no automatic read now; the reconnect / pageshow / Retry check reads it
+    } else {
+      void readAttemptStatus('initial');
+    }
+    return () => {
+      attemptCheckSeq.current += 1; // a reply for the previous attempt/chart/account is ignored
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveAssignmentId, forceBaseline, profile?.role, profile?.school_id, selectedPatientIdForCheck, selectedRoomIdForCheck, user?.id]);
+  const recheckAttempt = useCallback(() => {
+    if (!attemptCheckEnabled) return;
+    void readAttemptStatus('recheck');
+  }, [attemptCheckEnabled, readAttemptStatus]);
+  useEffect(() => {
+    if (!attemptCheckEnabled) return;
+    // Returning (focus, visible, pageshow incl. back/forward-cache restore) or reconnecting ALWAYS starts a newer read, which
+    // supersedes any read still pending: the old reply is ignored whatever it says. Hiding the page or going offline
+    // invalidates pending reads at once; orders stay paused until a newer read confirms this attempt.
+    const invalidate = () => {
+      attemptCheckSeq.current += 1;
+      setAttemptCheck('stale');
+    };
+    // Automatic reads are skipped while offline or between pagehide and pageshow (they would only stall or fail);
+    // the reconnect / pageshow handlers start the next one. The manual Retry check always reads.
+    const autoRecheck = () => {
+      if (offlineRef.current || pageHiddenRef.current) return;
+      recheckAttempt();
+    };
+    const onReturn = () => {
+      if (document.visibilityState === 'hidden') return;
+      autoRecheck();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') invalidate();
+      else autoRecheck();
+    };
+    const onPageShow = () => {
+      pageHiddenRef.current = false;
+      onReturn();
+    };
+    const onPageHide = () => {
+      pageHiddenRef.current = true;
+      invalidate();
+    };
+    const onOnline = () => {
+      offlineRef.current = false;
+      setOffline(false);
+      autoRecheck();
+    };
+    const onOffline = () => {
+      offlineRef.current = true;
+      setOffline(true);
+      invalidate();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onReturn);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    const unsubscribe = subscribeAssignmentCompleted((completedId) => {
+      if (completedId === effectiveAssignmentId) autoRecheck();
     });
-    return () => { active = false; };
-  }, [effectiveAssignmentId, forceBaseline, profile?.role, profile?.school_id, selectedPatient, user]);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onReturn);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      unsubscribe();
+    };
+  }, [attemptCheckEnabled, effectiveAssignmentId, recheckAttempt]);
+  const orderActionsSuspended: 'checking' | 'offline' | 'check_failed' | null = !attemptCheckEnabled
+    ? null
+    : offline
+      ? 'offline'
+      : attemptCheck === 'checking' && assignmentStatusKey === effectiveAssignmentId
+        ? 'checking'
+        : attemptCheck === 'failed' || attemptCheck === 'stale'
+          ? 'check_failed' // unconfirmed: Retry check is offered
+          : null;
 
   const startEditCustomSections = () => {
     if (!selectedPatient) return;
@@ -790,9 +1133,11 @@ export default function EmrDashboard() {
 
   const content = selectedPatient ? (
     <div className="medical-grid" style={{ minHeight: showAdminLayout ? 'calc(100vh - 64px)' : undefined }}>
-      <PatientSidebar selectedPatient={selectedPatient} onPatientSelect={setSelectedPatient} patients={patients} />
+      <PatientSidebar key={directoryKey} selectedPatient={selectedPatient} onPatientSelect={pickChartFromSidebar} patients={sidebarPatients} />
 
-      <div className="main-content relative">
+      {/* Keyed by the per-chart scope: a chart change remounts the whole chart body (tab components' local drafts,
+          edit modes and dialogs) in the same commit that shows the next chart. */}
+      <div key={chartDraftKey} className="main-content relative" data-chart-draft-scope="">
         {/* Patient Header (sticky inside the scrolling chart column; scrolls away on short viewports, see learnerPatientBanner.ts) */}
         <div
           data-testid="emr-patient-header"
@@ -809,8 +1154,31 @@ export default function EmrDashboard() {
                 <span className={showAdminLayout ? 'font-semibold text-foreground' : 'font-semibold text-white'}>Age: {patientAge ?? '—'}</span>
                 <span className={showAdminLayout ? 'font-semibold text-foreground' : 'font-semibold text-white'}>BMI: {patientBMI ?? '—'}</span>
                 <span>{selectedPatient.gender}</span>
-                <span>Room {selectedPatient.room}</span>
+                <span>{selectedPatient.room ? `Room ${selectedPatient.room}` : 'No room link'}</span>
               </div>
+              {selectedPatient.roomStagesUnverified && (
+                <p data-testid="emr-stages-unverified" role="alert" className="mt-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                  The stages of this shared chart could not be verified ({selectedPatient.roomStagesUnverified}). No stage is selected{selectedPatient.roomId ? ' except the one in the link' : ''}; stage standing orders are not shown for a guessed stage.
+                </p>
+              )}
+              {(selectedPatient.roomChoices?.length ?? 0) > 1 && (
+                <div data-testid="emr-stage-choices" role="group" aria-label="Choose a stage" className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                  <span className="text-muted-foreground">
+                    {selectedPatient.roomId ? 'Stage:' : 'This chart is shared by several stages. Choose a stage to see its standing orders (chart-level view until then):'}
+                  </span>
+                  {selectedPatient.roomChoices?.map((choice) => (
+                    <Button
+                      key={choice.id}
+                      size="sm"
+                      variant={selectedPatient.roomId === choice.id ? 'default' : 'outline'}
+                      aria-pressed={selectedPatient.roomId === choice.id}
+                      onClick={() => pickChartFromSidebar({ ...selectedPatient, roomId: choice.id, room: choice.label })}
+                    >
+                      {choice.label}
+                    </Button>
+                  ))}
+                </div>
+              )}
             </div>
             <div className="text-right">
               {showAdminLayout && !canEditCaseContent(profile) && (
@@ -1101,7 +1469,14 @@ export default function EmrDashboard() {
                     </CardTitle>
                   </CardHeader>
                   <CardContent>
-                    {medicationOrders.length ? (
+                    {medsState.status === 'loading' ? (
+                      <p className="text-sm text-muted-foreground" role="status" data-testid="meds-loading">Loading medications…</p>
+                    ) : medsState.status === 'error' ? (
+                      <div role="alert" data-testid="meds-error" className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                        <span>Active medications could not be loaded — saved medications may exist.</span>
+                        <Button size="sm" variant="outline" onClick={() => void loadMedications()}>Retry</Button>
+                      </div>
+                    ) : medicationOrders.length ? (
                       <div className="space-y-3">
                         {medicationOrders.map((order) => (
                           <div key={order.id} className="text-sm">
@@ -1111,7 +1486,7 @@ export default function EmrDashboard() {
                             </div>
                           </div>
                         ))}
-                        {isSuperAdmin(profile) && (
+                        {isSuperAdmin(profile) && orderAccess.allowed && (
                           <div className="flex gap-2">
                             <Button size="sm" variant="outline" onClick={() => setActiveTab('orders')}>
                               Manage orders
@@ -1122,8 +1497,16 @@ export default function EmrDashboard() {
                           </div>
                         )}
                       </div>
+                    ) : medsState.incomplete ? (
+                      <p className="text-sm text-muted-foreground" data-testid="meds-unconfirmed">Active medications cannot be confirmed until the earlier stage history is read.</p>
                     ) : (
                       <p className="text-sm text-muted-foreground">No active medications recorded.</p>
+                    )}
+                    {medsState.status === 'ready' && medsState.incomplete && (
+                      <div role="alert" data-testid="meds-history-incomplete" className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                        <span>Earlier stage history could not be fully read ({medsState.incomplete}). Medications from earlier stages may be missing.</span>
+                        <Button size="sm" variant="outline" onClick={() => void loadMedications()}>Retry</Button>
+                      </div>
                     )}
                   </CardContent>
                 </Card>
@@ -1298,6 +1681,7 @@ export default function EmrDashboard() {
                             onClick={async () => {
                               if (!selectedPatient || !sandboxLabForm.testName.trim()) return;
                               const labRequest = capturePatientRequest();
+                              const labDraftScope = captureChartDraft();
                               const authoredBaselineTime = datetimeLocalToUtc(baselineLabTimestamp);
                               setIsSavingSandboxLab(true);
                               try {
@@ -1332,7 +1716,7 @@ export default function EmrDashboard() {
                               } catch (err) {
                                 console.error('Failed to add manual lab', err);
                               } finally {
-                                setIsSavingSandboxLab(false);
+                                if (isCurrentChartDraft(labDraftScope)) setIsSavingSandboxLab(false); // never another chart's button
                               }
                             }}
                           >
@@ -1345,6 +1729,7 @@ export default function EmrDashboard() {
                             onClick={async () => {
                               if (!selectedPatient || !sandboxLabForm.testName.trim()) return;
                               const labRequest = capturePatientRequest();
+                              const labDraftScope = captureChartDraft();
                               const authoredBaselineTime = datetimeLocalToUtc(baselineLabTimestamp);
                               setIsSavingSandboxLab(true);
                               try {
@@ -1437,7 +1822,7 @@ export default function EmrDashboard() {
                               } catch (err) {
                                 console.error('Failed to generate AI lab', err);
                               } finally {
-                                setIsSavingSandboxLab(false);
+                                if (isCurrentChartDraft(labDraftScope)) setIsSavingSandboxLab(false); // never another chart's button
                               }
                             }}
                           >
@@ -1496,17 +1881,20 @@ export default function EmrDashboard() {
                 onOrderAdded={() => setLabsRefreshToken((token) => token + 1)}
                 onLabsGenerated={() => setLabsRefreshToken((token) => token + 1)}
                 onImagingStudyUpdated={() => setImagingRefreshToken((token) => token + 1)}
+                orderAccess={orderAccess}
+                suspended={orderActionsSuspended}
+                onRetryAssignmentCheck={recheckAttempt}
               />
             </TabsContent>
 
             <TabsContent value="mar">
-              <MedicationAdministrationRecord
+              {profile?.role === 'school_admin' && !effectiveAssignmentId ? <SchoolTeachingMar patient={selectedPatient} /> : <MedicationAdministrationRecord
                 patient={selectedPatient}
                 assignmentId={effectiveAssignmentId}
                 caseVersion={assignmentCaseVersion}
                 forceBaseline={forceBaseline}
                 readOnly={studentEmrReadOnly}
-              />
+              />}
             </TabsContent>
 
             {monitoring.status === 'enabled' && (
@@ -1653,18 +2041,19 @@ export default function EmrDashboard() {
           </Tabs>
           )}
         </div>
+        {/* end data-chart-draft-scope */}
       </div>
     </div>
   ) : (
     <div className="medical-grid" style={{ minHeight: showAdminLayout ? 'calc(100vh - 64px)' : undefined }}>
-      <PatientSidebar selectedPatient={selectedPatient} onPatientSelect={setSelectedPatient} patients={patients} />
+      <PatientSidebar key={directoryKey} selectedPatient={selectedPatient} onPatientSelect={pickChartFromSidebar} patients={sidebarPatients} />
       <div className="main-content flex items-center justify-center">
         <div className="text-center">
           <User className="h-16 w-16 text-muted-foreground mx-auto mb-4" />
           <h2 className="text-xl font-semibold text-foreground mb-2">
             {testAssignmentError ? 'Unable to open this EHR' : 'Select a Patient'}
           </h2>
-          <p className="text-muted-foreground">
+          <p className="text-muted-foreground" data-testid="emr-open-message">
             {testAssignmentError ?? 'Choose a patient from the sidebar to view their medical record'}
           </p>
         </div>
@@ -1896,6 +2285,7 @@ export default function EmrDashboard() {
               <Button
                 onClick={async () => {
                   if (!medForm.name.trim()) return;
+                  if (!orderAccess.allowed) return; // same order write decision as the Orders tab
                   const request = capturePatientRequest();
                   const newOrder: MedicalOrder = {
                     id: crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(),
@@ -1919,6 +2309,7 @@ export default function EmrDashboard() {
                     alert('Could not save medication. Please try again.');
                     return;
                   }
+                  medsMutations.current += 1;
                   setMedicationOrders((prev) => [savedOrder, ...prev.filter((order) => order.id !== newOrder.id)]);
                   setShowMedModal(false);
                   setMedForm({ name: '', dose: '', route: '', frequency: '', priority: 'Routine' });

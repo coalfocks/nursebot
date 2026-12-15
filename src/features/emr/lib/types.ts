@@ -3,6 +3,10 @@ export interface Patient {
   id: string;
   schoolId?: string | null;
   roomId?: number | null;
+  /** Learner directory: exact released stage attempt, never inferred by shared patient. */
+  assignmentId?: string;
+  assignmentStatus?: string | null;
+  caseVersion?: string | null;
   mrn: string; // Medical Record Number
   firstName: string;
   lastName: string;
@@ -10,6 +14,16 @@ export interface Patient {
   gender: 'Male' | 'Female' | 'Other';
   weightKg?: number;
   room?: string;
+  /**
+   * School directory only: several authorized active rooms link to this chart (e.g. L&D 04 A-C share one chart).
+   * `roomId` stays null until the user picks one explicitly; `room` is the combined label meanwhile.
+   */
+  roomChoices?: Array<{ id: number; label: string }>;
+  /**
+   * School directory only: the server names several stages for this shared chart but they could not all be verified here
+   * (a stage missing, or duplicate labels). No stage is chosen or offered; the value says why.
+   */
+  roomStagesUnverified?: string;
   service?: string;
   admissionDate?: string;
   attendingPhysician?: string;
