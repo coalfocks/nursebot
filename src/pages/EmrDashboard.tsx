@@ -337,6 +337,17 @@ export default function EmrDashboard() {
             if (chartLink.hasTarget) setTestAssignmentError(LEARNER_LINK_DENIED_MESSAGE);
           } else {
             const target = matches[0];
+            // Pin even the initial/default stage or a legacy room-only link.
+            // A reload must not silently switch to a newer retry of that stage.
+            if (!chartLink.assignmentId && target.assignmentId && target.roomId) {
+              const next = new URLSearchParams();
+              const tab = searchParams.get('tab');
+              if (tab) next.set('tab', tab);
+              next.set('patientId', target.id); next.set('roomId', String(target.roomId));
+              next.set('assignmentId', target.assignmentId);
+              setSearchParams(next, { replace: true });
+              return;
+            }
             const scope = target.assignmentId && target.roomId ? await emrApi.getMarAssignmentContext(
               target.assignmentId, user.id, profile?.role, profile?.school_id, target.roomId,
             ) : null;

@@ -268,7 +268,7 @@ describe('(c) sign-out / sign-in as another account with a read in flight', () =
     signOut();
     view.rerender(ui('/emr'));
     signIn('student', SB, 'learner-2');
-    api.listPatientsForStudent.mockResolvedValueOnce([{ ...B_OWN, assignmentId: 'learner-b' }]);
+    api.listPatientsForStudent.mockResolvedValue([{ ...B_OWN, assignmentId: 'learner-b' }]);
     view.rerender(ui('/emr'));
     await waitFor(() => expectOpen('b-own'));
     await act(async () => first.resolve([A_OWN, A_PRIV]));

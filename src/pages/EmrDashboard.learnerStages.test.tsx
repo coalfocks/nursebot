@@ -154,3 +154,9 @@ it('monitor, MAR, vitals and Orders all receive the selected exact stage attempt
   await waitFor(()=>expect(screen.getByTestId(id)).toHaveTextContent('attempt-B'));
  }
 });
+
+it('pins the initial stage in the address, without adding an extra Back entry',async()=>{
+ render(ui('/emr?tab=orders'));
+ await waitFor(()=>expect(screen.getByTestId('orders-probe')).toHaveAttribute('data-assignment','attempt-A'));
+ expect(screen.getByTestId('url')).toHaveTextContent('assignmentId=attempt-A');
+});
