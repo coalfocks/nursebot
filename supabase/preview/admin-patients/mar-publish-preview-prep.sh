@@ -11,4 +11,5 @@ run -1 < "$R/supabase/tests/fixtures/mar-publish-schema.sql" > /dev/null
   sed -n '4,6p;12,73p' "$M/20261029170000_mar_role_reader_contract.sql"
   sed -n '43,78p' "$M/20261021141147_manual_mar_assignment_snapshot_hardening.sql"; } | run -1 > /dev/null
 run -1 < "$R/supabase/preview/admin-patients/mar-publish-preview-seed.sql" > /dev/null
+run -c "notify pgrst, 'reload schema'" > /dev/null  # PostgREST must see the new functions
 run -At < "$R/supabase/preview/admin-patients/stack/mar-publish-digest.sql"
