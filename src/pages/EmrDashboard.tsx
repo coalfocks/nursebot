@@ -389,7 +389,10 @@ export default function EmrDashboard() {
       setSelectedPatient(null);
       setTestAssignmentError(message);
     };
-    const open = (patient: Patient) => {
+    const open = (found: Patient) => {
+      // A room link into a chart shared by several stages keeps the stage choices of the directory entry.
+      const listedChoices = patients.find((p) => p.id === found.id)?.roomChoices;
+      const patient = listedChoices && !found.roomChoices ? { ...found, roomChoices: listedChoices } : found;
       setTestAssignmentError(null);
       setPatients((prev) => (prev.some((p) => p.id === patient.id) ? prev : [...prev, patient]));
       setSelectedPatient(patient);
@@ -974,8 +977,26 @@ export default function EmrDashboard() {
                 <span className={showAdminLayout ? 'font-semibold text-foreground' : 'font-semibold text-white'}>Age: {patientAge ?? '—'}</span>
                 <span className={showAdminLayout ? 'font-semibold text-foreground' : 'font-semibold text-white'}>BMI: {patientBMI ?? '—'}</span>
                 <span>{selectedPatient.gender}</span>
-                <span>Room {selectedPatient.room}</span>
+                <span>{selectedPatient.room ? `Room ${selectedPatient.room}` : 'No room link'}</span>
               </div>
+              {(selectedPatient.roomChoices?.length ?? 0) > 1 && (
+                <div data-testid="emr-stage-choices" role="group" aria-label="Choose a stage" className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                  <span className="text-muted-foreground">
+                    {selectedPatient.roomId ? 'Stage:' : 'This chart is shared by several stages. Choose a stage to see its standing orders (chart-level view until then):'}
+                  </span>
+                  {selectedPatient.roomChoices?.map((choice) => (
+                    <Button
+                      key={choice.id}
+                      size="sm"
+                      variant={selectedPatient.roomId === choice.id ? 'default' : 'outline'}
+                      aria-pressed={selectedPatient.roomId === choice.id}
+                      onClick={() => pickChartFromSidebar({ ...selectedPatient, roomId: choice.id, room: choice.label })}
+                    >
+                      {choice.label}
+                    </Button>
+                  ))}
+                </div>
+              )}
             </div>
             <div className="text-right">
               {showAdminLayout && !canEditCaseContent(profile) && (

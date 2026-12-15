@@ -20,7 +20,7 @@ import type {
 
 import { resolveOverrideScope, scopeMatchesContext, type RoomLineage } from './scope';
 import { fetchAdminPatients } from '../../../lib/adminPatients';
-import type { EmrRoomScope } from './emrChartScope';
+import { isRoomLinkInDirectory, type EmrRoomScope } from './emrChartScope';
 import { normalizeTemperatureF } from './temperature';
 import { LabResultLookupError } from './labGenerationRecovery';
 import { OrdersLoadError } from './ordersLoad';
@@ -616,6 +616,57 @@ export const emrApi = {
         const roomData = row.room as { id: number; room_number: string } | null;
         if (roomData?.room_number) patient.room = roomData.room_number;
         byId.set(patient.id, patient);
+      }
+    }
+    // A chart linked only by rooms.patient_id (patients.room_id blank) would open with no room label or standing orders:
+    // resolve its AUTHORIZED active room links. The server list already names the eligible rooms (room_labels); a room
+    // counts only if it is also eligible for this school here (active, not reserved/QA, visible, chart in directory).
+    const labelsById = new Map(rows.map((row) => [row.id, new Set(row.room_labels.map((label) => label.trim()).filter(Boolean))]));
+    // Only charts the server says have eligible linking rooms can resolve: others need no room lookup at all.
+    const unresolved = ids.filter((id) => {
+      const patient = byId.get(id);
+      return patient && !patient.roomId && (labelsById.get(id)?.size ?? 0) > 0;
+    });
+    if (unresolved.length) {
+      const directoryIds = new Set(ids);
+      for (let i = 0; i < unresolved.length; i += DIRECTORY_ID_CHUNK) {
+        const { data, error } = await supabase
+          .from('rooms')
+          .select('id, room_number, patient_id, school_id, available_school_ids, is_active, school:school_id(name)')
+          .in('patient_id', unresolved.slice(i, i + DIRECTORY_ID_CHUNK));
+        // Fail closed like the rest of the directory: a failed link lookup must not pass as "no room".
+        if (error || !Array.isArray(data)) throw new Error(error?.message || 'Failed to load room links.');
+        const linked = new Map<string, Array<{ id: number; label: string }>>();
+        for (const raw of data as unknown as Array<Omit<EmrRoomScope, 'school_name'> & { school?: { name?: string | null } | null }>) {
+          const room: EmrRoomScope = {
+            id: raw.id,
+            room_number: raw.room_number ?? null,
+            patient_id: raw.patient_id ?? null,
+            school_id: raw.school_id ?? null,
+            available_school_ids: raw.available_school_ids ?? null,
+            is_active: raw.is_active ?? null,
+            school_name: raw.school?.name ?? null,
+          };
+          const label = (room.room_number ?? '').trim();
+          if (!room.patient_id || !label) continue;
+          if (!labelsById.get(room.patient_id)?.has(label)) continue; // not named by the server-authorized list
+          if (!isRoomLinkInDirectory(room, schoolId, directoryIds)) continue;
+          const list = linked.get(room.patient_id) ?? [];
+          if (!list.some((choice) => choice.id === room.id)) list.push({ id: room.id, label });
+          linked.set(room.patient_id, list);
+        }
+        for (const [patientId, choices] of linked) {
+          const patient = byId.get(patientId);
+          if (!patient) continue;
+          choices.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' }));
+          if (choices.length === 1) {
+            patient.roomId = choices[0].id;
+            patient.room = choices[0].label;
+          } else if (choices.length > 1) {
+            patient.roomChoices = choices;
+            patient.room = choices.map((choice) => choice.label).join(' / ');
+          }
+        }
       }
     }
     // Directory order (last, first name) and membership come from the server list.

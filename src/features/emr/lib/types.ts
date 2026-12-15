@@ -10,6 +10,11 @@ export interface Patient {
   gender: 'Male' | 'Female' | 'Other';
   weightKg?: number;
   room?: string;
+  /**
+   * School directory only: several authorized active rooms link to this chart (e.g. L&D 04 A-C share one chart).
+   * `roomId` stays null until the user picks one explicitly; `room` is the combined label meanwhile.
+   */
+  roomChoices?: Array<{ id: number; label: string }>;
   service?: string;
   admissionDate?: string;
   attendingPhysician?: string;
