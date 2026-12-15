@@ -11,6 +11,14 @@ import type {
 } from '../features/emr/lib/types';
 import { emrApi } from '../features/emr/lib/api';
 import { PatientSidebar } from '../features/emr/components/PatientSidebar';
+import {
+  EMR_CHART_NOT_AVAILABLE_MESSAGE,
+  EMR_DIRECTORY_UNAVAILABLE_MESSAGE,
+  canOpenChartOutsideDirectory,
+  emrDirectoryScope,
+  emrDirectoryScopeKey,
+  isRoomLinkInDirectory,
+} from '../features/emr/lib/emrChartScope';
 import { ClinicalNotes } from '../features/emr/components/ClinicalNotes';
 import { isLearnerChartView, redactStaffIdentity } from '../features/emr/lib/staffIdentityRedaction';
 import { LabResults } from '../features/emr/components/LabResults';
@@ -70,9 +78,14 @@ const callGeneratedRpc = (name: string, args: Record<string, unknown>) =>
   (supabase as unknown as { rpc: (rpcName: string, rpcArgs: Record<string, unknown>) => Promise<GeneratedRpcResult> }).rpc(name, args);
 
 export default function EmrDashboard() {
-  const { profile, user } = useAuthStore();
+  const { profile, user, activeSchoolId } = useAuthStore();
   const [searchParams] = useSearchParams();
   const showAdminLayout = useMemo(() => hasAdminAccess(profile), [profile]);
+  // Admin EMR list/search/open use the same server-authorized directory as Admin > Patients (see emrChartScope.ts).
+  const directoryScope = useMemo(() => emrDirectoryScope(profile, activeSchoolId), [profile, activeSchoolId]);
+  const directoryKey = emrDirectoryScopeKey(user?.id, directoryScope);
+  const [directory, setDirectory] = useState<{ key: string; ids: ReadonlySet<string> | null } | null>(null);
+  const loadedDirectoryKey = useRef<string | null>(null);
   const assignmentId = searchParams.get('assignmentId') || undefined;
   const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
   const [patients, setPatients] = useState<Patient[]>([]);
@@ -195,6 +208,7 @@ export default function EmrDashboard() {
   }, [selectedPatient?.weightKg, selectedPatient?.gender]);
 
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
       if (!user) return;
       setTestAssignmentError(null);
@@ -237,11 +251,34 @@ export default function EmrDashboard() {
         return;
       }
       if (hasAdminAccess(profile)) {
-        const data = await emrApi.listPatients();
-        if (data.length) {
-          setPatients(data);
-          if (!searchParams.get('roomId') && !searchParams.get('patientId')) setSelectedPatient(data[0]);
+        // A different admin or school scope must never show the previous list (sign-out/in, scope switch).
+        if (loadedDirectoryKey.current !== directoryKey) {
+          loadedDirectoryKey.current = directoryKey;
+          setPatients([]);
+          setSelectedPatient(null);
+          setDirectory(null);
         }
+        let data: Patient[];
+        try {
+          data =
+            directoryScope.kind === 'school'
+              ? await emrApi.listPatientDirectory(directoryScope.schoolId)
+              : directoryScope.kind === 'all'
+                ? await emrApi.listPatients()
+                : [];
+        } catch (error) {
+          if (cancelled) return;
+          console.error('Error loading EMR patient directory', error);
+          setPatients([]);
+          setSelectedPatient(null);
+          setDirectory({ key: directoryKey, ids: new Set() });
+          setTestAssignmentError(EMR_DIRECTORY_UNAVAILABLE_MESSAGE);
+          return;
+        }
+        if (cancelled) return;
+        setPatients(data);
+        setDirectory({ key: directoryKey, ids: directoryScope.kind === 'all' ? null : new Set(data.map((p) => p.id)) });
+        if (data.length && !searchParams.get('roomId') && !searchParams.get('patientId')) setSelectedPatient(data[0]);
         return;
       }
 
@@ -253,7 +290,10 @@ export default function EmrDashboard() {
         if (!data.length) setSelectedPatient(null);
       }
     })();
-  }, [assignmentId, profile, searchParams, user]);
+    return () => {
+      cancelled = true;
+    };
+  }, [assignmentId, directoryKey, directoryScope, profile, searchParams, user]);
 
   useEffect(() => {
     const patientIdParam = searchParams.get('patientId');
@@ -273,6 +313,50 @@ export default function EmrDashboard() {
         setTestAssignmentError('This patient or room is not authorized for your assignment.');
       }
       return;
+    }
+
+    // School admin direct links: only charts in the server-authorized directory, checked BEFORE any chart body
+    // is fetched. A Super Admin keeps full access (falls through to the unrestricted lookups below).
+    if (hasAdminAccess(profile) && !canOpenChartOutsideDirectory(profile) && (roomIdParam || patientIdParam)) {
+      if (!directory || directory.key !== directoryKey) return;
+      const ids = directory.ids ?? new Set<string>();
+      const notAvailable = () => {
+        setSelectedPatient(null);
+        setTestAssignmentError(EMR_CHART_NOT_AVAILABLE_MESSAGE);
+      };
+      if (!roomIdParam) {
+        const match = patientIdParam && ids.has(patientIdParam) ? patients.find((p) => p.id === patientIdParam) : undefined;
+        if (match) setSelectedPatient(match);
+        else notAvailable();
+        return;
+      }
+      let cancelled = false;
+      void (async () => {
+        const roomId = Number.parseInt(roomIdParam, 10);
+        const room = Number.isFinite(roomId) && directoryScope.kind === 'school' ? await emrApi.getRoomScope(roomId) : null;
+        if (cancelled) return;
+        if (
+          !room ||
+          directoryScope.kind !== 'school' ||
+          !isRoomLinkInDirectory(room, directoryScope.schoolId, ids) ||
+          (patientIdParam && room.patient_id !== patientIdParam)
+        ) {
+          notAvailable();
+          return;
+        }
+        const patient = await emrApi.getPatientByRoomId(roomId);
+        if (cancelled) return;
+        if (!patient || patient.id !== room.patient_id) {
+          notAvailable();
+          return;
+        }
+        setTestAssignmentError(null);
+        setPatients((prev) => (prev.some((p) => p.id === patient.id) ? prev : [...prev, patient]));
+        setSelectedPatient(patient);
+      })();
+      return () => {
+        cancelled = true;
+      };
     }
 
     if (roomIdParam) {
@@ -321,7 +405,7 @@ export default function EmrDashboard() {
         }
       })();
     }
-  }, [assignmentId, patients, profile?.role, profile?.school_id, searchParams]);
+  }, [assignmentId, directory, directoryKey, directoryScope, patients, profile, searchParams]);
 
   useEffect(() => {
     if (!selectedPatient) return;
@@ -1664,7 +1748,7 @@ export default function EmrDashboard() {
           <h2 className="text-xl font-semibold text-foreground mb-2">
             {testAssignmentError ? 'Unable to open this EHR' : 'Select a Patient'}
           </h2>
-          <p className="text-muted-foreground">
+          <p className="text-muted-foreground" data-testid="emr-open-message">
             {testAssignmentError ?? 'Choose a patient from the sidebar to view their medical record'}
           </p>
         </div>

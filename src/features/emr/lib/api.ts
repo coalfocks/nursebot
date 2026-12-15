@@ -19,6 +19,8 @@ import type {
 } from './types';
 
 import { resolveOverrideScope, scopeMatchesContext, type RoomLineage } from './scope';
+import { fetchAdminPatients } from '../../../lib/adminPatients';
+import type { EmrRoomScope } from './emrChartScope';
 import { normalizeTemperatureF } from './temperature';
 import { sortVitalsLatestFirst } from './vitalSelection';
 import { resolveFlowsheetVitals, type FlowsheetObservation, type FlowsheetValues } from './vitalFlowsheet';
@@ -30,6 +32,7 @@ type LabResultRow = Database['public']['Tables']['lab_results']['Row'];
 type MedicalOrderRow = Database['public']['Tables']['medical_orders']['Row'];
 
 const deriveScope = resolveOverrideScope;
+const DIRECTORY_ID_CHUNK = 100;
 
 type VitalRow = Database['public']['Tables']['vital_signs']['Row'] & {
   oxygen_device?: string | null;
@@ -585,6 +588,60 @@ export const emrApi = {
       }
       return patient;
     });
+  },
+
+  /**
+   * EMR directory for one school: exactly the server-authorized Admin > Patients list
+   * (admin_list_school_patients derives/forces the caller's school on the server), then the chart rows for
+   * those ids only. Throws when the directory cannot be loaded: callers must fail closed, never fall back
+   * to the unscoped list.
+   */
+  async listPatientDirectory(schoolId: string): Promise<Patient[]> {
+    const rows = await fetchAdminPatients(schoolId);
+    const ids = Array.from(new Set(rows.map((r) => r.id).filter(Boolean)));
+    const byId = new Map<string, Patient>();
+    for (let i = 0; i < ids.length; i += DIRECTORY_ID_CHUNK) {
+      const { data, error } = await supabase
+        .from('patients')
+        .select('*, room:room_id(id, room_number)')
+        .in('id', ids.slice(i, i + DIRECTORY_ID_CHUNK))
+        .is('deleted_at', null);
+      if (error) throw new Error(error.message || 'Failed to load patients.');
+      for (const row of data ?? []) {
+        const patient = mapPatient(row);
+        const roomData = row.room as { id: number; room_number: string } | null;
+        if (roomData?.room_number) patient.room = roomData.room_number;
+        byId.set(patient.id, patient);
+      }
+    }
+    // Directory order (last, first name) and membership come from the server list.
+    return ids.map((id) => byId.get(id)).filter((p): p is Patient => Boolean(p));
+  },
+
+  /** Room fields needed to authorize a room link, without reading the chart body. Legacy patients.room_id link included. */
+  async getRoomScope(roomId: number): Promise<EmrRoomScope | null> {
+    if (!Number.isFinite(roomId)) return null;
+    const { data, error } = await supabase
+      .from('rooms')
+      .select('id, room_number, patient_id, school_id, available_school_ids, is_active, school:school_id(name)')
+      .eq('id', roomId)
+      .maybeSingle();
+    if (error || !data) return null;
+    const row = data as unknown as Omit<EmrRoomScope, 'school_name'> & { school?: { name?: string | null } | null };
+    let patientId = row.patient_id ?? null;
+    if (!patientId) {
+      const { data: legacy } = await supabase.from('patients').select('id').eq('room_id', roomId).is('deleted_at', null).maybeSingle();
+      patientId = (legacy as { id?: string } | null)?.id ?? null;
+    }
+    return {
+      id: row.id,
+      room_number: row.room_number ?? null,
+      patient_id: patientId,
+      school_id: row.school_id ?? null,
+      available_school_ids: row.available_school_ids ?? null,
+      is_active: row.is_active ?? null,
+      school_name: row.school?.name ?? null,
+    };
   },
 
   async listPatientsForStudent(studentId: string): Promise<Patient[]> {

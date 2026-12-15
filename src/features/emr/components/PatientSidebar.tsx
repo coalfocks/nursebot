@@ -37,10 +37,12 @@ export function PatientSidebar({ selectedPatient, onPatientSelect, patients }: P
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto space-y-2">
+      <div className="flex-1 overflow-y-auto space-y-2" data-testid="emr-patient-list">
         {filteredPatients.map((patient) => (
           <Card
             key={patient.id}
+            data-testid="emr-patient-item"
+            data-patient-id={patient.id}
             className={`p-3 cursor-pointer transition-colors hover:bg-accent ${
               selectedPatient?.id === patient.id ? 'bg-accent border-primary' : ''
             }`}
