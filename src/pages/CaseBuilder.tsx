@@ -6,7 +6,8 @@ import AdminLayout from '../components/admin/AdminLayout';
 import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
 import { useAuthStore } from '../stores/authStore';
 import type { Database, Json } from '../lib/database.types';
-import { hasAdminAccess, isSuperAdmin } from '../lib/roles';
+import { canEditCaseContent, hasAdminAccess, isSuperAdmin } from '../lib/roles';
+import { CaseAuthoringBlocked } from '../components/admin/CaseAuthoringRoute';
 import {
   buildDeterministicMrn,
   buildDeterministicPatientId,
@@ -276,7 +277,14 @@ const initialForm: CaseFormState = {
   progressNote: '',
 };
 
+// Defence in depth: the editor never mounts for non-Super Admins, even if rendered outside the guarded route.
 export default function CaseBuilder() {
+  const { profile } = useAuthStore();
+  if (!canEditCaseContent(profile)) return <CaseAuthoringBlocked surface="Case Builder" />;
+  return <CaseBuilderEditor />;
+}
+
+function CaseBuilderEditor() {
   const { user, profile, activeSchoolId } = useAuthStore();
   const hasAdmin = hasAdminAccess(profile);
   const scopedSchoolId = isSuperAdmin(profile) ? activeSchoolId : profile?.school_id ?? null;

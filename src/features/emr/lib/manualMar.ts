@@ -1,4 +1,5 @@
 import type { MarAdministrationEvent, MarCategory, MarStatus } from './types';
+import { canEditCaseContent, type Profile } from '../../../lib/roles';
 
 export type ManualMarPacket = {
   id: string;
@@ -22,8 +23,13 @@ export type ManualMarPacketResult =
   | { status: 'empty'; packet: null }
   | { status: 'unavailable' | 'error'; packet: null; error?: string };
 
+/**
+ * The case MAR packet is teaching content: only a Super Admin edits it (same rule as canEditCaseContent in
+ * src/lib/roles.ts). School admins, including the owning school, view it read-only. Assignment snapshots are
+ * never edited here.
+ */
 export const manualMarCanEdit = (role: string | null | undefined, readOnly: boolean, schemaReady: boolean, assignmentId?: string): boolean =>
-  (role === 'school_admin' || role === 'super_admin') && !readOnly && schemaReady && !assignmentId;
+  canEditCaseContent({ role } as Profile) && !readOnly && schemaReady && !assignmentId;
 
 /** Position an authored prior-hour event on the 0–72h timeline without rounding it. */
 export const manualMarTimelinePositionPercent = (relativeOffsetHours: number): number =>

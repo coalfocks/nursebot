@@ -6,7 +6,8 @@ import RoomEditor from '../components/RoomEditor';
 import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
 import type { Database } from '../lib/database.types';
 import { useAuthStore } from '../stores/authStore';
-import { hasAdminAccess, isSuperAdmin } from '../lib/roles';
+import { canEditCaseContent, hasAdminAccess, isSuperAdmin } from '../lib/roles';
+import { CaseReadOnlyNotice, ReadOnlyBadge } from '../components/admin/CaseReadOnlyNotice';
 import { useNavigate } from 'react-router-dom';
 
 type Room = Database['public']['Tables']['rooms']['Row'];
@@ -21,6 +22,8 @@ export default function AdminPage() {
   const [isAdding, setIsAdding] = useState(false);
   const hasAdmin = hasAdminAccess(profile);
   const scopedSchoolId = isSuperAdmin(profile) ? activeSchoolId : profile?.school_id ?? null;
+  // Only Super Admin may change case content; other admins view only.
+  const canEdit = canEditCaseContent(profile);
 
   useEffect(() => {
     if (!user || !hasAdmin) {
@@ -61,6 +64,7 @@ export default function AdminPage() {
   };
 
   const handleDelete = async (id: number, roomNumber: string) => {
+    if (!canEdit) return;
     if (!confirm(`Are you sure you want to delete room ${roomNumber}? This will remove assignments and unlink any patient.`)) return;
 
     try {
@@ -122,6 +126,7 @@ export default function AdminPage() {
           <h1 className="text-2xl font-bold">Room Management</h1>
           <div className="flex items-center gap-4">
             <SchoolScopeSelector className="w-56" label="School scope" />
+            {canEdit && (
             <button
               onClick={() => setIsAdding(true)}
               className="px-4 py-2 text-white bg-blue-600 rounded-md hover:bg-blue-700 flex items-center"
@@ -129,10 +134,13 @@ export default function AdminPage() {
               <Plus className="w-5 h-5 mr-1" />
               Add Room
             </button>
+            )}
           </div>
         </div>
 
-        {isAdding && (
+        {!canEdit && <CaseReadOnlyNotice className="mb-6" />}
+
+        {isAdding && canEdit && (
           <div className="mb-8 bg-white shadow rounded-lg p-6">
             <h2 className="text-xl font-semibold mb-4">Create New Room</h2>
             <RoomEditor
@@ -150,7 +158,7 @@ export default function AdminPage() {
           )}
           {rooms.map((room) => (
             <div key={room.id} className="bg-white rounded-lg shadow p-6">
-              {editingRoom?.id === room.id ? (
+              {canEdit && editingRoom?.id === room.id ? (
                 <div>
                   <h2 className="text-xl font-semibold mb-4">Edit Room {room.room_number}</h2>
                   <RoomEditor
@@ -163,9 +171,11 @@ export default function AdminPage() {
                 <div>
                   <div className="flex justify-between items-start mb-4">
                     <h2 className="text-xl font-semibold">Room {room.room_number}</h2>
+                    {canEdit ? (
                     <div className="flex space-x-2">
                       <button
                         onClick={() => setEditingRoom(room)}
+                        title="Edit room"
                         className="p-2 text-gray-600 hover:text-blue-600"
                       >
                         <Pencil className="w-5 h-5" />
@@ -173,10 +183,14 @@ export default function AdminPage() {
                       <button
                         onClick={() => handleDelete(room.id, room.room_number)}
                         className="p-2 text-gray-600 hover:text-red-600"
+                        title="Delete room"
                       >
                         <Trash2 className="w-5 h-5" />
                       </button>
                     </div>
+                    ) : (
+                      <ReadOnlyBadge shared={!scopedSchoolId || room.school_id !== scopedSchoolId} />
+                    )}
                   </div>
                   <div className="space-y-4">
                     <div>

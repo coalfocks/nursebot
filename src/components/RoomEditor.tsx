@@ -5,7 +5,8 @@ import { saveRoomNursePrompt } from '../lib/roomNursePromptSave';
 import type { Database } from '../lib/database.types';
 import { useAuthStore } from '../stores/authStore';
 import { getSchoolDisplayName, useSchools } from '../hooks/useSchools';
-import { hasAdminAccess, isSuperAdmin } from '../lib/roles';
+import { canEditCaseContent, hasAdminAccess, isSuperAdmin } from '../lib/roles';
+import { CaseReadOnlyNotice } from './admin/CaseReadOnlyNotice';
 import { isObgynSpecialtyName } from '../lib/roomHelpers';
 import { instantLabs, pendingLabs } from '../features/emr/lib/labCatalog';
 import type { RoomOrdersConfig } from '../features/emr/lib/types';
@@ -967,6 +968,18 @@ export default function RoomEditor({ room, onSave, onCancel, onRoomPatch }: Room
   const removeTreatment = (index: number) => {
     setExpectedTreatment(expectedTreatment.filter((_, i) => i !== index));
   };
+
+  // Defense in depth: only Super Admin may change case content (the pages hide the entry points too).
+  if (!canEditCaseContent(profile)) {
+    return (
+      <div className="space-y-4">
+        <CaseReadOnlyNotice />
+        <button type="button" onClick={onCancel} className="rounded-md border border-gray-300 px-4 py-2 text-sm text-gray-700">
+          Back
+        </button>
+      </div>
+    );
+  }
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6">

@@ -1,0 +1,184 @@
+import '@testing-library/jest-dom/vitest';
+import type { ReactNode } from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+
+// Synthetic only. Chat evidence (chat_messages) is a SECONDARY lookup: its failure must not hide assignments or read
+// as "no chat". Primary assignment and scope failures stay fail-closed (error + retry, no rows).
+type Result = { data: unknown; error: unknown };
+const mocks = vi.hoisted(() => ({
+  auth: {
+    user: { id: 'syn-admin-a' },
+    profile: { id: 'syn-admin-a', role: 'school_admin', school_id: 'syn-school-a' } as Record<string, unknown>,
+    activeSchoolId: null as string | null,
+    setActiveSchoolId: () => undefined,
+  },
+  assignmentsBySchool: {} as Record<string, unknown[]>,
+  assignmentsError: null as unknown,
+  roomsError: null as unknown,
+  chatError: null as unknown,
+  chatRows: [] as Array<{ assignment_id: string }>,
+  chatCalls: 0,
+  assignmentCalls: 0,
+  // When set, the assignment list for that school waits for an explicit release (stale-response tests).
+  deferred: {} as Record<string, { release: () => void }>,
+  deferSchools: new Set<string>(),
+}));
+vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
+vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => null }));
+vi.mock('../stores/authStore', () => ({ useAuthStore: () => mocks.auth }));
+vi.mock('../lib/supabase', () => ({ supabase: {
+  rpc: () => Promise.resolve({ data: null, error: null }),
+  functions: { invoke: vi.fn() },
+  from: (table: string) => {
+    let selected = '';
+    let school: string | null = null;
+    const query: Record<string, unknown> = {};
+    ['order', 'or', 'in', 'range', 'neq', 'is', 'limit'].forEach((name) => { query[name] = () => query; });
+    query.eq = (column: string, value: string) => { if (column === 'school_id') school = value; return query; };
+    query.select = (cols?: string) => { selected = cols ?? ''; return query; };
+    query.maybeSingle = () => Promise.resolve({ data: null, error: null });
+    query.then = (resolve: (value: Result) => unknown, reject?: (reason: unknown) => unknown) => {
+      let result: Result = { data: [], error: null };
+      if (table === 'student_room_assignments' && selected.includes('student:')) {
+        mocks.assignmentCalls += 1;
+        result = mocks.assignmentsError
+          ? { data: null, error: mocks.assignmentsError }
+          : { data: mocks.assignmentsBySchool[school ?? 'all'] ?? [], error: null };
+        const key = school ?? 'all';
+        if (mocks.deferSchools.has(key)) {
+          return new Promise<Result>((release) => { mocks.deferred[key] = { release: () => release(result) }; }).then(resolve, reject);
+        }
+      }
+      if (table === 'rooms' && mocks.roomsError) result = { data: null, error: mocks.roomsError };
+      if (table === 'chat_messages') {
+        mocks.chatCalls += 1;
+        result = mocks.chatError ? { data: null, error: mocks.chatError } : { data: mocks.chatRows, error: null };
+      }
+      return Promise.resolve(result).then(resolve, reject);
+    };
+    return query;
+  },
+} }));
+import AssignmentManager from './AssignmentManager';
+
+const row = (id: string, roomNumber: string, studentName: string, school: string) => ({
+  id, room_id: 7, student_id: `stu-${id}`, school_id: school, status: 'assigned', is_sandbox: false,
+  effective_date: '2020-01-01T00:00:00Z', window_start: '2020-01-01T00:00:00Z', window_end: '2031-01-01T00:00:00Z',
+  nurse_feedback: null, created_at: '2026-12-14T00:00:00Z',
+  student: { id: `stu-${id}`, full_name: studentName, email: `${id}@example.test`, study_year: 1, school_id: school },
+  room: { id: 7, room_number: roomNumber, specialty_id: null, difficulty_level: 'beginner', school_id: 'syn-school-c' },
+});
+
+const renderPage = () => render(<MemoryRouter><AssignmentManager /></MemoryRouter>);
+
+beforeEach(() => {
+  window.localStorage.clear();
+  mocks.auth.profile = { id: 'syn-admin-a', role: 'school_admin', school_id: 'syn-school-a' };
+  mocks.auth.activeSchoolId = null;
+  mocks.assignmentsBySchool = {
+    'syn-school-a': [row('asg-a', 'L&D 04 A', 'Synthetic Student A', 'syn-school-a')],
+    'syn-school-b': [row('asg-b', 'B-ROOM', 'Synthetic Student B', 'syn-school-b')],
+    all: [row('asg-a', 'L&D 04 A', 'Synthetic Student A', 'syn-school-a')],
+  };
+  mocks.assignmentsError = null;
+  mocks.roomsError = null;
+  mocks.chatError = null;
+  mocks.chatRows = [];
+  mocks.chatCalls = 0;
+  mocks.assignmentCalls = 0;
+  mocks.deferred = {};
+  mocks.deferSchools = new Set();
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+});
+
+describe('Assignment list chat evidence', () => {
+  it('chat evidence failure: assignments are still listed, evidence shows unavailable (never "no chat")', async () => {
+    mocks.chatError = { code: '42P01', message: 'relation "public.chat_messages" does not exist' };
+    renderPage();
+    expect(await screen.findByText('Synthetic Student A')).toBeInTheDocument();
+    expect(screen.getAllByText(/L&D 04 A/).length).toBeGreaterThan(0);
+    expect(screen.queryByText('Case Assignments could not be loaded')).not.toBeInTheDocument();
+    expect(await screen.findByText('Chat evidence unavailable')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry chat evidence' })).toBeInTheDocument();
+    expect(screen.queryByText('No persisted chat evidence')).not.toBeInTheDocument();
+  });
+
+  it('retry re-fetches chat evidence only and recovers', async () => {
+    mocks.chatError = { code: '42P01', message: 'missing' };
+    renderPage();
+    const retry = await screen.findByRole('button', { name: 'Retry chat evidence' });
+    const assignmentCallsBefore = mocks.assignmentCalls;
+    const chatCallsBefore = mocks.chatCalls;
+    mocks.chatError = null;
+    mocks.chatRows = [{ assignment_id: 'asg-a' }];
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByText('Chat evidence unavailable')).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Retry chat evidence' })).not.toBeInTheDocument();
+    expect(screen.queryByText('No persisted chat evidence')).not.toBeInTheDocument();
+    expect(mocks.chatCalls).toBe(chatCallsBefore + 1);
+    expect(mocks.assignmentCalls).toBe(assignmentCallsBefore);
+    expect(screen.getByText('Synthetic Student A')).toBeInTheDocument();
+  });
+
+  it('confirmed empty chat shows the "No persisted chat evidence" label', async () => {
+    mocks.chatRows = [];
+    renderPage();
+    expect(await screen.findByText('No persisted chat evidence')).toBeInTheDocument();
+    expect(screen.queryByText('Chat evidence unavailable')).not.toBeInTheDocument();
+  });
+
+  it('super admin behaves the same on a chat evidence failure', async () => {
+    mocks.auth.profile = { id: 'syn-super', role: 'super_admin', school_id: null };
+    mocks.chatError = { code: '42P01', message: 'missing' };
+    renderPage();
+    expect(await screen.findByText('Synthetic Student A')).toBeInTheDocument();
+    expect(await screen.findByText('Chat evidence unavailable')).toBeInTheDocument();
+    expect(screen.queryByText('No persisted chat evidence')).not.toBeInTheDocument();
+  });
+});
+
+describe('Assignment list fail-closed paths', () => {
+  it('primary assignment query failure: error + retry, no rows', async () => {
+    mocks.assignmentsError = { code: 'PGRST000', message: 'assignment list unavailable' };
+    renderPage();
+    expect(await screen.findByText('Case Assignments could not be loaded')).toBeInTheDocument();
+    expect(screen.queryByText('Synthetic Student A')).not.toBeInTheDocument();
+    expect(mocks.chatCalls).toBe(0);
+    mocks.assignmentsError = null;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Synthetic Student A')).toBeInTheDocument();
+  });
+
+  it('scope/visibility query failure: closed, no rows', async () => {
+    mocks.roomsError = { code: '42501', message: 'permission denied for rooms' };
+    renderPage();
+    expect(await screen.findByText('Case Assignments could not be loaded')).toBeInTheDocument();
+    expect(screen.queryByText('Synthetic Student A')).not.toBeInTheDocument();
+  });
+
+  it('school admin without a school is refused before any assignment read', async () => {
+    mocks.auth.profile = { id: 'syn-admin-x', role: 'school_admin', school_id: null };
+    renderPage();
+    expect(await screen.findByText('Case Assignments could not be loaded')).toBeInTheDocument();
+    expect(mocks.assignmentCalls).toBe(0);
+    expect(screen.queryByText('Synthetic Student A')).not.toBeInTheDocument();
+  });
+
+  it('stale response on school switch: the older school list never renders', async () => {
+    mocks.auth.profile = { id: 'syn-super', role: 'super_admin', school_id: null };
+    mocks.auth.activeSchoolId = 'syn-school-a';
+    mocks.deferSchools = new Set(['syn-school-a']);
+    const view = renderPage();
+    await waitFor(() => expect(mocks.deferred['syn-school-a']).toBeDefined());
+    // Switch to school B before school A's response arrives.
+    mocks.auth.activeSchoolId = 'syn-school-b';
+    view.rerender(<MemoryRouter><AssignmentManager /></MemoryRouter>);
+    expect(await screen.findByText('Synthetic Student B')).toBeInTheDocument();
+    await act(async () => { mocks.deferred['syn-school-a'].release(); await Promise.resolve(); });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText('Synthetic Student A')).not.toBeInTheDocument();
+    expect(screen.getByText('Synthetic Student B')).toBeInTheDocument();
+  });
+});

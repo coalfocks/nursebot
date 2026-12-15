@@ -34,6 +34,7 @@ import AdminAnalytics from './pages/AdminAnalytics';
 import AdminUsers from './pages/AdminUsers';
 import SuperAdminMonitoring from './pages/SuperAdminMonitoring';
 import ErrorBoundary from './components/ErrorBoundary';
+import { CaseAuthoringRoute } from './components/admin/CaseAuthoringRoute';
 import { hasAdminAccess, isStudent, isSuperAdmin, isTestUser } from './lib/roles';
 
 function App() {
@@ -212,7 +213,9 @@ function App() {
           path="/admin/case-builder" 
           element={
             user?.id && hasAdmin ? (
-              <CaseBuilder />
+              <CaseAuthoringRoute surface="Case Builder">
+                <CaseBuilder />
+              </CaseAuthoringRoute>
             ) : (
               <Navigate to="/dashboard" replace />
             )

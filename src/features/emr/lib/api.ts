@@ -1,6 +1,7 @@
 import { supabase } from '../../../lib/supabase';
 import { resolveAssignmentRoom } from '../../../lib/assignmentBaseline';
 import type { Database } from '../../../lib/database.types';
+import { isMarPublishRefusal, MAR_PUBLISH_SUPER_ADMIN_ONLY_MESSAGE } from '../../../lib/roles';
 import type {
   Patient,
   ClinicalNote,
@@ -341,7 +342,7 @@ const mapMarEvent = (row: MarAdministrationEventRow): MarAdministrationEvent => 
 });
 
 type ManualMarRpc = {
-  rpc: (name: string, args?: Record<string, unknown>) => Promise<{ data: unknown; error: { message: string } | null }>;
+  rpc: (name: string, args?: Record<string, unknown>) => Promise<{ data: unknown; error: { message: string; code?: string } | null }>;
 };
 
 const manualMarRpc = (): ManualMarRpc => supabase as unknown as ManualMarRpc;
@@ -1500,7 +1501,7 @@ export const emrApi = {
         orderId: null,
       })),
     });
-    if (error) return { ok: false, error: error.message };
+    if (error) return { ok: false, error: isMarPublishRefusal(error.message, error.code) ? MAR_PUBLISH_SUPER_ADMIN_ONLY_MESSAGE : error.message };
     const revision = Number((data as { revision?: number } | null)?.revision);
     return { ok: true, revision: Number.isFinite(revision) ? revision : packet.revision + 1 };
   },
@@ -1573,7 +1574,7 @@ export const emrApi = {
       p_expected_history_revision: expectedHistoryRevision,
       p_case_version: caseVersion,
     });
-    if (error) return { ok: false, error: error.message };
+    if (error) return { ok: false, error: isMarPublishRefusal(error.message, error.code) ? MAR_PUBLISH_SUPER_ADMIN_ONLY_MESSAGE : error.message };
     const value = data as { revision?: unknown; caseVersion?: unknown; reused?: unknown } | null;
     const revision = Number(value?.revision);
     return {

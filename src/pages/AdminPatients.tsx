@@ -1,54 +1,94 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AdminLayout from '../components/admin/AdminLayout';
 import { useAuthStore } from '../stores/authStore';
 import { supabase } from '../lib/supabase';
-import { isSuperAdmin } from '../lib/roles';
+import { isSchoolAdmin, isSuperAdmin } from '../lib/roles';
 import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
-import type { Database } from '../lib/database.types';
-import { Trash2, Edit } from 'lucide-react';
+import { Trash2, Edit, Lock } from 'lucide-react';
+import {
+  buildPatientCreatePayload,
+  buildPatientUpdatePayload,
+  canEditAdminPatient,
+  createRequestSequencer,
+  fetchAdminPatients,
+  fetchTeachingChartIds,
+  isTeachingChartLocked,
+  patientWriteErrorMessage,
+  TEACHING_CHART_READ_ONLY_TOOLTIP,
+  withTeachingCharts,
+  formatCalendarDate,
+  formatRoomLabels,
+  sharingBadge,
+  SHARED_READ_ONLY_TOOLTIP,
+  toDateInputValue,
+  type AdminPatientRow,
+} from '../lib/adminPatients';
 
-type PatientRow = Database['public']['Tables']['patients']['Row'];
+const emptyForm = () => ({
+  firstName: '',
+  lastName: '',
+  mrn: `MRN-${Date.now()}`,
+  dob: '',
+  gender: 'Other',
+  allergies: '',
+});
 
 export default function AdminPatients() {
   const { profile, activeSchoolId } = useAuthStore();
   const scopedSchoolId = isSuperAdmin(profile) ? activeSchoolId : profile?.school_id ?? null;
-  const [patients, setPatients] = useState<PatientRow[]>([]);
+  const [patients, setPatients] = useState<AdminPatientRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [form, setForm] = useState({
-    firstName: '',
-    lastName: '',
-    mrn: '',
-    dob: '',
-    gender: 'Other',
-    allergies: '',
-  });
+  const [loadError, setLoadError] = useState<string>('');
+  const sequencer = useRef(createRequestSequencer());
+  const [form, setForm] = useState(emptyForm);
   const [error, setError] = useState<string>('');
   const [isSaving, setIsSaving] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
 
   const schoolIdForCreate = useMemo(() => scopedSchoolId ?? null, [scopedSchoolId]);
 
-  useEffect(() => {
-    void fetchPatients();
+  // Server-side scope: the RPC derives the caller's allowed school(s) from their profile.
+  // Only the latest request may update the list (stale responses after a school switch are dropped).
+  const fetchPatients = useCallback(async () => {
+    const token = sequencer.current.next();
+    setLoading(true);
+    setLoadError('');
+    try {
+      const rows = await fetchAdminPatients(scopedSchoolId);
+      if (!sequencer.current.isCurrent(token)) return;
+      setPatients(rows);
+      // Mark charts linked by rooms the list cannot show (archived, QA, other schools). Label only:
+      // the database guard (20261215030000) enforces read-only regardless.
+      void fetchTeachingChartIds(rows.map((r) => r.id)).then((linked) => {
+        if (linked && sequencer.current.isCurrent(token)) setPatients(withTeachingCharts(rows, linked));
+      });
+    } catch (err) {
+      if (!sequencer.current.isCurrent(token)) return;
+      console.error('Failed to load patients', err);
+      setPatients([]);
+      setLoadError('Failed to load patients. The list was cleared; try again.');
+    } finally {
+      if (sequencer.current.isCurrent(token)) setLoading(false);
+    }
   }, [scopedSchoolId]);
 
-  const fetchPatients = async () => {
-    setLoading(true);
-    try {
-      let query = supabase.from('patients').select('*').is('deleted_at', null).order('last_name');
-      if (scopedSchoolId) {
-        query = query.eq('school_id', scopedSchoolId);
-      }
-      const { data, error: fetchError } = await query;
-      if (fetchError) throw fetchError;
-      setPatients(data ?? []);
-    } catch (err) {
-      console.error('Failed to load patients', err);
-      setError('Failed to load patients.');
-    } finally {
-      setLoading(false);
-    }
-  };
+  // School change: discard edits, stale rows and in-flight responses before loading the new scope.
+  useEffect(() => {
+    sequencer.current.invalidate();
+    setEditingId(null);
+    setForm(emptyForm());
+    setError('');
+    setPatients([]);
+    void fetchPatients();
+  }, [fetchPatients]);
+
+  // Post-save/delete refreshes must load the CURRENT scope, even if the school changed mid-request.
+  const latestFetch = useRef(fetchPatients);
+  useEffect(() => {
+    latestFetch.current = fetchPatients;
+  }, [fetchPatients]);
+
+  const rowsById = useMemo(() => new Map(patients.map((p) => [p.id, p])), [patients]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -56,61 +96,58 @@ export default function AdminPatients() {
       setError('Please fill all required fields.');
       return;
     }
+    const editingRow = editingId ? rowsById.get(editingId) : undefined;
+    if (editingId && (!editingRow || !canEditAdminPatient(editingRow, profile))) {
+      setError('This patient is read-only in the current school scope.');
+      return;
+    }
     setError('');
     setIsSaving(true);
     try {
-      const payload = {
-        first_name: form.firstName.trim(),
-        last_name: form.lastName.trim(),
-        mrn: form.mrn.trim(),
-        date_of_birth: form.dob,
-        gender: form.gender,
-        allergies: form.allergies ? form.allergies.split(',').map((a) => a.trim()).filter(Boolean) : [],
-        school_id: schoolIdForCreate,
-        room_id: null,
-        admission_date: null,
-        service: null,
-        attending_physician: null,
-      };
       if (editingId) {
-        const { error: updateError } = await supabase.from('patients').update(payload).eq('id', editingId);
+        // Only the six form columns: room link, admission date, service, attending physician,
+        // school ownership and every other column keep their stored values.
+        const { error: updateError } = await supabase
+          .from('patients')
+          .update(buildPatientUpdatePayload(form))
+          .eq('id', editingId);
         if (updateError) throw updateError;
       } else {
-        const { error: insertError } = await supabase.from('patients').insert([payload]);
+        const { error: insertError } = await supabase
+          .from('patients')
+          .insert([buildPatientCreatePayload(form, schoolIdForCreate)]);
         if (insertError) throw insertError;
       }
-      setForm({
-        firstName: '',
-        lastName: '',
-        mrn: `MRN-${Date.now()}`,
-        dob: '',
-        gender: 'Other',
-        allergies: '',
-      });
+      setForm(emptyForm());
       setEditingId(null);
-      await fetchPatients();
+      await latestFetch.current();
     } catch (err) {
       console.error('Failed to save patient', err);
-      setError('Failed to save patient.');
+      setError(patientWriteErrorMessage(err, 'Failed to save patient.'));
     } finally {
       setIsSaving(false);
     }
   };
 
-  const startEdit = (patient: PatientRow) => {
+  const startEdit = (patient: AdminPatientRow) => {
+    if (!canEditAdminPatient(patient, profile)) return;
     setEditingId(patient.id);
     setForm({
       firstName: patient.first_name ?? '',
       lastName: patient.last_name ?? '',
       mrn: patient.mrn ?? '',
-      dob: patient.date_of_birth ?? '',
-      gender: (patient.gender as string) ?? 'Other',
+      dob: toDateInputValue(patient.date_of_birth),
+      gender: patient.gender || 'Other',
       allergies: (patient.allergies ?? []).join(', '),
     });
   };
 
-  const handleDelete = async (patient: PatientRow) => {
-    if (!window.confirm(`Delete patient ${patient.first_name} ${patient.last_name}? This will unlink from rooms.`)) {
+  const handleDelete = async (patient: AdminPatientRow) => {
+    if (!canEditAdminPatient(patient, profile)) return;
+    const prompt = patient.teaching_chart
+      ? `Delete teaching chart ${patient.first_name} ${patient.last_name}? It is linked to a case room; deleting unlinks it from every room that uses it.`
+      : `Delete patient ${patient.first_name} ${patient.last_name}? This will unlink from rooms.`;
+    if (!window.confirm(prompt)) {
       return;
     }
     try {
@@ -121,18 +158,12 @@ export default function AdminPatients() {
         .update({ deleted_at: timestamp, room_id: null })
         .eq('id', patient.id);
       if (error) throw error;
-      await fetchPatients();
+      await latestFetch.current();
     } catch (err) {
       console.error('Failed to delete patient', err);
-      alert('Failed to delete patient.');
+      alert(patientWriteErrorMessage(err, 'Failed to delete patient.'));
     }
   };
-
-  useEffect(() => {
-    if (!form.mrn) {
-      setForm((prev) => ({ ...prev, mrn: `MRN-${Date.now()}` }));
-    }
-  }, []);
 
   return (
     <AdminLayout>
@@ -144,7 +175,9 @@ export default function AdminPatients() {
               Create and manage EMR patients independent of rooms. Link them to rooms later as needed.
             </p>
           </div>
-          {isSuperAdmin(profile) && <SchoolScopeSelector className="w-56" label="School scope" />}
+          {(isSuperAdmin(profile) || isSchoolAdmin(profile)) && (
+            <SchoolScopeSelector className="w-56" label="School scope" />
+          )}
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -156,14 +189,7 @@ export default function AdminPatients() {
                   type="button"
                   onClick={() => {
                     setEditingId(null);
-                    setForm({
-                      firstName: '',
-                      lastName: '',
-                      mrn: `MRN-${Date.now()}`,
-                      dob: '',
-                      gender: 'Other',
-                      allergies: '',
-                    });
+                    setForm(emptyForm());
                   }}
                   className="text-xs text-blue-600 hover:text-blue-800"
                 >
@@ -250,7 +276,18 @@ export default function AdminPatients() {
               <h2 className="text-lg font-semibold text-slate-900">Patients</h2>
               <p className="text-sm text-slate-500">{patients.length} total</p>
             </div>
-            {loading ? (
+            {loadError ? (
+              <div role="alert" className="text-sm text-red-600 space-y-2">
+                <p>{loadError}</p>
+                <button
+                  type="button"
+                  onClick={() => void fetchPatients()}
+                  className="text-xs text-blue-600 hover:text-blue-800"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : loading ? (
               <p className="text-sm text-slate-500">Loading patients...</p>
             ) : patients.length === 0 ? (
               <p className="text-sm text-slate-500">No patients found.</p>
@@ -262,6 +299,7 @@ export default function AdminPatients() {
                       <th className="px-3 py-2 text-left font-semibold text-slate-700">Name</th>
                       <th className="px-3 py-2 text-left font-semibold text-slate-700">MRN</th>
                       <th className="px-3 py-2 text-left font-semibold text-slate-700">DOB</th>
+                      <th className="px-3 py-2 text-left font-semibold text-slate-700">Rooms</th>
                       <th className="px-3 py-2 text-left font-semibold text-slate-700">School</th>
                       {isSuperAdmin(profile) && (
                         <th className="px-3 py-2 text-left font-semibold text-slate-700">Actions</th>
@@ -269,36 +307,93 @@ export default function AdminPatients() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {patients.map((p) => (
-                      <tr key={p.id}>
-                        <td className="px-3 py-2 text-slate-900">
-                          {p.last_name}, {p.first_name}
-                        </td>
-                        <td className="px-3 py-2 text-slate-600">{p.mrn}</td>
-                        <td className="px-3 py-2 text-slate-600">
-                          {p.date_of_birth ? new Date(p.date_of_birth).toLocaleDateString() : '—'}
-                        </td>
-                        <td className="px-3 py-2 text-slate-600">{p.school_id || '—'}</td>
-                        {isSuperAdmin(profile) && (
-                          <td className="px-3 py-2 text-slate-600 space-x-2">
-                            <button
-                              type="button"
-                              onClick={() => startEdit(p)}
-                              className="inline-flex items-center px-2 py-1 text-xs rounded-md border border-gray-200 hover:bg-gray-50"
-                            >
-                              <Edit className="h-4 w-4 mr-1" /> Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDelete(p)}
-                              className="inline-flex items-center px-2 py-1 text-xs rounded-md border border-red-200 text-red-700 hover:bg-red-50"
-                            >
-                              <Trash2 className="h-4 w-4 mr-1" /> Delete
-                            </button>
+                    {patients.map((p) => {
+                      const badge = sharingBadge(p);
+                      const rooms = formatRoomLabels(p.room_labels);
+                      const teachingLocked = isTeachingChartLocked(p, profile);
+                      return (
+                        <tr
+                          key={p.id}
+                          data-testid="admin-patient-row"
+                          data-access={p.access}
+                          data-teaching-chart={p.teaching_chart ? 'true' : 'false'}
+                        >
+                          <td className="px-3 py-2 text-slate-900">
+                            <div>
+                              {p.last_name}, {p.first_name}
+                            </div>
+                            {badge && (
+                              <span
+                                title={SHARED_READ_ONLY_TOOLTIP}
+                                className="mt-1 inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700"
+                              >
+                                {badge}
+                              </span>
+                            )}
+                            {p.access === 'shared' && (
+                              <span
+                                title={SHARED_READ_ONLY_TOOLTIP}
+                                aria-label={`Read-only: ${SHARED_READ_ONLY_TOOLTIP}`}
+                                className="mt-1 ml-1 inline-flex items-center text-[11px] text-slate-500"
+                              >
+                                <Lock className="h-3 w-3 mr-1" /> Read-only
+                              </span>
+                            )}
+                            {p.teaching_chart && (
+                              <span
+                                data-testid="teaching-chart-badge"
+                                title={teachingLocked ? TEACHING_CHART_READ_ONLY_TOOLTIP : 'Teaching chart linked to a case room.'}
+                                className="mt-1 ml-1 inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800"
+                              >
+                                Teaching chart
+                              </span>
+                            )}
+                            {teachingLocked && p.access !== 'shared' && (
+                              <span
+                                data-testid="teaching-chart-read-only"
+                                title={TEACHING_CHART_READ_ONLY_TOOLTIP}
+                                aria-label={`Read-only: ${TEACHING_CHART_READ_ONLY_TOOLTIP}`}
+                                className="mt-1 ml-1 inline-flex items-center text-[11px] text-slate-500"
+                              >
+                                <Lock className="h-3 w-3 mr-1" /> Read-only
+                              </span>
+                            )}
                           </td>
-                        )}
-                      </tr>
-                    ))}
+                          <td className="px-3 py-2 text-slate-600">{p.mrn}</td>
+                          <td className="px-3 py-2 text-slate-600">
+                            {formatCalendarDate(p.date_of_birth)}
+                          </td>
+                          <td className="px-3 py-2 text-slate-600">{rooms.length ? rooms.join(', ') : '—'}</td>
+                          <td className="px-3 py-2 text-slate-600">{p.school_id || '—'}</td>
+                          {isSuperAdmin(profile) && (
+                            <td className="px-3 py-2 text-slate-600 space-x-2">
+                              {canEditAdminPatient(p, profile) ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => startEdit(p)}
+                                    className="inline-flex items-center px-2 py-1 text-xs rounded-md border border-gray-200 hover:bg-gray-50"
+                                  >
+                                    <Edit className="h-4 w-4 mr-1" /> Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDelete(p)}
+                                    className="inline-flex items-center px-2 py-1 text-xs rounded-md border border-red-200 text-red-700 hover:bg-red-50"
+                                  >
+                                    <Trash2 className="h-4 w-4 mr-1" /> Delete
+                                  </button>
+                                </>
+                              ) : (
+                                <span aria-hidden="true" className="text-xs text-slate-400">
+                                  —
+                                </span>
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

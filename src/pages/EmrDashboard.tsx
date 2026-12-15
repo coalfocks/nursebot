@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, FileText, TestTube, Pill, Calendar, User, Droplets, Plus, Edit } from 'lucide-react';
+import { Activity, FileText, TestTube, Pill, Calendar, User, Droplets, Plus, Edit, Lock } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import type {
   LabResult,
@@ -38,7 +38,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '../features/emr/compon
 import Navbar from '../components/Navbar';
 import AdminLayout from '../components/admin/AdminLayout';
 import { useAuthStore } from '../stores/authStore';
-import { hasAdminAccess, isSuperAdmin, isTestUser } from '../lib/roles';
+import { canEditCaseContent, hasAdminAccess, isSuperAdmin, isTestUser } from '../lib/roles';
 import { supabase } from '../lib/supabase';
 import { fetchSpecialtiesForRoom, hasObgynSpecialty } from '../lib/roomHelpers';
 import { useRequestIdentity } from '../hooks/useRequestIdentity';
@@ -813,6 +813,16 @@ export default function EmrDashboard() {
               </div>
             </div>
             <div className="text-right">
+              {showAdminLayout && !canEditCaseContent(profile) && (
+                <span
+                  data-testid="emr-patient-read-only"
+                  title="Patient record (demographics, allergies, header) is read-only: only a Super Admin can edit, replace or delete a teaching chart."
+                  className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700"
+                >
+                  <Lock className="h-3 w-3" aria-hidden="true" />
+                  Patient record · Read-only
+                </span>
+              )}
             </div>
           </div>
 
