@@ -22,6 +22,7 @@ import { resolveOverrideScope, scopeMatchesContext, type RoomLineage } from './s
 import { fetchAdminPatients } from '../../../lib/adminPatients';
 import type { EmrRoomScope } from './emrChartScope';
 import { normalizeTemperatureF } from './temperature';
+import { LabResultLookupError } from './labGenerationRecovery';
 import { sortVitalsLatestFirst } from './vitalSelection';
 import { resolveFlowsheetVitals, type FlowsheetObservation, type FlowsheetValues } from './vitalFlowsheet';
 import { mapManualMarPacket, type ManualMarPacket, type ManualMarPacketResult, type ManualMarReadiness } from './manualMar';
@@ -1720,11 +1721,24 @@ export const emrApi = {
     return true;
   },
 
+  // Results of exactly one order. Rejects with LabResultLookupError when the read fails (never resolves [] for an
+  // unknown outcome): callers must not generate a panel unless a successful read confirmed there is none.
   async listLabResultsForOrder(orderId: string): Promise<LabResult[]> {
     const client = marSupabase;
-    const { data, error } = await client.from('lab_results').select('*').eq('source_order_id', orderId).is('deleted_at', null);
-    if (error) return [];
-    return (data ?? []).map((row: LabResultRow) => mapLabResult(row, row.patient_id ?? ''));
+    let response: { data: LabResultRow[] | null; error: { message?: string; code?: string } | null; status?: number };
+    try {
+      response = await client.from('lab_results').select('*').eq('source_order_id', orderId).is('deleted_at', null);
+    } catch (error) {
+      throw new LabResultLookupError(`Could not read lab results for order ${orderId}.`, error);
+    }
+    const { data, error, status } = response;
+    if (error || !Array.isArray(data)) {
+      throw new LabResultLookupError(
+        `Could not read lab results for order ${orderId}${error?.code ? ` (${error.code})` : status ? ` (HTTP ${status})` : ''}.`,
+        error,
+      );
+    }
+    return data.map((row: LabResultRow) => mapLabResult(row, row.patient_id ?? ''));
   },
 
   async updateOrder(

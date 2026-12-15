@@ -15,7 +15,7 @@ import { isSuperAdmin } from '../../../lib/roles';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { readSupabaseErrorDiagnostic } from '../../../lib/supabaseErrorDiagnostic';
 import { shouldGenerateLabForOrder, validateCompleteLabPanel } from '../lib/labGeneration';
-import { LAB_GENERATION_TIMEOUT_MS, canRetryLabGeneration, isStaleLabGeneration, withTimeout } from '../lib/labGenerationRecovery';
+import { LAB_GENERATION_TIMEOUT_MS, LAB_RESULT_LOOKUP_TIMEOUT_MS, canRetryLabGeneration, isStaleLabGeneration, withTimeout } from '../lib/labGenerationRecovery';
 import { firstRuntimeTime, formatStudentRelativeTime } from '../lib/studentDisplayTime';
 import { ORDER_READ_ONLY_MESSAGES, ORDER_WRITE_REFUSED, checkOrderWriteTarget, useOrderWriteGate } from '../lib/orderAccess';
 import type { OrderWriteAccess, OrderWriteToken } from '../lib/orderAccess';
@@ -294,6 +294,15 @@ export function OrdersManagement({
   };
 
   const recoveringLabOrderIds = useRef<Set<string>>(new Set());
+  // Orders whose existing results could not be read on the last reopen: nothing was generated or written, so the row
+  // offers Retry labs even when the stored status is not 'failed' / stale.
+  const [labLookupFailedOrderIds, setLabLookupFailedOrderIds] = useState<ReadonlySet<string>>(() => new Set());
+  const setLabLookupFailed = (orderId: string, failed: boolean) => setLabLookupFailedOrderIds((prev) => {
+    if (prev.has(orderId) === failed) return prev;
+    const next = new Set(prev);
+    if (failed) next.add(orderId); else next.delete(orderId);
+    return next;
+  });
   const autoRecoveredLabOrderIds = useRef<Set<string>>(new Set());
 
   const retryLabGeneration = async (order: MedicalOrder) => {
@@ -309,6 +318,7 @@ export function OrdersManagement({
         effectiveRoomId: order.roomId ?? null,
         effectiveAssignmentId: order.assignmentId ?? null,
         forceBaseline: order.overrideScope === 'baseline',
+        knownWithoutResults: false,
       }, started.token);
     } finally {
       recoveringLabOrderIds.current.delete(order.id);
@@ -338,13 +348,32 @@ export function OrdersManagement({
 
   // Generates, validates, and saves the labs for one saved Lab order, then settles its
   // lab_generation_status. Used both when an order is placed and to recover orders that
-  // were left 'generating' or 'failed'. Every path ends in 'completed' or 'failed'.
+  // were left 'generating' or 'failed'. Every path that starts generating ends in 'completed' or 'failed'.
+  // Idempotency: an EXISTING order (reopened via Retry labs / stale recovery) is first checked for results of exactly
+  // its id. If that read fails or times out the outcome is unknown: nothing is claimed, generated or written, and the
+  // row offers Retry labs. Only a successful read that finds no result lets generation start. (A just-placed order,
+  // knownWithoutResults, has a brand-new id and cannot have results yet.) Repeat panels are separate orders, so they
+  // are never deduplicated against each other.
   const runLabGenerationForOrder = async (
     saved: MedicalOrder,
-    scope: { contextualRoomId: number | null; effectiveRoomId: number | null; effectiveAssignmentId: string | null; forceBaseline: boolean },
+    scope: { contextualRoomId: number | null; effectiveRoomId: number | null; effectiveAssignmentId: string | null; forceBaseline: boolean; knownWithoutResults: boolean },
     token: OrderWriteToken,
   ): Promise<void> => {
     const { contextualRoomId, effectiveRoomId, effectiveAssignmentId, forceBaseline: scopeBaseline } = scope;
+    let existingResults: import('../lib/types').LabResult[] = [];
+    if (!scope.knownWithoutResults && resolveLabTemplates(saved.orderName).length) {
+      try {
+        existingResults = await withTimeout(emrApi.listLabResultsForOrder(saved.id), LAB_RESULT_LOOKUP_TIMEOUT_MS, 'Lab result lookup');
+      } catch (error) {
+        if (!writeGate.isCurrent(token)) return;
+        console.error('Lab result lookup failed; nothing generated', await readSupabaseErrorDiagnostic(error));
+        setLabLookupFailed(saved.id, true);
+        setOrderSaveError(`${saved.orderName}: could not check existing results, so nothing was generated. Use Retry labs to try again.`);
+        return;
+      }
+      if (!writeGate.isCurrent(token)) return;
+      setLabLookupFailed(saved.id, false);
+    }
     if ((await writeGate.write(token, () => emrApi.updateLabGenerationState(saved.id, {
       labGenerationStatus: 'generating',
       labGenerationAttemptedAt: new Date().toISOString(),
@@ -360,7 +389,6 @@ export function OrdersManagement({
         throw new Error('LAB_TEMPLATE_MISSING: no complete panel template is configured for this Instant Lab.');
       }
       expectedLabCount = requestedTests.length;
-      const existingResults = await emrApi.listLabResultsForOrder(saved.id);
       if (existingResults.length) {
         validateCompleteLabPanel(requestedTests, existingResults);
         await gated(token, () => emrApi.updateLabGenerationState(saved.id, { labGenerationStatus: 'completed' }));
@@ -503,7 +531,8 @@ export function OrdersManagement({
     } catch (err) {
       if (err instanceof OrderWriteDropped || !writeGate.isCurrent(token)) return; // chart/attempt moved on: write nothing
       console.error('Failed to generate ordered labs', await readSupabaseErrorDiagnostic(err));
-      const persisted = await emrApi.listLabResultsForOrder(saved.id);
+      // A failed re-read is unknown: never treated as complete; the order is marked failed (Retry labs re-checks first).
+      const persisted = await emrApi.listLabResultsForOrder(saved.id).catch(() => []);
       if (expectedLabCount > 0 && persisted.length >= expectedLabCount) {
         if ((await writeGate.write(token, () => emrApi.updateLabGenerationState(saved.id, { labGenerationStatus: 'completed' }))) === ORDER_WRITE_REFUSED) return;
         onLabsGenerated?.();
@@ -562,7 +591,7 @@ export function OrdersManagement({
     }
 
     if (adjustedOrder.category === 'Lab' && shouldGenerateLabForOrder(adjustedOrder.orderName, adjustedOrder.priority)) {
-      await runLabGenerationForOrder(saved, { contextualRoomId, effectiveRoomId, effectiveAssignmentId, forceBaseline: Boolean(forceBaseline) }, token);
+      await runLabGenerationForOrder(saved, { contextualRoomId, effectiveRoomId, effectiveAssignmentId, forceBaseline: Boolean(forceBaseline), knownWithoutResults: true }, token);
     }
     if (!writeGate.isCurrent(token)) return;
     onOrderAdded?.(saved);
@@ -868,9 +897,11 @@ export function OrdersManagement({
                           {order.instructions && <div>Notes: {order.instructions}</div>}
                           <div>Ordered: {studentView ? formatStudentRelativeTime(order.orderTime, studentCaseClock) : (order.orderTime ? new Date(order.orderTime).toLocaleString() : 'Not recorded')}</div>
                           {order.scheduledTime && <div>Scheduled: {studentView ? formatStudentRelativeTime(order.scheduledTime, studentCaseClock) : new Date(order.scheduledTime).toLocaleString()}</div>}
-                          {canRetryLabGeneration(order, Date.now()) && canWriteOrder(order) && (
+                          {(canRetryLabGeneration(order, Date.now()) || labLookupFailedOrderIds.has(order.id)) && canWriteOrder(order) && (
                             <div className="flex flex-wrap items-center gap-2 text-red-600" title={order.labGenerationError ?? undefined}>
-                              <span>{order.labGenerationStatus === 'failed' ? 'Lab result generation failed — retry needed' : 'Lab results did not finish generating'}</span>
+                              <span>{labLookupFailedOrderIds.has(order.id)
+                                ? 'Could not check existing results — nothing was generated'
+                                : order.labGenerationStatus === 'failed' ? 'Lab result generation failed — retry needed' : 'Lab results did not finish generating'}</span>
                               <Button size="sm" variant="outline" disabled={recoveringLabOrderIds.current.has(order.id)} onClick={() => void retryLabGeneration(order).catch((error) => console.error('Lab retry failed', error))}>
                                 Retry labs
                               </Button>

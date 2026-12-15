@@ -125,7 +125,7 @@ describe('Lab results: a failed lookup of an existing order never generates a du
     expect(labWrites()).toBe(0);
     expect(invoke).not.toHaveBeenCalled();
     expect(api.updateLabGenerationState).not.toHaveBeenCalled();
-    expect(await screen.findByText(/could not check existing results/i)).toBeInTheDocument();
+    expect((await screen.findAllByText(/could not check existing results/i)).length).toBeGreaterThan(0);
     expect(screen.getByRole('button', { name: /retry labs/i })).toBeInTheDocument();
   });
 
@@ -133,7 +133,7 @@ describe('Lab results: a failed lookup of an existing order never generates a du
     api.listLabResultsForOrder.mockImplementation(() => new Promise(() => {}));
     await renderOrders(learnerActive, [failedLab()]);
     await clickRetry();
-    await screen.findByText(/could not check existing results/i, undefined, { timeout: 2000 });
+    await screen.findAllByText(/could not check existing results/i, undefined, { timeout: 2000 });
     expect(labWrites()).toBe(0);
     expect(invoke).not.toHaveBeenCalled();
     expect(api.updateLabGenerationState).not.toHaveBeenCalled();
