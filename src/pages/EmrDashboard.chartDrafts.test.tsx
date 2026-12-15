@@ -3,7 +3,7 @@
 // the next chart is painted; returning to a chart never resurrects its old drafts; same-chart tab switches keep them.
 // A late direct-link resolution never overrides the user's later sidebar choice. Synthetic data only.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect } from 'react';
 import type { ReactNode } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';

@@ -81,6 +81,24 @@ const callGeneratedRpc = (name: string, args: Record<string, unknown>) =>
   (supabase as unknown as { rpc: (rpcName: string, rpcArgs: Record<string, unknown>) => Promise<GeneratedRpcResult> }).rpc(name, args);
 
 const NO_PATIENTS: Patient[] = [];
+// Per-chart UI state empties (module constants: useEpochState needs referentially stable empties).
+const NO_LABS: LabResult[] = [];
+const NO_ORDERS: MedicalOrder[] = [];
+const NO_SECTIONS: CustomOverviewSection[] = [];
+const NO_SECTION_ERRORS: Record<string, string> = {};
+const NO_UPLOADS: Record<string, { uploading: boolean; error?: string }> = {};
+const EMPTY_MED_FORM = { name: '', dose: '', route: '', frequency: '', priority: 'Routine' as 'Routine' | 'STAT' | 'Timed' };
+const EMPTY_IO_FORM: IntakeOutput = { intake: { iv: '', oral: '', other: '' }, output: { urine: '', stool: '', other: '' }, notes: '' };
+const EMPTY_SANDBOX_LAB_FORM = { testName: '', value: '', unit: '', referenceRange: '', status: 'Normal' };
+type BaselineEditForm = { firstName: string; lastName: string; mrn: string; roomNumber: string };
+type RoomMeta = { id?: number; room_number?: string; delivery_note?: string; isObgyn?: boolean };
+const baselineEditFormFor = (patient: Patient | null): BaselineEditForm => ({
+  firstName: patient?.firstName ?? '',
+  lastName: patient?.lastName ?? '',
+  mrn: patient?.mrn ?? '',
+  roomNumber: patient?.room ?? '',
+});
+const defaultBaselineLabTimestamp = (hours: number) => new Date(Date.now() - hours * 60 * 60 * 1000).toISOString().slice(0, 16);
 const ASSIGNMENT_LINK_DENIED_MESSAGE = 'This assignment is not authorized for the requested room and patient.';
 const LEARNER_LINK_DENIED_MESSAGE = 'This patient or room is not authorized for your assignment.';
 
@@ -104,20 +122,20 @@ export default function EmrDashboard() {
   const assignmentId = chartLink.ok ? chartLink.assignmentId ?? undefined : undefined;
   const [selectedPatient, setSelectedPatient] = useEpochState<Patient | null>(chartEpochRef, chartEpoch, null);
   const [patients, setPatients] = useEpochState<Patient[]>(chartEpochRef, chartEpoch, NO_PATIENTS);
-  const [sandboxLabs, setSandboxLabs] = useState<LabResult[]>([]);
-  const [medicationOrders, setMedicationOrders] = useState<MedicalOrder[]>([]);
-  const [labsRefreshToken, setLabsRefreshToken] = useState(0);
-  const [isEditingCustomSections, setIsEditingCustomSections] = useState(false);
-  const [customSectionDraft, setCustomSectionDraft] = useState<CustomOverviewSection[]>([]);
-  const [customSectionErrors, setCustomSectionErrors] = useState<Record<string, string>>({});
-  const [imageUploadState, setImageUploadState] = useState<Record<string, { uploading: boolean; error?: string }>>(
-    {},
+  // The user's explicit sidebar choice in this chart context supersedes any direct-link resolution still pending
+  // (or re-run later) for the same context: the last explicit selection wins. A new link/context = new epoch.
+  const sidebarPickEpochRef = useRef<string | null>(null);
+  const isLinkSuperseded = useCallback(() => sidebarPickEpochRef.current === chartEpochRef.current, [chartEpochRef]);
+  const pickChartFromSidebar = useCallback(
+    (patient: Patient) => {
+      sidebarPickEpochRef.current = chartEpochRef.current;
+      setSelectedPatient(patient);
+    },
+    [chartEpochRef, setSelectedPatient],
   );
-  const [modalContent, setModalContent] = useState<{ type: 'image' | 'text'; content: string; title: string } | null>(null);
-  // Overview vitals + its editor carry the chart isolation key they were created under (same key as the flowsheet).
+  const [labsRefreshToken, setLabsRefreshToken] = useState(0);
+  // Overview vitals carry the chart isolation key they were read under (same key as the flowsheet).
   const [overviewVitalsState, setOverviewVitals] = useState<{ key: string; vital: VitalSigns | null } | null>(null);
-  const [vitalsEditorState, setVitalsEditor] = useState<OverviewVitalsEditor | null>(null);
-  const [vitalsNoticeState, setVitalsNotice] = useState<{ key: string; text: string } | null>(null);
   // The tab the learner clicked (null until they click). What actually shows is resolved below, once Monitoring's availability is known.
   const [userTab, setActiveTab] = useState<string | null>(null);
   const [derivedAssignmentId, setDerivedAssignmentId] = useEpochState<string | undefined>(chartEpochRef, chartEpoch, undefined);
@@ -151,6 +169,30 @@ export default function EmrDashboard() {
     `${chartEpoch}:${selectedPatient?.id ?? 'none'}:${selectedPatient?.roomId ?? 'none'}:${effectiveAssignmentId ?? 'none'}`,
   );
   const { capture: capturePatientRequest, isCurrent: isCurrentPatientRequest } = patientRequest;
+  // Per-chart UI scope: unsaved drafts, added custom sections, edit modes, open dialogs and per-chart reads belong to
+  // exactly one chart identity: chart context (account, role, school scope, link) + patient + room/stage + attempt.
+  // Any change gives a NEW scope (A -> B -> A included), so all of it reads as empty in the same render that shows the
+  // next chart (nothing old is ever painted) and an earlier visit's drafts never come back. The chart body below is
+  // keyed by it too, so tab components (lab/notes/orders/MAR/imaging/vitals forms and their dialogs) remount.
+  // Tab switches are not part of it: same-chart drafts and dialogs survive Overview <-> Labs etc.
+  const chartDraftScope = useChartContextEpoch(
+    JSON.stringify([chartEpoch, selectedPatient?.id ?? null, selectedPatient?.roomId ?? null, effectiveAssignmentId ?? null]),
+  );
+  const { epoch: chartDraftKey, epochRef: chartDraftRef, capture: captureChartDraft, isCurrent: isCurrentChartDraft } = chartDraftScope;
+  const [sandboxLabs, setSandboxLabs] = useEpochState(chartDraftRef, chartDraftKey, NO_LABS);
+  const [medicationOrders, setMedicationOrders] = useEpochState(chartDraftRef, chartDraftKey, NO_ORDERS);
+  const [isEditingCustomSections, setIsEditingCustomSections] = useEpochState(chartDraftRef, chartDraftKey, false);
+  const [customSectionDraft, setCustomSectionDraft] = useEpochState(chartDraftRef, chartDraftKey, NO_SECTIONS);
+  const [customSectionErrors, setCustomSectionErrors] = useEpochState(chartDraftRef, chartDraftKey, NO_SECTION_ERRORS);
+  const [imageUploadState, setImageUploadState] = useEpochState(chartDraftRef, chartDraftKey, NO_UPLOADS);
+  const [modalContent, setModalContent] = useEpochState<{ type: 'image' | 'text'; content: string; title: string } | null>(
+    chartDraftRef,
+    chartDraftKey,
+    null,
+  );
+  // The Overview vitals editor/notice also carry the vitals isolation key they were created under.
+  const [vitalsEditorState, setVitalsEditor] = useEpochState<OverviewVitalsEditor | null>(chartDraftRef, chartDraftKey, null);
+  const [vitalsNoticeState, setVitalsNotice] = useEpochState<{ key: string; text: string } | null>(chartDraftRef, chartDraftKey, null);
   // Chart isolation key for Overview vitals: account + patient + room (stage) + attempt, shared with the flowsheet.
   const accountId = user?.id ?? profile?.id ?? null;
   const vitalsKey = flowsheetIsolationKey({
@@ -170,47 +212,39 @@ export default function EmrDashboard() {
   // Super Admin authoring of one concrete room (no learner attempt); writes go through the audited flowsheet RPCs.
   const overviewVitalsEditable = isSuperAdmin(profile) && typeof selectedPatient?.roomId === 'number' && !effectiveAssignmentId;
   const isCurrentVitals = (requestKey: string, signal: AbortSignal) => !signal.aborted && vitalsKeyRef.current === requestKey;
-  const [showMedModal, setShowMedModal] = useState(false);
-  const [medForm, setMedForm] = useState({
-    name: '',
-    dose: '',
-    route: '',
-    frequency: '',
-    priority: 'Routine' as 'Routine' | 'STAT' | 'Timed',
-  });
-  const [ioModalOpen, setIoModalOpen] = useState(false);
-  const [ioForm, setIoForm] = useState<IntakeOutput>({
-    intake: { iv: '', oral: '', other: '' },
-    output: { urine: '', stool: '', other: '' },
-    notes: '',
-  });
+  const [showMedModal, setShowMedModal] = useEpochState(chartDraftRef, chartDraftKey, false);
+  const [medForm, setMedForm] = useEpochState(chartDraftRef, chartDraftKey, EMPTY_MED_FORM);
+  const [ioModalOpen, setIoModalOpen] = useEpochState(chartDraftRef, chartDraftKey, false);
+  const [ioForm, setIoForm] = useEpochState(chartDraftRef, chartDraftKey, EMPTY_IO_FORM);
   const [imagingRefreshToken, setImagingRefreshToken] = useState(0);
   // Disable sandbox mode - everyone should fetch from database
   // Superadmins see baseline scope, students see baseline + room + assignment scope
   const isSandbox = false;
-  const [sandboxLabForm, setSandboxLabForm] = useState({
-    testName: '',
-    value: '',
-    unit: '',
-    referenceRange: '',
-    status: 'Normal',
-  });
-  const [baselineLabSetId, setBaselineLabSetId] = useState('baseline-set-1');
-  const [baselineRelativeHours, setBaselineRelativeHours] = useState('12');
-  const [baselineLabTimestamp, setBaselineLabTimestamp] = useState(() => new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString().slice(0, 16));
-  const [isSavingSandboxLab, setIsSavingSandboxLab] = useState(false);
-  const [baselineEditForm, setBaselineEditForm] = useState({
-    firstName: '',
-    lastName: '',
-    mrn: '',
-    roomNumber: '',
-  });
-  const [roomMeta, setRoomMeta] = useState<{
-    id?: number;
-    room_number?: string;
-    delivery_note?: string;
-    isObgyn?: boolean;
-  } | null>(null);
+  const [sandboxLabForm, setSandboxLabForm] = useEpochState(chartDraftRef, chartDraftKey, EMPTY_SANDBOX_LAB_FORM);
+  const [baselineLabSetId, setBaselineLabSetId] = useEpochState(chartDraftRef, chartDraftKey, 'baseline-set-1');
+  const [baselineRelativeHours, setBaselineRelativeHours] = useEpochState(chartDraftRef, chartDraftKey, '12');
+  // '' = not edited on this chart: the default (12 h before this chart was opened) is shown and used.
+  const [baselineLabTimestampDraft, setBaselineLabTimestamp] = useEpochState(chartDraftRef, chartDraftKey, '');
+  const baselineDefaultTimestampRef = useRef<{ scope: string; value: string } | null>(null);
+  if (baselineDefaultTimestampRef.current?.scope !== chartDraftKey) {
+    baselineDefaultTimestampRef.current = { scope: chartDraftKey, value: defaultBaselineLabTimestamp(12) };
+  }
+  const baselineLabTimestamp = baselineLabTimestampDraft || baselineDefaultTimestampRef.current.value;
+  const [isSavingSandboxLab, setIsSavingSandboxLab] = useEpochState(chartDraftRef, chartDraftKey, false);
+  const selectedPatientRef = useRef(selectedPatient);
+  selectedPatientRef.current = selectedPatient;
+  // null = not edited on this chart: shows the open chart's own values (never the previous chart's).
+  const [baselineEditFormDraft, setBaselineEditFormDraft] = useEpochState<BaselineEditForm | null>(chartDraftRef, chartDraftKey, null);
+  const baselineEditForm = baselineEditFormDraft ?? baselineEditFormFor(selectedPatient);
+  const setBaselineEditForm = useCallback(
+    (next: BaselineEditForm | ((prev: BaselineEditForm) => BaselineEditForm)) =>
+      setBaselineEditFormDraft((prev) => {
+        const base = prev ?? baselineEditFormFor(selectedPatientRef.current);
+        return typeof next === 'function' ? next(base) : next;
+      }),
+    [setBaselineEditFormDraft],
+  );
+  const [roomMeta, setRoomMeta] = useEpochState<RoomMeta | null>(chartDraftRef, chartDraftKey, null);
   const patientAge = useMemo(() => ageFromDateOfBirth(selectedPatient?.dateOfBirth), [selectedPatient?.dateOfBirth]);
 
   const patientBMI = useMemo(() => {
@@ -338,9 +372,10 @@ export default function EmrDashboard() {
     if (!chartLink.ok || chartLink.assignmentId) return; // rejected above / assignment scope handles it
     const { patientId: patientIdParam, roomId: roomIdParam } = chartLink;
     if (!patientIdParam && roomIdParam === null) return;
+    if (isLinkSuperseded()) return; // the user already picked a chart from the sidebar in this context
     let cancelled = false;
     const token = captureChartContext();
-    const stale = () => cancelled || !isCurrentChartContext(token);
+    const stale = () => cancelled || !isCurrentChartContext(token) || isLinkSuperseded();
     const deny = (message: string) => {
       setSelectedPatient(null);
       setTestAssignmentError(message);
@@ -909,9 +944,11 @@ export default function EmrDashboard() {
 
   const content = selectedPatient ? (
     <div className="medical-grid" style={{ minHeight: showAdminLayout ? 'calc(100vh - 64px)' : undefined }}>
-      <PatientSidebar selectedPatient={selectedPatient} onPatientSelect={setSelectedPatient} patients={patients} />
+      <PatientSidebar key={chartEpoch} selectedPatient={selectedPatient} onPatientSelect={pickChartFromSidebar} patients={patients} />
 
-      <div className="main-content relative">
+      {/* Keyed by the per-chart scope: a chart change remounts the whole chart body (tab components' local drafts,
+          edit modes and dialogs) in the same commit that shows the next chart. */}
+      <div key={chartDraftKey} className="main-content relative" data-chart-draft-scope="">
         {/* Patient Header (sticky inside the scrolling chart column; scrolls away on short viewports, see learnerPatientBanner.ts) */}
         <div
           data-testid="emr-patient-header"
@@ -1417,6 +1454,7 @@ export default function EmrDashboard() {
                             onClick={async () => {
                               if (!selectedPatient || !sandboxLabForm.testName.trim()) return;
                               const labRequest = capturePatientRequest();
+                              const labDraftScope = captureChartDraft();
                               const authoredBaselineTime = datetimeLocalToUtc(baselineLabTimestamp);
                               setIsSavingSandboxLab(true);
                               try {
@@ -1451,7 +1489,7 @@ export default function EmrDashboard() {
                               } catch (err) {
                                 console.error('Failed to add manual lab', err);
                               } finally {
-                                setIsSavingSandboxLab(false);
+                                if (isCurrentChartDraft(labDraftScope)) setIsSavingSandboxLab(false); // never another chart's button
                               }
                             }}
                           >
@@ -1464,6 +1502,7 @@ export default function EmrDashboard() {
                             onClick={async () => {
                               if (!selectedPatient || !sandboxLabForm.testName.trim()) return;
                               const labRequest = capturePatientRequest();
+                              const labDraftScope = captureChartDraft();
                               const authoredBaselineTime = datetimeLocalToUtc(baselineLabTimestamp);
                               setIsSavingSandboxLab(true);
                               try {
@@ -1556,7 +1595,7 @@ export default function EmrDashboard() {
                               } catch (err) {
                                 console.error('Failed to generate AI lab', err);
                               } finally {
-                                setIsSavingSandboxLab(false);
+                                if (isCurrentChartDraft(labDraftScope)) setIsSavingSandboxLab(false); // never another chart's button
                               }
                             }}
                           >
@@ -1776,7 +1815,7 @@ export default function EmrDashboard() {
     </div>
   ) : (
     <div className="medical-grid" style={{ minHeight: showAdminLayout ? 'calc(100vh - 64px)' : undefined }}>
-      <PatientSidebar selectedPatient={selectedPatient} onPatientSelect={setSelectedPatient} patients={patients} />
+      <PatientSidebar key={chartEpoch} selectedPatient={selectedPatient} onPatientSelect={pickChartFromSidebar} patients={patients} />
       <div className="main-content flex items-center justify-center">
         <div className="text-center">
           <User className="h-16 w-16 text-muted-foreground mx-auto mb-4" />
