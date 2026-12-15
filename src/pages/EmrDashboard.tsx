@@ -608,7 +608,7 @@ export default function EmrDashboard() {
       setIsEnsuringAssignment(false);
     };
     void fetchAssignmentForPatient();
-  }, [selectedPatient, user, forceBaseline, assignmentId, isTestUserProfile, profile?.school_id, capturePatientRequest, isCurrentPatientRequest]);
+  }, [selectedPatient, user, forceBaseline, assignmentId, isTestUserProfile, profile?.school_id, capturePatientRequest, isCurrentPatientRequest, setDerivedAssignmentId, setDerivedAssignmentRoomId, setTestAssignmentError]);
 
   const testAssignmentPending = Boolean(
     isTestUserProfile && selectedPatient?.roomId && !effectiveAssignmentId,
