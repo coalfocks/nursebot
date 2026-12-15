@@ -206,7 +206,9 @@ describe('Admin > Patients Read-only label on shared rows', () => {
     expect(within(shared).getByText('L&D 04 A/B/C')).toBeInTheDocument();
     expect(within(shared).queryByRole('button')).toBeNull();
 
+    // Item 17: owned-a is linked by a room (a TEACHING CHART), so it is read-only for everyone but Super Admin.
     const owned = rowFor('Last-owned-a');
-    expect(within(owned).queryByText('Read-only')).toBeNull();
+    if (profile.role === 'super_admin') expect(within(owned).queryByText('Read-only')).toBeNull();
+    else expect(within(owned).getByTestId('teaching-chart-read-only')).toHaveTextContent('Read-only');
   });
 });
