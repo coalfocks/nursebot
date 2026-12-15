@@ -118,7 +118,9 @@ await withContext('tab change inside chart', async (page) => {
   await page.waitForSelector('[data-testid=emr-patient-header]', { timeout: 20000 });
   await sleep(1500);
   let reads = 0;
-  page.on('request', (r) => { if (/\/rest\/v1\/(student_room_assignments|patients|rpc\/admin_list_school_patients)/.test(new URL(r.url()).pathname)) reads += 1; });
+  // Excludes the Orders/Labs room-context read (select=scenario_baseline): per-tab, not a link-scope reload; reachable in the
+  // preview since orders-preview.sql added the rooms prompt-context columns (before, the rooms read failed first).
+  page.on('request', (r) => { const u = new URL(r.url()); if (/\/rest\/v1\/(student_room_assignments|patients|rpc\/admin_list_school_patients)/.test(u.pathname) && u.searchParams.get('select') !== 'scenario_baseline') reads += 1; });
   for (const tab of ['Orders', 'Labs', 'Overview']) { await page.getByRole('tab', { name: new RegExp(tab) }).first().click(); await sleep(500); }
   const s = await state(page);
   check('tab changes keep the chart open without reloading the link scope', isMarker(s.header) && !s.msg && reads === 0, `header="${s.header}" scope/list reads=${reads}`);
