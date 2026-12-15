@@ -5,6 +5,8 @@
 -- isolated p95emr preview DB.
 -- Requires 20261215050000_attempt_orders_write_scope.sql (which requires 20261215020000 and 20261214230000).
 -- Tests: supabase/tests/run-attempt-orders-patient-room-scope.sh (pre/post/rollback/reapply + role matrix + digests).
+-- Evidence (2026-12-15): local 1580-case matrix x4 phases, 74 owner gap cases closed, 0 other cases changed; preview
+-- REST 352 cases pre/post 0 mismatches; browser QA qa 30/30, delay 11/11, drafts 12/12, orders --writes 36/36.
 --
 -- Closes the patient/room gap left by 20261215050000: that guard authorizes a learner/test_user write by the ATTEMPT
 -- (owner + active) only, so the owning learner could insert an order/lab/imaging row on their own attempt carrying a
