@@ -1,3 +1,4 @@
+import { resolveNewPatientCodeStatus } from '../features/emr/lib/codeStatus';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AdminLayout from '../components/admin/AdminLayout';
 import { useAuthStore } from '../stores/authStore';
@@ -115,7 +116,7 @@ export default function AdminPatients() {
       } else {
         const { error: insertError } = await supabase
           .from('patients')
-          .insert([buildPatientCreatePayload(form, schoolIdForCreate)]);
+          .insert([{ ...buildPatientCreatePayload(form, schoolIdForCreate), code_status: resolveNewPatientCodeStatus().codeStatus }]);
         if (insertError) throw insertError;
       }
       setForm(emptyForm());
