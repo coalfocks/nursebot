@@ -512,3 +512,24 @@ describe('Excel scope changes during generation', () => {
     expect(exportButton()).toBeEnabled();
   });
 });
+
+it('keeps excluded test accounts out of report filters until inclusion is enabled', async () => {
+  const simulation = rawAnalyticsRecord(analyticsFixture(9, {
+    studentName: 'Simulation only', studentRole: 'test_user', roomNumber: 'QA-TEST', roomId: 900,
+  }));
+  mocks.fallback = { data: [rows[0], { ...simulation, is_sandbox: false }], error: null };
+  renderAt('/admin/analytics');
+  await waitFor(() => expect(scopeText()).toContain('1 attempt in scope'));
+  expect(screen.queryByRole('option', {name:/Simulation only/})).toBeNull();
+  expect(screen.queryByRole('option', {name:/QA-TEST/})).toBeNull();
+  fireEvent.click(exportButton());
+  await waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(1));
+  expect(mocks.download.mock.calls[0][0].map((x:{id:string}) => x.id)).toEqual([rows[0].id]);
+  fireEvent.click(screen.getByRole('checkbox'));
+  await waitFor(() => expect(scopeText()).toContain('2 attempts in scope'));
+  expect(screen.getByRole('option', {name:/Simulation only/})).toBeVisible();
+  expect(screen.getByRole('option', {name:/QA-TEST/})).toBeVisible();
+  fireEvent.click(exportButton());
+  await waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(2));
+  expect(mocks.download.mock.calls[1][0].map((x:{id:string}) => x.id).sort()).toEqual([rows[0].id, simulation.id].sort());
+});
