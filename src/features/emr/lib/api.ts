@@ -514,13 +514,17 @@ export const emrApi = {
       .eq('id', roomId)
       .maybeSingle();
 
-    if (data?.patient) {
-      const patient = mapPatient(data.patient as Database['public']['Tables']['patients']['Row'], roomId);
-      if (data.room_number) {
-        patient.room = data.room_number;
-      }
+    // A failed join must not substitute an unrelated chart that still points at
+    // this room. Only an explicitly unlinked room can use the legacy lookup.
+    if (error || !data || data.id !== roomId) return null;
+    if (data.patient_id !== null) {
+      const row = data.patient as Database['public']['Tables']['patients']['Row'] | null;
+      if (!data.patient_id || !row || row.id !== data.patient_id || row.deleted_at != null) return null;
+      const patient = mapPatient(row, roomId);
+      if (data.room_number) patient.room = data.room_number;
       return patient;
     }
+    if (data.patient != null) return null;
 
     const { data: legacyData, error: legacyError } = await supabase
       .from('patients')
@@ -528,16 +532,10 @@ export const emrApi = {
       .eq('room_id', roomId)
       .is('deleted_at', null)
       .maybeSingle();
-
-    if ((error && !legacyData) || legacyError) {
-      console.error('Error fetching patient by room', error || legacyError);
+    if (legacyError || !legacyData || !legacyData.id || legacyData.room_id !== roomId || legacyData.deleted_at != null) {
+      return null;
     }
-
-    if (legacyData) {
-      return mapPatient(legacyData, roomId);
-    }
-
-    return null;
+    return mapPatient(legacyData, roomId);
   },
 
   async getMarAssignmentContext(
@@ -740,10 +738,13 @@ export const emrApi = {
       .maybeSingle();
     if (error || !data) return null;
     const row = data as unknown as Omit<EmrRoomScope, 'school_name'> & { school?: { name?: string | null } | null };
-    let patientId = row.patient_id ?? null;
-    if (!patientId) {
-      const { data: legacy } = await supabase.from('patients').select('id').eq('room_id', roomId).is('deleted_at', null).maybeSingle();
-      patientId = (legacy as { id?: string } | null)?.id ?? null;
+    if (row.id !== roomId || (row.patient_id !== null && !row.patient_id)) return null;
+    let patientId = row.patient_id;
+    if (patientId === null) {
+      const { data: legacy, error: legacyError } = await supabase.from('patients')
+        .select('id, room_id').eq('room_id', roomId).is('deleted_at', null).maybeSingle();
+      if (legacyError || (legacy && legacy.room_id !== roomId)) return null;
+      patientId = legacy?.id ?? null;
     }
     return {
       id: row.id,
