@@ -6,25 +6,23 @@ export const normalizeClinicalTag = (value: string) => value.replace(/\s+/g, ' '
 export const clinicalTagKey = (value: string) => normalizeClinicalTag(value).toLowerCase();
 
 export function clinicalTagOptions(rooms: ClinicalRoomTagRelation[]) {
-  const labels = new Map<string, string>();
-  for (const room of rooms) {
-    for (const label of roomClinicalTags(room)) {
-      const key = clinicalTagKey(label);
-      if (!labels.has(key)) labels.set(key, label);
-    }
-  }
-  return Array.from(labels.values()).sort((a, b) => a.localeCompare(b));
+  return distinctClinicalTags(rooms.flatMap(roomClinicalTags)).sort((a, b) => a.localeCompare(b));
 }
 
 export function hasClinicalTag(room: ClinicalRoomTagRelation, key: string) {
   return !key || roomClinicalTags(room).some((label) => clinicalTagKey(label) === key);
 }
 
-export function formatClinicalTags(tags: string[]) {
+// Display only. Preserve the stored labels for edit conflict checks.
+export function distinctClinicalTags(tags: string[]) {
   const labels = new Map<string, string>();
   for (const tag of tags) {
     const key = clinicalTagKey(tag);
     if (key && !labels.has(key)) labels.set(key, normalizeClinicalTag(tag));
   }
-  return [...labels.values()].join(' · ') || null;
+  return [...labels.values()];
+}
+
+export function formatClinicalTags(tags: string[]) {
+  return distinctClinicalTags(tags).join(' · ') || null;
 }

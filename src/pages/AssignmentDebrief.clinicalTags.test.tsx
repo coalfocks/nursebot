@@ -28,7 +28,7 @@ const open = () => render(<MemoryRouter initialEntries={['/assignment/a-1/feedba
 describe('Clinical tags on learner feedback', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    mocks.rpc.mockResolvedValue({ data: ['Pulmonary', 'COPD'], error: null });
+    mocks.rpc.mockResolvedValue({ data: ['Pulmonary', 'COPD', ' pulmonary ', '  '], error: null });
   });
 
   it('includes the saved tags in both completed feedback and the printable sheet', async () => {
@@ -39,6 +39,7 @@ describe('Clinical tags on learner feedback', () => {
     const { container } = open();
     const tagLists = await screen.findAllByRole('list', { name: 'Clinical tags' });
     expect(tagLists).toHaveLength(2);
+    for (const list of tagLists) expect(within(list).getAllByRole('listitem')).toHaveLength(2);
     for (const list of tagLists) expect(within(list).getByText('COPD')).toBeInTheDocument();
     expect(container.querySelector('#feedback-print-sheet')).toHaveTextContent('Pulmonary');
     expect(screen.getAllByText('3/5')).toHaveLength(2);

@@ -23,7 +23,7 @@ import { downloadText, eventContent, eventLabel, formatEvidenceTime, manifestToC
 import { getMissingAssignmentRows, type PendingAssignmentCreate } from '../lib/assignmentCreation';
 import { FeedbackSheet, feedbackSheetStyles, mapFeedbackSheet, renderFeedbackSheetHtml } from '../lib/feedbackSheet';
 import type { FeedbackSheetAssignment } from '../lib/feedbackSheet';
-import { clinicalTagKey, clinicalTagOptions, hasClinicalTag, roomClinicalTags, type ClinicalRoomTagRelation } from '../lib/clinicalRoomTags';
+import { clinicalTagKey, clinicalTagOptions, formatClinicalTags, hasClinicalTag, roomClinicalTags, type ClinicalRoomTagRelation } from '../lib/clinicalRoomTags';
 import ClinicalTopicFilter from '../components/admin/ClinicalTopicFilter';
 
 type Assignment = Database['public']['Tables']['student_room_assignments']['Row'] & {
@@ -1110,8 +1110,9 @@ export default function AssignmentManager() {
   const filteredAssignableRooms = assignableRooms.filter((room) =>
     (!roomSpecialty || roomSpecialtyNames(room).includes(roomSpecialty)) && hasClinicalTag(room, roomClinicalTag),
   );
-  const addableRoomIds = filteredAssignableRooms
-    .filter(validateRoomOrdersConfig)
+  const configuredRooms = filteredAssignableRooms.filter(validateRoomOrdersConfig);
+  const missingOrders = filteredAssignableRooms.length - configuredRooms.length;
+  const addableRoomIds = configuredRooms
     .map(room => String(room.id))
     .filter(id => !selectedRooms.includes(id));
   const normalizedBulkSpecialty = specialtyKey(bulkTargetSpecialty);
@@ -1865,6 +1866,12 @@ export default function AssignmentManager() {
                     <div className="mt-2 grid gap-4 md:grid-cols-2">
                       <div>
                         <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Available Rooms</p>
+                        {missingOrders > 0 && (
+                          <p role="status" className="mt-1 text-xs text-amber-800">
+                            {missingOrders === 1 ? '1 case needs orders' : `${missingOrders} cases need orders`} before assignment.
+                            {' '}Bulk selection skips {missingOrders === 1 ? 'this case' : 'these cases'}.
+                          </p>
+                        )}
                         <div className="mt-2 max-h-56 overflow-y-auto border border-gray-200 rounded-md">
                           {classEligibility.status === 'loading' && (
                             <div className="px-4 py-3 text-sm text-gray-500" role="status">Loading eligible cases…</div>
@@ -1881,6 +1888,7 @@ export default function AssignmentManager() {
                           {filteredAssignableRooms.map(room => {
                             const roomId = room.id.toString();
                             const hasOrdersConfig = validateRoomOrdersConfig(room);
+                            const tags = formatClinicalTags(roomClinicalTags(room));
                             const isSelected = selectedRooms.includes(roomId);
                             return (
                               <button
@@ -1898,8 +1906,8 @@ export default function AssignmentManager() {
                                   {room.difficulty_level && ` • ${room.difficulty_level}`}
                                   {!hasOrdersConfig && ' • No orders configured'}
                                 </div>
-                                {roomClinicalTags(room).length > 0 && (
-                                  <p className="mt-1 text-xs text-teal-800">{roomClinicalTags(room).join(' · ')}</p>
+                                {tags && (
+                                  <p className="mt-1 text-xs text-teal-800">{tags}</p>
                                 )}
                               </button>
                             );

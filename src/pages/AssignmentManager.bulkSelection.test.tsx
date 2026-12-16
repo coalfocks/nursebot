@@ -52,7 +52,7 @@ vi.mock('../lib/supabase', () => {
     { id: 3, room_number: 'IM-3', specialty_id: 'im' },
     { id: 4, room_number: 'DUAL-4', specialty_id: 'im', specialty_ids: ['im', 'ob'], orders_config: config },
     { id: 5, room_number: 'ARCHIVED-5', specialty_id: 'im', is_active: false, orders_config: config },
-    { id: 6, room_number: 'EM-6', specialty_id: 'em', orders_config: config, room_clinical_tags: { labels: ['cardiology', 'Pulmonary'] } },
+    { id: 6, room_number: 'EM-6', specialty_id: 'em', orders_config: config, room_clinical_tags: { labels: ['cardiology', 'Pulmonary', ' pulmonary ', ' '] } },
     { id: 7, room_number: 'OTHER-SCHOOL', specialty_id: 'im', orders_config: config,
       school_id: 'other-school', available_school_ids: ['other-school'] },
     { id: 8, room_number: 'SHARED', specialty_id: 'psych', orders_config: config,
@@ -459,4 +459,17 @@ it('stops the cohort after the in-flight batch if the admin leaves the page', as
   await waitFor(() => expect(data.afterWrite).toBeUndefined());
   expect(data.writeSizes).toEqual([100]);
   expect(localStorage.getItem('assignment-create-pending:super-admin-fixture:qa-school')).toBeTruthy();
+});
+
+it('explains skipped cases in bulk selection and clears the count when filters change', async () => {
+  const { user, dialog } = await openAssignmentDialog();
+  const specialty = dialog.getByRole('combobox', { name: 'Filter cases by specialty' });
+  await user.selectOptions(specialty, 'Internal Medicine');
+  expect(dialog.getByText(/1 case needs orders/)).toBeVisible();
+  await user.click(dialog.getByRole('button', { name: 'Select all matching cases' }));
+  expect(dialog.getByText('Select Rooms (2 selected)')).toBeVisible();
+  await user.selectOptions(specialty, 'Emergency Medicine');
+  expect(dialog.queryByText(/needs orders/)).toBeNull();
+  expect(dialog.getByText('cardiology · Pulmonary')).toBeVisible();
+  expect(data.rows).toHaveLength(0);
 });
