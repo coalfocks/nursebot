@@ -743,3 +743,63 @@ describe('Return to a reviewed learner attempt', () => {
     expect(mocks.signals).toHaveLength(2);
   });
 });
+
+describe('Repeated learner attempts', () => {
+  const attempt = (id: string, completedAt: string | null, overrides = {}) =>
+    rawAnalyticsRecord(analyticsFixture(0, { id, completedAt, ...overrides }));
+  async function showAttempts(data: ReturnType<typeof attempt>[]) {
+    mocks.fallback = { data, error: null };
+    renderAt('/admin/analytics');
+    fireEvent.click(await screen.findByRole('button', { name: /Learner attempts and evidence/ }));
+    return within(screen.getByRole('table', { name: 'Learner attempts' }));
+  }
+
+  it('lets faculty choose a repeated case by UTC completion time and opens the corresponding review', async () => {
+    const table = await showAttempts([
+      attempt('one', '2026-10-01T20:35:12-07:00'),
+      attempt('two', '2026-10-02T07:20:00Z'),
+      rawAnalyticsRecord(analyticsFixture(2, { completedAt: '2026-10-03T19:00:00Z' })),
+    ]);
+    expect(table.getByText(/Completed 2026-10-02 03:35 UTC/)).toBeVisible();
+    expect(table.queryByText(/2026-10-03/)).toBeNull();
+    const second = table.getByRole('row', { name: /Completed 2026-10-02 07:20 UTC/ });
+    fireEvent.click(within(second).getByRole('button', { name: 'Open saved feedback' }));
+    expect(await screen.findByText('Reviewing two (feedback)')).toBeVisible();
+  });
+
+  it('distinguishes same-minute safety flags and feedback reviews even when the first ID characters match', async () => {
+    const repeated = { feedbackStatus: 'pending', safetyResult: { level: 'critical' } };
+    const table = await showAttempts([
+      attempt('shared-prefix-abc123', '2026-10-01T19:01:03Z', repeated),
+      attempt('shared-prefix-def456', '2026-10-01T19:01:45Z', repeated),
+    ]);
+    for (const ending of ['abc123', 'def456']) {
+      const match = new RegExp('19:01 UTC.*' + ending);
+      expect(table.getByText(match)).toBeVisible();
+      expect(screen.getByRole('button', { name: new RegExp('Feedback pending.*' + ending) })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: match })).toBeInTheDocument();
+    }
+  });
+
+  it('never invents a completion date for missing or invalid history, even with colliding ID suffixes', async () => {
+    const table = await showAttempts([
+      attempt('first-aaaaaa', null, { createdAt: null }),
+      attempt('second-aaaaaa', 'bad date', { createdAt: null }),
+      attempt('third', null, { createdAt: '2026-10-04', status: 'assigned' }),
+    ]);
+    expect(table.getByText(/first-aaaaaa/)).toBeVisible();
+    expect(table.getByText(/second-aaaaaa/)).toBeVisible();
+    expect(table.getByText('Assigned 2026-10-04')).toBeVisible();
+    expect(table.queryByText(/Completed 2026/)).toBeNull();
+  });
+});
+
+
+it('shows the same distinct clinical labels in an attempt as in the workbook', async () => {
+  const tags = [' Pulmonary ', 'Simulation', ' pulmonary ', '  '];
+  mocks.fallback = { data: [{ ...rows[0], room: { ...rows[0].room, room_clinical_tags: { labels: tags } } }], error: null };
+  renderAt('/admin/analytics');
+  fireEvent.click(await screen.findByRole('button', { name: /Learner attempts and evidence/ }));
+  const table = screen.getByRole('table', { name: 'Learner attempts' });
+  expect(within(table).getByText('Pulmonary · Simulation')).toBeVisible();
+});

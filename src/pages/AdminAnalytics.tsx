@@ -1,5 +1,5 @@
 import './AnalyticsAttempts.css';
-import { clinicalTagKey } from '../lib/clinicalRoomTags';
+import { clinicalTagKey, formatClinicalTags } from '../lib/clinicalRoomTags';
 import { outcomeKeys, reviewCounts, reviewKeys, reviewLabels, type ReviewFocus } from '../lib/analyticsReview';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Download, ExternalLink, FileText, Loader2, RefreshCw } from 'lucide-react';
@@ -11,11 +11,50 @@ import { hasAdminAccess, isSuperAdmin } from '../lib/roles';
 import { supabase } from '../lib/supabase';
 import { CASE_START_UNAVAILABLE_NOTICE, describeAnalyticsLoadError } from '../lib/analyticsQuery';
 import { dedupeByAssignmentId, fetchAnalyticsAttempts, mapAnalyticsRecord, specialtyIdsFor, type AnalyticsFetchClient } from '../lib/analyticsFetch';
-import { unscoredFeedbackReason, analyticsSpecialtyNames, normalizeThemeMinimum, THEME_MINIMUM_OPTIONS, buildLearnerOverview, safetyFlagFor, computeDashboardMetrics, computeGroupedAnalytics, extractRecurringBehaviorThemes, extractRubricComponentThemes, isAssessed, isEvaluated, type AnalyticsRow } from '../lib/analyticsMetrics';
+import { analyticsDay, unscoredFeedbackReason, analyticsSpecialtyNames, normalizeThemeMinimum, THEME_MINIMUM_OPTIONS, buildLearnerOverview, safetyFlagFor, computeDashboardMetrics, computeGroupedAnalytics, extractRecurringBehaviorThemes, extractRubricComponentThemes, isAssessed, isEvaluated, type AnalyticsRow } from '../lib/analyticsMetrics';
 import { ANALYTICS_PATH, ANALYTICS_STATUSES, buildAttemptReviewPath, DEFAULT_ANALYTICS_SCOPE, describeAnalyticsScope, effectiveFromDate, effectiveToDate, filterAnalyticsRows, formatScopeDescription, matchesAnalyticsSpecialty, parseAnalyticsScope, serializeAnalyticsScope, TIME_SCOPE_LABELS, TIME_SCOPES, type AnalyticsScope, type AttemptReviewPanel } from '../lib/analyticsScope';
 
 import { downloadAnalyticsWorkbook } from '../lib/analyticsExport';
 import { ActivityTrend, CaseTiming, DomainPerformance, LearnerSummary, PagedRows, RecurringBehaviorThemesPanel, RubricComponentThemes, SafetyReview } from '../components/admin/AnalyticsPanels';
+
+// A learner can repeat a room. Use the full authorized list so pagination and
+// narrowing filters don't change which date or ID a reviewer uses to find it.
+function repeatLabels(rows: AnalyticsRow[]) {
+  const groups = new Map<string, AnalyticsRow[]>();
+  for (const row of rows) {
+    const key = JSON.stringify([row.studentName, row.roomNumber]);
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+
+  const labels = new Map<string, string>();
+  for (const group of groups.values()) {
+    if (group.length === 1) continue;
+    const byTime = new Map<string, string[]>();
+    for (const row of group) {
+      const label = attemptDate('Completed', row.status === 'completed' ? row.completedAt : null)
+        ?? attemptDate('Assigned', row.createdAt) ?? 'Date unavailable';
+      const ids = byTime.get(label);
+      if (ids) ids.push(row.id);
+      else byTime.set(label, [row.id]);
+    }
+    for (const [label, ids] of byTime) {
+      const short = new Set(ids.map(id => id.slice(-6))).size === ids.length;
+      for (const id of ids) labels.set(id, ids.length === 1 ? label : `${label} · #${short ? id.slice(-6) : id}`);
+    }
+  }
+  return labels;
+}
+
+function attemptDate(event: string, raw: string | null) {
+  const day = analyticsDay(raw);
+  if (!day || !raw) return null;
+  const value = raw.trim();
+  if (value.length === 10) return `${event} ${day}`;
+  const stamp = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : value + 'Z';
+  return `${event} ${day} ${new Date(stamp).toISOString().slice(11, 16)} UTC`;
+}
 
 const pct = (value: number | null) => value == null ? '—' : `${value}%`;
 
@@ -57,6 +96,7 @@ export default function AdminAnalytics() {
   const loadKey = JSON.stringify([userId, profile?.role, scopedSchoolId, scope.includeTest, reloadKey]);
   const load: LoadState = snapshot.key === loadKey ? snapshot.load : { status: 'loading' };
   const rows = load.status === 'ready' ? load.rows : EMPTY_ANALYTICS_ROWS;
+  const attemptLabels = useMemo(() => repeatLabels(rows), [rows]);
   const caseStartUnavailable = load.status === 'ready' && load.caseStartUnavailable;
   const updateScope = (patch: Partial<AnalyticsScope>) => {
     const next = { ...scope, ...patch };
@@ -380,13 +420,15 @@ export default function AdminAnalytics() {
           {metrics.completedAssignments > 0 && <OutcomeChart counts={counts} completed={metrics.completedAssignments}
             focus={scope.focus} select={focus => updateScope({focus})} />}
         </section>
-        <SafetyReview rows={filteredRows} onOpen={(id) => openAttempt(id, 'evidence')} />
+        <SafetyReview labels={attemptLabels} rows={filteredRows} onOpen={(id) => openAttempt(id, 'evidence')} />
         <section id="analytics-feedback-review" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="font-semibold text-slate-900">Feedback processing review ({reviewQueue.length})</h2>
           <p className="mt-1 text-xs text-slate-600">Open a completed attempt to check its saved feedback status.</p>
           <div className="mt-3">
             {reviewQueue.length ? <PagedRows rows={reviewQueue} label="feedback reviews" pageSize={6}>{(reviews) => <ul className="space-y-2">
-              {reviews.map((row) => <li key={row.id}><button type="button" onClick={() => openAttempt(row.id, 'feedback')} className="block w-full rounded border p-3 text-left text-sm text-blue-700">{row.studentName} · Room {row.roomNumber} · Feedback {row.feedbackStatus ?? 'missing'}</button></li>)}
+              {reviews.map((row) => <li key={row.id}><button type="button" onClick={() => openAttempt(row.id, 'feedback')} className="block w-full rounded border p-3 text-left text-sm text-blue-700">{row.studentName} · Room {row.roomNumber} · Feedback {row.feedbackStatus ?? 'missing'}
+                {attemptLabels.has(row.id) && <span className="block text-xs text-slate-600">{attemptLabels.get(row.id)}</span>}
+              </button></li>)}
             </ul>}</PagedRows> : <p className="text-sm text-slate-600">No completed attempts currently need feedback review.</p>}
           </div>
         </section>
@@ -410,7 +452,7 @@ export default function AdminAnalytics() {
             </Panel>
         <GroupedTable rows={filteredRows} groupBy="specialty" />
         {superAdmin && <GroupedTable rows={filteredRows} groupBy="school" />}</div></details>
-        <details id="analytics-learner-attempts" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5"><summary className="cursor-pointer font-semibold text-slate-900">Learner attempts and evidence links ({filteredRows.length})</summary><div className="mt-3"><p className="mb-4 text-xs text-slate-500">These are the same attempts the Download Excel button exports.</p><PagedRows rows={filteredRows} label="learner attempts" pageSize={25} initialIndex={returnIndex}>{(page) => <LearnerTable rows={page} onOpen={openAttempt} returnedId={filteredRows[returnIndex]?.id} returnedRow={returnedRow} />}</PagedRows></div></details>
+        <details id="analytics-learner-attempts" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5"><summary className="cursor-pointer font-semibold text-slate-900">Learner attempts and evidence links ({filteredRows.length})</summary><div className="mt-3"><p className="mb-4 text-xs text-slate-500">These are the same attempts the Download Excel button exports.</p><PagedRows rows={filteredRows} label="learner attempts" pageSize={25} initialIndex={returnIndex}>{(page) => <LearnerTable labels={attemptLabels} rows={page} onOpen={openAttempt} returnedId={filteredRows[returnIndex]?.id} returnedRow={returnedRow} />}</PagedRows></div></details>
       </>}
       <p className="text-xs text-slate-600">These results describe simulation performance. They do not certify clinical competence. Completion and performance exclude cancelled assignments. Missing scores are excluded from averages.</p>
     </div>
@@ -452,7 +494,7 @@ function FeedbackLabel({ row }: { row: AnalyticsRow }) {
   }
   return reason ? <span>Not scored · {reason}</span> : <>{row.feedbackStatus ?? 'missing'}</>;
 }
-function LearnerTable({ rows, onOpen, returnedId, returnedRow }: { returnedId?: string; returnedRow: React.Ref<HTMLTableRowElement>; rows: AnalyticsRow[]; onOpen: (attemptId: string, panel?: AttemptReviewPanel) => void }) {
+function LearnerTable({ rows, labels, onOpen, returnedId, returnedRow }: { labels: ReadonlyMap<string, string>; returnedId?: string; returnedRow: React.Ref<HTMLTableRowElement>; rows: AnalyticsRow[]; onOpen: (attemptId: string, panel?: AttemptReviewPanel) => void }) {
   const headings = ['Learner', 'Case', 'Status', 'Feedback', 'Communication', 'Clinical reasoning', 'Review'];
   const score = (value: number | null) => value == null ? '—' : `${value}/5`;
   return <div className="analytics-attempts">
@@ -464,9 +506,11 @@ function LearnerTable({ rows, onOpen, returnedId, returnedRow }: { returnedId?: 
         {rows.map(row => <tr role="row" key={row.id} ref={row.id === returnedId ? returnedRow : undefined}
           tabIndex={row.id === returnedId ? -1 : undefined}
           className="border-b border-slate-200 last:border-0 focus:bg-blue-50 focus:outline focus:outline-2 focus:outline-blue-600">
-          <td role="cell" className="font-semibold">{row.studentName}</td>
+          <td role="cell" className="font-semibold">{row.studentName}
+            {labels.has(row.id) && <span className="block text-xs font-normal text-slate-600">{labels.get(row.id)}</span>}
+          </td>
           <td role="cell">Room {row.roomNumber}<span className="block text-xs text-slate-500">{row.specialty}</span>
-            {!!row.clinicalTags?.length && <span className="block text-xs text-teal-800">{row.clinicalTags.join(' · ')}</span>}
+            {!!row.clinicalTags?.length && <span className="block text-xs text-teal-800">{formatClinicalTags(row.clinicalTags)}</span>}
           </td>
           <td role="cell"><span className="mobile-label" aria-hidden="true">Status</span>{row.status?.replace(/_/g, ' ') ?? 'unknown'}</td>
           <td role="cell"><span className="mobile-label" aria-hidden="true">Feedback</span><FeedbackLabel row={row} /></td>

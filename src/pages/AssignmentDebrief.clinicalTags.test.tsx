@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import AssignmentDebrief from './AssignmentDebrief';
 
@@ -83,7 +83,8 @@ describe('Clinical tags on learner feedback', () => {
     open();
     expect(await screen.findAllByText('3/5')).toHaveLength(2);
     expect(screen.getAllByText('Preserved saved assessment.')).toHaveLength(2);
-    expect(screen.getByRole('button', { name: 'Print feedback' })).toBeEnabled();
+    // The review can render before the optional tag request settles.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Print feedback' })).toBeEnabled());
   });
 
   it('keeps an unscored no-activity attempt free of diagnosis tags', async () => {

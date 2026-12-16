@@ -1,4 +1,4 @@
-import { clinicalTagKey, normalizeClinicalTag } from './clinicalRoomTags';
+import { formatClinicalTags } from './clinicalRoomTags';
 import { reviewCounts, reviewKeys, reviewLabels } from './analyticsReview';
 import type { SheetData } from 'write-excel-file/browser';
 import { analyticsFilterDate, buildAttemptReviewPath } from './analyticsScope';
@@ -110,14 +110,6 @@ export async function buildAnalyticsXlsx(rows: AnalyticsRow[], origin: string, s
   const reviews = new Map(rows.map(row => [row.id, row]));
   const destinations = new Map<string, string>();
   const includeClinicalTags = rows.some(row => row.clinicalTags?.length);
-  const currentTags = (tags: string[]) => {
-    const labels = new Map<string, string>();
-    for (const tag of tags) {
-      const key = clinicalTagKey(tag);
-      if (key && !labels.has(key)) labels.set(key, normalizeClinicalTag(tag));
-    }
-    return [...labels.values()].join(' · ') || null;
-  };
   for (const row of reviews.values()) {
     destinations.set(origin + buildAttemptReviewPath(row.id, 'evidence', returnTo), 'Open evidence');
     if (isAssessed(row)) destinations.set(origin + buildAttemptReviewPath(row.id, 'feedback', returnTo), 'Review feedback');
@@ -137,7 +129,7 @@ export async function buildAnalyticsXlsx(rows: AnalyticsRow[], origin: string, s
         const record = reviews.get(String(values[0]));
         values.push(!index ? 'Evaluation link' : record && isAssessed(record)
           ? origin + buildAttemptReviewPath(record.id, 'feedback', returnTo) : null);
-        if (includeClinicalTags) values.push(index ? currentTags(record?.clinicalTags ?? []) : 'Current clinical tags');
+        if (includeClinicalTags) values.push(index ? formatClinicalTags(record?.clinicalTags ?? []) : 'Current clinical tags');
         // Append after all legacy columns so existing Excel formulas and review links stay in place.
         if (!index) values.push('Filter date (UTC)', 'Date source', 'Domain averages');
         else if (record) {

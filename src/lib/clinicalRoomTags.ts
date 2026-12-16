@@ -19,3 +19,12 @@ export function clinicalTagOptions(rooms: ClinicalRoomTagRelation[]) {
 export function hasClinicalTag(room: ClinicalRoomTagRelation, key: string) {
   return !key || roomClinicalTags(room).some((label) => clinicalTagKey(label) === key);
 }
+
+export function formatClinicalTags(tags: string[]) {
+  const labels = new Map<string, string>();
+  for (const tag of tags) {
+    const key = clinicalTagKey(tag);
+    if (key && !labels.has(key)) labels.set(key, normalizeClinicalTag(tag));
+  }
+  return [...labels.values()].join(' · ') || null;
+}
