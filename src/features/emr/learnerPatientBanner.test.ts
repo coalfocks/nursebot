@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import fs from 'node:fs';
-import path from 'node:path';
 import postcss from 'postcss';
 import tailwindcss from 'tailwindcss';
 import { LEARNER_PATIENT_BANNER_CLASS, SHORT_VIEWPORT_MAX_HEIGHT_PX } from './learnerPatientBanner';
@@ -27,8 +25,5 @@ describe('learner patient banner on short viewports', () => {
     // only the height query: width-only short screens are not affected
     expect(out).not.toMatch(/@media ?\(max-width/);
   });
-  it('the learner EMR page uses it for the patient banner (admin layout unchanged)', () => {
-    const src = fs.readFileSync(path.resolve(__dirname, '../../pages/EmrDashboard.tsx'), 'utf8');
-    expect(src).toMatch(/data-testid="emr-patient-header"\s+className=\{showAdminLayout \? 'bg-card border-b border-border p-6' : LEARNER_PATIENT_BANNER_CLASS\}/);
-  });
+  // Rendered header coverage lives in EmrDashboard.learnerStages and EmrDashboard.roomLinks.
 });

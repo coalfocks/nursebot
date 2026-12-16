@@ -76,6 +76,7 @@ export default function AdminSidebar({ collapsed: collapsedProp, onToggle }: Adm
         <button
           type="button"
           onClick={handleToggle}
+          aria-label={collapsed ? "Expand navigation" : "Collapse navigation"}
           className="flex h-8 w-8 items-center justify-center rounded-md border border-transparent text-slate-500 hover:border-slate-200 hover:bg-slate-100"
         >
           {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
@@ -87,6 +88,7 @@ export default function AdminSidebar({ collapsed: collapsedProp, onToggle }: Adm
             <li key={item.to}>
               <NavLink
                 to={item.to}
+                aria-label={item.label}
                 className={({ isActive }) =>
                   classNames(
                     'flex items-center rounded-lg px-3 py-2 text-sm font-medium transition-colors',

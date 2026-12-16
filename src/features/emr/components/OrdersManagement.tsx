@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import './orderRows.css';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
 import { Button } from './ui/Button';
 import { Badge } from './ui/Badge';
@@ -914,25 +915,25 @@ export function OrdersManagement({
         <TableBody>
           {orderList.map((order) => (
             <TableRow key={order.id}>
-              <TableCell className="font-medium">{order.orderName}</TableCell>
-              <TableCell>
+              <TableCell data-label="Order" className="font-medium">{order.orderName}</TableCell>
+              <TableCell data-label="Details">
                 <div className="text-sm">
                   {order.dose && <div>Dose: {order.dose}</div>}
                   {order.frequency && <div>Frequency: {order.frequency}</div>}
                   {order.route && <div>Route: {order.route}</div>}
-                  {order.instructions && <div>Notes: {order.instructions}</div>}
+                  {order.instructions && <div className="whitespace-pre-wrap">Notes: {order.instructions}</div>}
                 </div>
               </TableCell>
-              <TableCell>
+              <TableCell data-label="Priority">
                 <Badge variant={getPriorityColor(order.priority)}>{order.priority}</Badge>
               </TableCell>
-              <TableCell>
+              <TableCell data-label="Status">
                 <div className="flex items-center gap-2">
                   {getStatusIcon(order.status)}
                   <Badge variant={getStatusColor(order.status)}>{order.status}</Badge>
                 </div>
               </TableCell>
-              <TableCell>
+              <TableCell data-label="Ordered By">
                 <div className="text-sm">
                   <div className="flex items-center gap-1">
                     <User className="h-3 w-3" />
@@ -948,15 +949,15 @@ export function OrdersManagement({
   );
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="emr-orders space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-2xl font-bold">Medical Orders</h2>
           <p className="text-muted-foreground">
             {countsLabel}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" disabled={!canWriteOrders} title={canWriteOrders ? undefined : readOnlyMessage ?? undefined} onClick={() => void handlePlaceIvOrder()}>
             Place IV order
           </Button>
@@ -1002,7 +1003,7 @@ export function OrdersManagement({
       )}
 
       <Tabs value={selectedCategory} onValueChange={(value) => setSelectedCategory(value as typeof selectedCategory)}>
-        <TabsList className="grid w-full grid-cols-5">
+        <TabsList className="flex h-auto w-full flex-wrap">
           <TabsTrigger value="all">All</TabsTrigger>
           <TabsTrigger value="Lab">Labs</TabsTrigger>
           <TabsTrigger value="Medication">Meds</TabsTrigger>
@@ -1063,16 +1064,16 @@ export function OrdersManagement({
                 <TableBody>
                   {activeOrders.map((order) => (
                     <TableRow key={order.id}>
-                      <TableCell className="font-medium">{order.orderName}</TableCell>
-                      <TableCell>
+                      <TableCell data-label="Order" className="font-medium">{order.orderName}</TableCell>
+                      <TableCell data-label="Category">
                         <Badge variant="outline">{order.category}</Badge>
                       </TableCell>
-                      <TableCell>
+                      <TableCell data-label="Details">
                         <div className="text-sm">
                           {order.dose && <div>Dose: {order.dose}</div>}
                           {order.frequency && <div>Frequency: {order.frequency}</div>}
                           {order.route && <div>Route: {order.route}</div>}
-                          {order.instructions && <div>Notes: {order.instructions}</div>}
+                          {order.instructions && <div className="whitespace-pre-wrap">Notes: {order.instructions}</div>}
                           <div>Ordered: {studentView ? formatStudentRelativeTime(order.orderTime, studentCaseClock) : (order.orderTime ? new Date(order.orderTime).toLocaleString() : 'Not recorded')}</div>
                           {order.scheduledTime && <div>Scheduled: {studentView ? formatStudentRelativeTime(order.scheduledTime, studentCaseClock) : new Date(order.scheduledTime).toLocaleString()}</div>}
                           {(canRetryLabGeneration(order, Date.now()) || labLookupFailedOrderIds.has(order.id) || labStatusUnconfirmedOrderIds.has(order.id)) && canWriteOrder(order) && (
@@ -1089,16 +1090,16 @@ export function OrdersManagement({
                           )}
                         </div>
                       </TableCell>
-                      <TableCell>
+                      <TableCell data-label="Priority">
                         <Badge variant={getPriorityColor(order.priority)}>{order.priority}</Badge>
                       </TableCell>
-                      <TableCell>
+                      <TableCell data-label="Status">
                         <div className="flex items-center gap-2">
                           {getStatusIcon(order.status)}
                           <Badge variant={getStatusColor(order.status)}>{order.status}</Badge>
                         </div>
                       </TableCell>
-                      <TableCell>
+                      <TableCell data-label="Ordered By">
                         <div className="text-sm">
                           <div className="flex items-center gap-1">
                             <User className="h-3 w-3" />
@@ -1106,8 +1107,8 @@ export function OrdersManagement({
                           </div>
                         </div>
                       </TableCell>
-                      <TableCell>
-                        {canWriteOrder(order) && <div className="flex gap-1">
+                      <TableCell data-label="Actions">
+                        {canWriteOrder(order) && <div className="flex flex-wrap gap-1">
                           <Button
                             size="sm"
                             variant="outline"
@@ -1124,10 +1125,10 @@ export function OrdersManagement({
                           </Button>
                           {canEditOrders && order.category === 'Medication' && (
                             <>
-                              <Button size="sm" variant="outline" onClick={() => startEdit(order)}>
+                              <Button size="sm" variant="outline" aria-label="Edit order" onClick={() => startEdit(order)}>
                                 <Pencil className="h-4 w-4" />
                               </Button>
-                              <Button size="sm" variant="ghost" onClick={() => handleDelete(order.id)}>
+                              <Button size="sm" variant="ghost" aria-label="Delete order" onClick={() => handleDelete(order.id)}>
                                 <Trash className="h-4 w-4 text-red-600" />
                               </Button>
                             </>

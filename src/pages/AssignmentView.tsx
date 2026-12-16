@@ -62,7 +62,6 @@ export default function AssignmentView() {
           filter: `id=eq.${assignmentId}`,
         },
         (payload) => {
-          console.log('Assignment updated:', payload);
           if (payload.new) {
             // Same freshness / attempt / owner checks as the fallback read: a delayed or mismatched event is ignored,
             // a genuinely newer one (including a retry) is applied.
@@ -124,7 +123,6 @@ export default function AssignmentView() {
         room: roomWithSpecialties,
       };
 
-      console.log('Fetched assignment data:', assignmentWithSpecialties);
       setAssignment(assignmentWithSpecialties);
 
       // If status is 'assigned', update it to 'in_progress'
@@ -271,7 +269,7 @@ export default function AssignmentView() {
       <CasePatientBanner
         roomNumber={assignment.room.room_number}
         statusBadge={getStatusBadge(assignment.status)}
-        caseContext={caseContext}
+        caseContext={assignment.id === assignmentId && assignment.status === 'completed' ? caseContext : undefined}
         patient={casePatient}
         compact={compactViewport}
         onBack={() => navigate('/assignments')}

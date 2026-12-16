@@ -30,8 +30,8 @@ vi.mock('../stores/authStore', () => ({ useAuthStore: () => stableAuth }));
 vi.mock('../components/Navbar', () => ({ default: () => null }));
 vi.mock('../components/ChatInterface', () => ({ ChatInterface: () => <div data-testid="chat" /> }));
 vi.mock('../components/ConsultantPortal', () => ({ ConsultantPortal: () => null }));
-vi.mock('../components/CasePatientBanner', () => ({ CasePatientBanner: ({ statusBadge }: { statusBadge?: unknown }) => <div data-testid="status-badge">{statusBadge as never}</div> }));
-vi.mock('../lib/roomHelpers', () => ({ fetchSpecialtiesForRoom: async () => [] }));
+vi.mock('../components/CasePatientBanner', () => ({ CasePatientBanner: ({ statusBadge, caseContext }: { statusBadge?: unknown; caseContext?: string }) => <div data-testid="status-badge" data-context={caseContext}>{statusBadge as never}</div> }));
+vi.mock('../lib/roomHelpers', () => ({ fetchSpecialtiesForRoom: async () => [{ name: 'Pediatrics' }] }));
 vi.mock('../lib/feedbackService', () => ({ generateFeedback: vi.fn(async () => { calls.push({ table: '-', op: 'generateFeedback' }); }) }));
 
 import AssignmentView from './AssignmentView';
@@ -44,6 +44,17 @@ const setVisibility = (state: 'visible' | 'hidden') => { Object.defineProperty(d
 describe('AssignmentView: missed realtime update while feedback is generating', () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-12T10:00:00Z')); calls.length = 0; channelHandlers = []; ownRow = base(); setVisibility('visible'); vi.spyOn(console, 'log').mockImplementation(() => {}); });
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it.each(['in_progress', 'bedside'])('keeps specialty and difficulty out of %s', async status => {
+    ownRow = { ...base(), status, feedback_status: null };
+    await mount();
+    expect(screen.getByTestId('status-badge')).not.toHaveAttribute('data-context');
+  });
+
+  it('keeps specialty and difficulty available for the completed review', async () => {
+    await mount();
+    expect(screen.getByTestId('status-badge')).toHaveAttribute('data-context', 'Pediatrics - Standard difficulty');
+  });
 
   it('moves from "Processing feedback…" to the saved result when no realtime message ever arrives', async () => {
     await mount();
