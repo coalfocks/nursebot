@@ -112,6 +112,21 @@ describe('Analytics evidence deep link into the admin review flow', () => {
     expect(requests('list_class_assignable_rooms')).toHaveLength(0);
   });
 
+  it('opens an empty failed attempt without a rubric or answer labels and returns to the same scope', async () => {
+    const row = attempt('no-review');
+    mocks.byId = { ...row, feedback_status: 'failed', communication_score: null, mdm_score: null,
+      room: { ...row.room, room_number: '210', room_clinical_tags: { labels: ['Current topic'] } } };
+    renderAt(buildAttemptReviewPath(row.id, 'feedback', returnTo));
+    const dialog = await screen.findByRole('dialog', { name: 'Review feedback' });
+    expect(dialog).toHaveTextContent('Room 210');
+    expect(dialog).toHaveTextContent('Feedback processing failed');
+    expect(dialog).not.toHaveTextContent(/two-and-two|Current topic|Efficiency deduction|No learner actions/);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('link', { name: /back to analytics/i }));
+    expect(await screen.findByText('Analytics page')).toBeVisible();
+    expect(screen.getByLabelText('location').textContent).toBe(returnTo);
+  });
+
   it('warns when saved scores coexist with a failed feedback job and never reruns it', async () => {
     mocks.listed = [{...attempt('partial'), feedback_status:'failed', communication_score:0, mdm_score:2}];
     renderAt(buildAttemptReviewPath('partial', 'feedback', returnTo));

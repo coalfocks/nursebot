@@ -21,7 +21,6 @@ export const FEEDBACK_SHEET_LABELS = {
   improvements: 'Actionable improvements',
   notRecorded: 'Not recorded.',
   notScored: 'Not scored',
-  dateNotRecorded: 'date not recorded',
   studentFallback: 'Student',
   roomFallback: '—',
   noSafetyDetail: 'No further safety detail was recorded.',
@@ -49,6 +48,7 @@ export type FeedbackSheetModel = {
   savedDiagnosis?: string;
   priority?: { label: string; text: string };
   ungraded?: string | null;
+  statusOnly?: { message: string; grade?: number; legacy?: number };
   goals: string[];
   summary: string | null;
   communicationScore: number | null;
@@ -135,9 +135,20 @@ function processingNotice(status: unknown): string | null {
   }
 }
 
+const finiteNumber = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+
+function emptySheetMessage(status: unknown): string {
+  switch (status) {
+    case 'failed': return 'Feedback processing failed. No detailed feedback is saved for this attempt.';
+    case 'pending': return 'Feedback is pending. Check back after processing finishes.';
+    case 'processing': return 'Feedback is still processing. Check back after processing finishes.';
+    default: return 'No detailed feedback is saved for this attempt.';
+  }
+}
+
 export function mapFeedbackSheet(assignment: FeedbackSheetAssignment): FeedbackSheetModel {
   const debrief = record(assignment.feedback_debrief);
-  const { ungraded } = savedFeedbackState(assignment);
+  const { scored, ungraded } = savedFeedbackState(assignment);
   // A saved focused key belongs to this attempt. Do not fill gaps from the current room.
   const header = savedReviewHeader(debrief);
   const priority = !ungraded && header.orderPriority ? {
@@ -176,17 +187,31 @@ export function mapFeedbackSheet(assignment: FeedbackSheetAssignment): FeedbackS
   const improvements = firstPresentComments(debrief.improvements, debrief.areas_for_improvement, assignment.improvements, legacyClinical.areas_for_improvement, legacyCommunication.areas_for_improvement);
   const commentError = text(debrief.comment_error) || null;
 
+  // A completed case can have a failed feedback job and no review at all.
+  // Preserve partial scores, comments and rubric details even after a later failure.
+  const hasDetail = scored || ungraded || commentError || strengths.length || improvements.length ||
+    [communicationSource, clinicalSource, legacyClinical, legacyCommunication].some(item => Object.keys(item).length) ||
+    text(safetyResult.level, safetyResult.result) || actionValues.length ||
+    cleanReaderList(debrief.case_goals, debrief.goals, assignment.goals).length;
+  const statusOnly = assignment.status === 'completed' && !hasDetail ? {
+    message: emptySheetMessage(assignment.feedback_status),
+    grade: finiteNumber(assignment.grade),
+    legacy: finiteNumber(legacy.overall_score),
+  } : undefined;
+  const hideAnswers = !!ungraded || !!statusOnly;
+
   return {
-    processingNotice: processingNotice(assignment.feedback_status),
+    statusOnly,
+    processingNotice: statusOnly ? null : processingNotice(assignment.feedback_status),
     studentName: text(assignment.student_name, record(assignment.student).full_name) || FEEDBACK_SHEET_LABELS.studentFallback,
     roomNumber: text(assignment.room_number, assignment.room && assignment.room.room_number) || FEEDBACK_SHEET_LABELS.roomFallback,
     ungraded,
-    priority,
-    savedDiagnosis: !ungraded && header.focused ? header.diagnosis : undefined,
-    clinicalTags: ungraded ? [] : distinctClinicalTags(commentList(assignment.clinicalTags)),
+    priority: hideAnswers ? undefined : priority,
+    savedDiagnosis: !hideAnswers && header.focused ? header.diagnosis : undefined,
+    clinicalTags: hideAnswers ? [] : distinctClinicalTags(commentList(assignment.clinicalTags)),
     generatedAt: text(assignment.feedback_generated_at) || null,
     version: text(assignment.feedback_version, assignment.feedback_schema_version, debrief.version, debrief.schema_version) || null,
-    goals: ungraded ? [] : header.focused ? header.goals :
+    goals: hideAnswers ? [] : header.focused ? header.goals :
       cleanReaderList(debrief.case_goals, debrief.goals, assignment.goals, record(assignment.room).case_goals),
     summary: null,
     communicationScore: typeof assignment.communication_score === 'number' ? assignment.communication_score : null,
@@ -212,7 +237,7 @@ export function mapFeedbackSheet(assignment: FeedbackSheetAssignment): FeedbackS
       return { label: text(action.label, action.action, action.order, 'Observed action/order'), detail: text(action.assessment, action.explanation, action.status, action.feedback) || 'No review detail was recorded.' };
     }),
     commentError,
-    commentIntegrity: ungraded ? [] : [
+    commentIntegrity: hideAnswers ? [] : [
       ...(commentError ? [] : commentIntegrityErrors('Strengths', strengths)),
       ...(commentError ? [] : commentIntegrityErrors('Improvements', improvements)),
     ],
@@ -221,12 +246,33 @@ export function mapFeedbackSheet(assignment: FeedbackSheetAssignment): FeedbackS
   };
 }
 
+function reviewMetadata(model: FeedbackSheetModel): string {
+  const date = model.generatedAt ? new Date(model.generatedAt) : null;
+  const recorded = date && Number.isFinite(date.getTime()) ? `Recorded ${date.toLocaleString()}` : '';
+  return [recorded, model.version && `Version ${model.version}`].filter(Boolean).join(' · ');
+}
+
 export function FeedbackSheet({ model, className = '' }: { model: FeedbackSheetModel; className?: string }) {
+  if (model.statusOnly) {
+    const { message, grade, legacy } = model.statusOnly;
+    return <article className={`feedback-sheet space-y-4 bg-white text-gray-900 ${className}`}>
+      <header>
+        <h1 className="text-2xl font-bold">Feedback status</h1>
+        <p className="mt-1 text-sm text-gray-600">{model.studentName} · Room {model.roomNumber}</p>
+      </header>
+      <section role="status" className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+        <p>{message}</p>
+        {grade !== undefined && <p className="mt-2">Saved grade {grade}</p>}
+        {legacy !== undefined && <p className="mt-2">Historical overall score {legacy}</p>}
+      </section>
+    </article>;
+  }
+  const metadata = reviewMetadata(model);
   const listSection = (title: string, values: string[], tone = '') => (
     <section className={`rounded-lg border p-4 ${tone}`}><h2 className="font-semibold text-gray-900">{title}</h2>{values.length ? <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-gray-700">{values.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul> : <p className="mt-2 text-sm text-gray-500">{FEEDBACK_SHEET_LABELS.notRecorded}</p>}</section>
   );
   return <article className={`feedback-sheet space-y-4 bg-white text-gray-900 ${className}`}>
-    <header className="border-b border-gray-300 pb-3"><p className="text-xs font-bold uppercase tracking-wide text-blue-700">{FEEDBACK_SHEET_LABELS.kicker}</p><h1 className="mt-1 text-2xl font-bold">{FEEDBACK_SHEET_LABELS.title}</h1><p className="mt-1 text-sm text-gray-600">{model.studentName} · Room {model.roomNumber}</p><p className="text-xs text-gray-500">Recorded {model.generatedAt ? new Date(model.generatedAt).toLocaleString() : FEEDBACK_SHEET_LABELS.dateNotRecorded}{model.version ? ` · Version ${model.version}` : ''}</p></header>
+    <header className="border-b border-gray-300 pb-3"><p className="text-xs font-bold uppercase tracking-wide text-blue-700">{FEEDBACK_SHEET_LABELS.kicker}</p><h1 className="mt-1 text-2xl font-bold">{FEEDBACK_SHEET_LABELS.title}</h1><p className="mt-1 text-sm text-gray-600">{model.studentName} · Room {model.roomNumber}</p>{metadata && <p className="text-xs text-gray-500">{metadata}</p>}</header>
     {model.processingNotice && (
       <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm font-semibold text-amber-950">
         {model.processingNotice}
@@ -262,8 +308,16 @@ const htmlList = (values: string[]) => values.length ? `<ul>${values.map((item) 
 const htmlSection = (title: string, content: string, className = '') => `<section class="section ${className}"><h2>${escapeHtml(title)}</h2>${content}</section>`;
 
 export function renderFeedbackSheetHtml(model: FeedbackSheetModel): string {
+  if (model.statusOnly) {
+    const { message, grade, legacy } = model.statusOnly;
+    return `<article class="sheet"><header><h1>Feedback status</h1><p>${escapeHtml(model.studentName)} · Room ${escapeHtml(model.roomNumber)}</p></header>
+      <section class="section"><p>${escapeHtml(message)}</p>
+      ${grade === undefined ? '' : `<p>Saved grade ${escapeHtml(grade)}</p>`}
+      ${legacy === undefined ? '' : `<p>Historical overall score ${escapeHtml(legacy)}</p>`}</section></article>`;
+  }
   const scoreSection = (title: string, total: number | null, rows: FeedbackSheetModel['communication']) => htmlSection(title, `<strong class="total">${total === null ? FEEDBACK_SHEET_LABELS.notScored : `${total}/5`}</strong>${rows.map((item) => `<div class="row"><b>${escapeHtml(item.label)}: ${escapeHtml(item.score)}</b><p>${escapeHtml(item.notScoredReason || item.feedback)}</p></div>`).join('')}`, 'score');
-  const top = `<article class="sheet"><header><p class="kicker">${escapeHtml(FEEDBACK_SHEET_LABELS.kicker)}</p><h1>${escapeHtml(FEEDBACK_SHEET_LABELS.title)}</h1><p>${escapeHtml(model.studentName)} · Room ${escapeHtml(model.roomNumber)}</p><small>Recorded ${escapeHtml(model.generatedAt ? new Date(model.generatedAt).toLocaleString() : FEEDBACK_SHEET_LABELS.dateNotRecorded)}${model.version ? ` · Version ${escapeHtml(model.version)}` : ''}</small></header>${model.processingNotice ? '<p class="section"><strong>' + escapeHtml(model.processingNotice) + '</strong></p>' : ''}`;
+  const metadata = reviewMetadata(model);
+  const top = `<article class="sheet"><header><p class="kicker">${escapeHtml(FEEDBACK_SHEET_LABELS.kicker)}</p><h1>${escapeHtml(FEEDBACK_SHEET_LABELS.title)}</h1><p>${escapeHtml(model.studentName)} · Room ${escapeHtml(model.roomNumber)}</p>${metadata ? `<small>${escapeHtml(metadata)}</small>` : ''}</header>${model.processingNotice ? '<p class="section"><strong>' + escapeHtml(model.processingNotice) + '</strong></p>' : ''}`;
   if (model.ungraded) return `${top}${htmlSection(UNGRADED_TITLE, `<p>${escapeHtml(model.ungraded)}</p>`)}</article>`;
   const diagnosis = model.savedDiagnosis ? `<p><b>Target diagnosis</b> ${escapeHtml(model.savedDiagnosis)}</p>` : '';
   const priority = model.priority ? htmlSection(model.priority.label, `<p>${escapeHtml(model.priority.text)}</p>`, 'priority') : '';
