@@ -169,12 +169,24 @@ const buildAggregateMetrics = (assignments: AssignmentRow[]): AggregateMetric[] 
 
 const scoreText = (value: number | null) => (value == null ? '--' : String(value));
 
+// A persisted domain score still belongs to the attempt after a failed retry.
+// Keep these rows separate from the completed-feedback population used for averages.
+const hasScore = (row: AssignmentRow) =>
+  Number.isFinite(row.communication_score) || Number.isFinite(row.mdm_score);
+const unscored = (row: AssignmentRow) => row.technical_incomplete === true && !hasScore(row);
+const identityCells = (row: AssignmentRow) => {
+  const room = row.saved_number?.trim() || row.room?.room_number || '--';
+  return `<td>${escapeHtml(formatDate(row.completed_at))}</td><td>${escapeHtml(room)}</td>`;
+};
+
 const buildHtml = (
   studentName: string,
   assignments: AssignmentRow[],
   aggregates: AggregateMetric[],
+  saved: AssignmentRow[],
 ) => {
   const completedCaseCount = assignments.length;
+  const observed = aggregates.filter(metric => metric.count > 0);
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -224,7 +236,6 @@ const buildHtml = (
         border: 1px solid var(--line);
         border-radius: 12px;
         padding: 12px;
-        margin-bottom: 10px;
       }
       .metric h3 {
         margin: 0;
@@ -261,9 +272,41 @@ const buildHtml = (
         color: #334155;
       }
       .muted { color: var(--muted); }
+      .wrap { overflow-wrap: anywhere; }
+      .metrics { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
+      @media screen and (max-width: 960px) {
+        body { padding: 12px; }
+        .hero, .card { padding: 14px; }
+        .hero h1 { font-size: 22px; }
+        .hero p { font-size: 14px; line-height: 1.45; }
+        .card p { font-size: 14px; line-height: 1.45; }
+        table, tbody { display: block; }
+        thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+        tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+        tr + tr { margin-top: 12px; }
+        td { display: block; border: none; font-size: 15px; font-weight: 600; }
+        td:nth-child(-n+2) { background: #eff6ff; }
+        td:nth-child(n+5) { border-top: 1px solid var(--line); }
+        td::before { display: block; font-size: 12px; font-weight: 500; color: var(--muted); margin-bottom: 4px; }
+        td:nth-child(1)::before { content: "Completed"; }
+        td:nth-child(2)::before { content: "Room"; }
+        td:nth-child(3):not([colspan])::before { content: "Communication"; }
+        td:nth-child(4)::before { content: "Medical decision making"; }
+        td:nth-child(5)::before { content: "Information gathering"; }
+        td:nth-child(6)::before { content: "Closed-loop communication"; }
+        td:nth-child(7)::before { content: "Efficiency deduction"; }
+        td:nth-child(8)::before { content: "Orders and monitoring"; }
+        td:nth-child(9)::before { content: "Clinical reasoning"; }
+        td:nth-child(10)::before { content: "Safety deduction"; }
+        td[colspan] { grid-column: 1 / -1; }
+      }
       @media print {
         body { padding: 0; background: white; }
-        .card, .hero { box-shadow: none; }
+        .hero, .card { color: black; background: white; padding: 8px; }
+        .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .metric, tr { break-inside: avoid; }
+        h2 { break-after: avoid; }
+        th, td { padding: 4px; font-size: 10px; }
       }
     </style>
   </head>
@@ -272,11 +315,12 @@ const buildHtml = (
       <section class="hero">
         <h1>Aggregate Student Feedback</h1>
         <p>${escapeHtml(studentName)} · Cases with completed feedback: ${completedCaseCount}</p>
+        ${assignments.length || saved.length ? '<p>Communication and medical decision making (MDM) are each scored out of 5. A dash means no score was recorded.</p>' : ''}
       </section>
 
       <section class="card">
         <h2>Aggregate Subsection Averages</h2>
-        ${aggregates
+        ${observed.length ? `<div class="metrics">${observed
           .map(
             (metric) => `<article class="metric">
               <h3>${escapeHtml(metric.label)}</h3>
@@ -286,10 +330,10 @@ const buildHtml = (
               <p>${escapeHtml(metric.feedback)}</p>
             </article>`,
           )
-          .join('')}
+          .join('')}</div>` : '<p class="muted">No subsection scores are available yet.</p>'}
       </section>
 
-      <section class="card">
+      ${completedCaseCount ? `<section class="card">
         <h2>Individual Case Scores</h2>
         <table>
           <thead>
@@ -309,10 +353,8 @@ const buildHtml = (
           <tbody>
             ${assignments
               .map((assignment) => {
-                const room = assignment.saved_number?.trim() || assignment.room?.room_number || '--';
-                const identity = `<td>${escapeHtml(formatDate(assignment.completed_at))}</td>
-                  <td>${escapeHtml(room)}</td>`;
-                if (assignment.technical_incomplete) {
+                const identity = identityCells(assignment);
+                if (unscored(assignment)) {
                   return `<tr>${identity}<td colspan="8">Not scored</td></tr>`;
                 }
                 const info = getNestedScore(assignment.communication_breakdown, 'focused_information_gathering', 'information_sharing');
@@ -338,7 +380,17 @@ const buildHtml = (
           </tbody>
         </table>
         <p class="muted">Includes released classroom cases with completed feedback. Unscored attempts are excluded from averages.</p>
-      </section>
+      </section>` : ''}
+      ${saved.length ? `<section class="card">
+        <h2>Other saved scores</h2>
+        <p>These cases have saved scores, but feedback is incomplete. The averages above exclude them.</p>
+        <table>
+          <thead><tr><th>Completed</th><th>Room</th><th>Comm</th><th>MDM</th></tr></thead>
+          <tbody>${saved.map(row => `<tr>${identityCells(row)}
+            <td>${scoreText(row.communication_score)}</td>
+            <td>${scoreText(row.mdm_score)}</td></tr>`).join('')}</tbody>
+        </table>
+      </section>` : ''}
     </div>
   </body>
 </html>`;
@@ -422,7 +474,7 @@ Deno.serve(async (req) => {
         `, { count: 'exact' })
         .eq('student_id', user.id)
         .eq('status', 'completed')
-        .eq('feedback_status', 'completed')
+        .or('feedback_status.eq.completed,communication_score.not.is.null,mdm_score.not.is.null')
         .eq('is_sandbox', false)
         .or('effective_date.is.null,effective_date.lte.' + now)
         .order('completed_at', { ascending: false })
@@ -440,10 +492,12 @@ Deno.serve(async (req) => {
         assignments.push(row);
       }
     } while (assignments.length < total);
-    const aggregates = buildAggregateMetrics(assignments.filter(row => !row.technical_incomplete));
+    const completed = assignments.filter(row => row.feedback_status === 'completed');
+    const saved = assignments.filter(row => row.feedback_status !== 'completed' && hasScore(row));
+    const aggregates = buildAggregateMetrics(completed.filter(row => !unscored(row)));
     const studentName = profile.full_name?.trim() || user.email || 'Student';
 
-    const html = buildHtml(studentName, assignments, aggregates);
+    const html = buildHtml(studentName, completed, aggregates, saved);
     const fileSafeName = studentName
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
