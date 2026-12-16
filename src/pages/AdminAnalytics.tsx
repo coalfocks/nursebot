@@ -1,3 +1,4 @@
+import { assignedLearnerCount, isClassroomAttempt } from '../lib/classroomAttempts';
 import './AnalyticsAttempts.css';
 import { clinicalTagKey } from '../lib/clinicalRoomTags';
 import { outcomeKeys, reviewCounts, reviewKeys, reviewLabels, type ReviewFocus } from '../lib/analyticsReview';
@@ -100,7 +101,7 @@ export default function AdminAnalytics() {
         const { rows: raw, caseStartAvailable, clinicalTagsAvailable } = await fetchAnalyticsAttempts(supabase as unknown as AnalyticsFetchClient, { schoolId: scopedSchoolId, includeTest, signal, onPage: watchRequest });
         if (signal.aborted) return;
         // Test users can also have non-sandbox attempts. Apply the same scope to every selector and report.
-        const eligible = includeTest ? raw : raw.filter(item => !item.is_sandbox && item.student?.role !== 'test_user');
+        const eligible = includeTest ? raw : raw.filter(isClassroomAttempt);
         const specialtyIds = specialtyIdsFor(eligible);
         const specialtyMap = new Map<string, string>();
         if (specialtyIds.length) {
@@ -173,7 +174,7 @@ export default function AdminAnalytics() {
     + (incompleteLabels ? ' · Specialty labels incomplete' : '');
   const filtersActive = serializeAnalyticsScope({ ...scope, includeTest: false, minTheme: 3 }).toString() !== '';
 
-  const eligibleLearners = useMemo(() => new Set(filteredRows.map((row) => row.studentId).filter(Boolean)).size, [filteredRows]);
+  const eligibleLearners = useMemo(() => assignedLearnerCount(filteredRows), [filteredRows]);
   const metrics = useMemo(() => computeDashboardMetrics(filteredRows, eligibleLearners), [filteredRows, eligibleLearners]);
   const counts = useMemo(() => reviewCounts(filteredRows), [filteredRows]);
   const reviewQueue = filteredRows.filter((row) => row.status === 'completed' && row.feedbackStatus !== 'completed');
