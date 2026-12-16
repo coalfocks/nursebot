@@ -104,3 +104,53 @@ it('withholds a partial list when assignments change between pages', async () =>
   expect(screen.queryByText('Room 204')).toBeNull();
   expect(db.read).toHaveBeenCalledTimes(2);
 });
+
+it('makes completed work easy to find from the dashboard without showing scores or prompts', async () => {
+  db.read.mockResolvedValueOnce({ data: [], count: 0 });
+  render(<MemoryRouter><StudentDashboard /></MemoryRouter>);
+  expect(await screen.findByRole('link', { name: 'Completed cases' })).toHaveAttribute('href', '/cases?view=completed');
+});
+
+it('opens the requested history with released totals and distinguishable completion dates for repeats', async () => {
+  db.read.mockResolvedValueOnce({ data: [
+    { ...card('completed', '204'), id: 'newer', completed_at: '2026-12-07T16:00:00Z' },
+    { ...card('completed', '204'), id: 'older', completed_at: '2026-11-07T16:00:00Z' },
+    card('bedside', '402'),
+  ], count: 3 });
+  render(<MemoryRouter initialEntries={['/cases?view=completed']}><MyCases /></MemoryRouter>);
+  expect(await screen.findByText('2 of 3 released cases completed')).toBeVisible();
+  const progress = screen.getByRole('progressbar', { name: 'Released cases completed' });
+  expect(progress).toHaveAttribute('value','2');
+  expect(progress).toHaveAttribute('max','3');
+  expect(db.select.mock.calls[0][0]).toContain('completed_at');
+  expect(screen.getByRole('button', { name: 'Completed (2)' })).toHaveAttribute('aria-pressed','true');
+  const links = screen.getAllByRole('link', { name: /Room 204.*View details/ });
+  expect(links.map(link => link.getAttribute('href'))).toEqual(['/assignment/newer', '/assignment/older']);
+  expect(links[0].getAttribute('aria-label')).not.toBe(links[1].getAttribute('aria-label'));
+  expect([...document.querySelectorAll('time')].map(t => t.dateTime)).toEqual(['2026-12-07T16:00:00Z','2026-11-07T16:00:00Z']);
+  fireEvent.click(screen.getByRole('button', { name: 'Active (1)' }));
+  expect(screen.getByRole('link', { name: /Room 402.*Resume case/ })).toBeVisible();
+});
+
+it('shows the completed list first when all released cases are done without inventing missing dates', async () => {
+  db.read.mockResolvedValueOnce({ data: [card('completed', '209'), { ...card('completed', '501'), id: 'bad-date', completed_at: 'invalid' }], count: 2 });
+  render(<MemoryRouter><MyCases /></MemoryRouter>);
+  expect(await screen.findByText('2 of 2 released cases completed')).toBeVisible();
+  expect(screen.getByText('Room 209')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Download Feedback' })).toBeEnabled();
+  expect(screen.queryByText(/Invalid Date|1970/)).toBeNull();
+  expect(document.querySelector('time')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Active (0)' }));
+  expect(screen.getByText(/No active cases/)).toBeVisible();
+});
+
+it('does not report completion on empty or inconsistent results', async () => {
+  db.read.mockResolvedValueOnce({ data: [card('completed', '209')], count: 0 })
+    .mockResolvedValueOnce({ data: [], count: 0 });
+  render(<MemoryRouter><MyCases /></MemoryRouter>);
+  expect(await screen.findByRole('alert')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', {name: /retry/i}));
+  expect(await screen.findByText(/No active cases/)).toBeVisible();
+  expect(screen.queryByText(/released cases completed/)).toBeNull();
+  expect(screen.queryByRole('progressbar')).toBeNull();
+});

@@ -16,9 +16,12 @@ export default function StudentDashboard() {
             <h2 className="text-lg font-semibold text-gray-900">Rooms</h2>
             <p className="mt-1 text-sm text-gray-500">Practice in assigned simulation rooms and review learner tutorials.</p>
           </div>
-          <Link to="/walkthrough-videos" className="rounded-md border border-blue-200 bg-white px-4 py-2 text-sm font-medium text-blue-700 shadow-sm hover:bg-blue-50">
-            Student walkthroughs
-          </Link>
+          <div className="flex flex-wrap items-center gap-3">
+            <Link to="/cases?view=completed" className="text-sm font-semibold text-blue-700 hover:underline">Completed cases</Link>
+            <Link to="/walkthrough-videos" className="rounded-md border border-blue-200 bg-white px-4 py-2 text-sm font-medium text-blue-700 shadow-sm hover:bg-blue-50">
+              Student walkthroughs
+            </Link>
+          </div>
         </div>
         <LearnerRooms {...rooms} />
       </div>

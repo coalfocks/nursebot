@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Download, Loader2 } from 'lucide-react';
 import { useAuthStore } from '../stores/authStore';
 import { supabase } from '../lib/supabase';
@@ -13,9 +14,13 @@ export default function MyCases() {
 
 function CaseList({ owner }: { owner?: string }) {
   const rooms = useLearnerRooms(owner, true);
-  const [completed, setCompleted] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const total = rooms.rows?.length ?? 0;
+  const doneCount = rooms.rows?.filter(row => row.status === 'completed').length ?? 0;
+  const view = params.get('view');
+  const completed = view === 'completed' || (view !== 'active' && total > 0 && total === doneCount);
   const [isExportingFeedback, setIsExportingFeedback] = useState(false);
-  const canExport = completed && rooms.rows?.some(row => row.status === 'completed');
+  const canExport = completed && doneCount > 0;
 
   const handleAggregateFeedbackExport = async () => {
     setIsExportingFeedback(true);
@@ -55,7 +60,14 @@ function CaseList({ owner }: { owner?: string }) {
     <Navbar />
     <main className="mx-auto w-full max-w-5xl p-6">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold text-gray-900">My Patients</h1>
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900">My Patients</h1>
+          {total > 0 && <div className="mt-1 space-y-2">
+            <p className="text-sm font-medium text-slate-700">{doneCount} of {total} released cases completed</p>
+            <progress aria-label="Released cases completed" value={doneCount} max={total}
+              className="block h-1.5 w-full overflow-hidden rounded-full bg-slate-200 accent-teal-700 [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:bg-teal-700" />
+          </div>}
+        </div>
         {canExport && <button type="button" disabled={isExportingFeedback} onClick={handleAggregateFeedbackExport}
           className="flex items-center gap-2 rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50">
           {isExportingFeedback ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
@@ -64,10 +76,14 @@ function CaseList({ owner }: { owner?: string }) {
       </div>
       <div role="group" aria-label="Case status" className="mb-5 flex flex-wrap gap-2">
         {[false, true].map(done => {
-          const count = rooms.rows?.filter(row => (row.status === 'completed') === done).length;
-          return <button type="button" key={String(done)} aria-pressed={completed === done} onClick={() => setCompleted(done)}
+          const count = done ? doneCount : total - doneCount;
+          return <button type="button" key={String(done)} aria-pressed={completed === done} onClick={() => {
+            const next = new URLSearchParams(params);
+            next.set('view', done ? 'completed' : 'active');
+            setParams(next, { replace: true });
+          }}
             className={`rounded-md px-4 py-2 text-sm font-medium ${completed === done ? 'bg-blue-700 text-white' : 'border bg-white text-slate-700 hover:bg-slate-50'}`}>
-            {done ? 'Completed' : 'Active'}{count != null && ' (' + count + ')'}
+            {done ? 'Completed' : 'Active'}{rooms.rows && ' (' + count + ')'}
           </button>;
         })}
       </div>
