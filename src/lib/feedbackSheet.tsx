@@ -1,3 +1,5 @@
+import { savedReviewHeader } from './savedReviewHeader';
+import { savedFeedbackState, UNGRADED_TITLE } from './feedbackDisplay';
 import { distinctClinicalTags } from './clinicalRoomTags';
 
 type AnyRecord = Record<string, unknown>;
@@ -29,6 +31,7 @@ export const FEEDBACK_SHEET_LABELS = {
 export const FEEDBACK_COMMENTS_PER_SECTION = 2;
 
 export type FeedbackSheetAssignment = AnyRecord & {
+  technical_incomplete?: boolean | null;
   room?: { room_number?: string | null } | null;
 };
 
@@ -43,6 +46,9 @@ export type FeedbackSheetModel = {
   generatedAt: string | null;
   version: string | null;
   clinicalTags: string[];
+  savedDiagnosis?: string;
+  priority?: { label: string; text: string };
+  ungraded?: string | null;
   goals: string[];
   summary: string | null;
   communicationScore: number | null;
@@ -131,6 +137,13 @@ function processingNotice(status: unknown): string | null {
 
 export function mapFeedbackSheet(assignment: FeedbackSheetAssignment): FeedbackSheetModel {
   const debrief = record(assignment.feedback_debrief);
+  const { ungraded } = savedFeedbackState(assignment);
+  // A saved focused key belongs to this attempt. Do not fill gaps from the current room.
+  const header = savedReviewHeader(debrief);
+  const priority = !ungraded && header.orderPriority ? {
+    label: header.orderPriority.startsWith('Required orders. ') ? 'Required orders' : 'Order guidance',
+    text: header.orderPriority.replace(/^Required orders[.] /, ''),
+  } : undefined;
   const communicationSource = record(assignment.communication_breakdown);
   const clinicalSource = record(assignment.clinical_reasoning_breakdown ?? assignment.mdm_breakdown);
   const actionReviewValue = debrief.action_review ?? debrief.action_order_review ?? assignment.action_review ?? assignment.order_review;
@@ -167,10 +180,14 @@ export function mapFeedbackSheet(assignment: FeedbackSheetAssignment): FeedbackS
     processingNotice: processingNotice(assignment.feedback_status),
     studentName: text(assignment.student_name, record(assignment.student).full_name) || FEEDBACK_SHEET_LABELS.studentFallback,
     roomNumber: text(assignment.room_number, assignment.room && assignment.room.room_number) || FEEDBACK_SHEET_LABELS.roomFallback,
-    clinicalTags: distinctClinicalTags(commentList(assignment.clinicalTags)),
+    ungraded,
+    priority,
+    savedDiagnosis: !ungraded && header.focused ? header.diagnosis : undefined,
+    clinicalTags: ungraded ? [] : distinctClinicalTags(commentList(assignment.clinicalTags)),
     generatedAt: text(assignment.feedback_generated_at) || null,
     version: text(assignment.feedback_version, assignment.feedback_schema_version, debrief.version, debrief.schema_version) || null,
-    goals: cleanReaderList(debrief.case_goals, debrief.goals, assignment.goals, record(assignment.room).case_goals),
+    goals: ungraded ? [] : header.focused ? header.goals :
+      cleanReaderList(debrief.case_goals, debrief.goals, assignment.goals, record(assignment.room).case_goals),
     summary: null,
     communicationScore: typeof assignment.communication_score === 'number' ? assignment.communication_score : null,
     communication: communication.map((item, index) => ({
@@ -195,7 +212,7 @@ export function mapFeedbackSheet(assignment: FeedbackSheetAssignment): FeedbackS
       return { label: text(action.label, action.action, action.order, 'Observed action/order'), detail: text(action.assessment, action.explanation, action.status, action.feedback) || 'No review detail was recorded.' };
     }),
     commentError,
-    commentIntegrity: [
+    commentIntegrity: ungraded ? [] : [
       ...(commentError ? [] : commentIntegrityErrors('Strengths', strengths)),
       ...(commentError ? [] : commentIntegrityErrors('Improvements', improvements)),
     ],
@@ -215,14 +232,28 @@ export function FeedbackSheet({ model, className = '' }: { model: FeedbackSheetM
         {model.processingNotice}
       </p>
     )}
-    {model.clinicalTags?.length > 0 && listSection(FEEDBACK_SHEET_LABELS.clinicalTags, model.clinicalTags)}
-    {listSection(FEEDBACK_SHEET_LABELS.caseGoals, model.goals)}
-    <div className="grid gap-4 md:grid-cols-2">{[[FEEDBACK_SHEET_LABELS.communication, model.communicationScore, model.communication], [FEEDBACK_SHEET_LABELS.clinicalReasoning, model.clinicalReasoningScore, model.clinicalReasoning]].map(([title, total, rows]) => <section key={title as string} className="rounded-lg border p-4"><div className="flex items-baseline justify-between"><h2 className="font-semibold">{title as string}</h2><strong className="text-xl text-blue-700">{typeof total === 'number' ? `${total}/5` : FEEDBACK_SHEET_LABELS.notScored}</strong></div><div className="mt-3 space-y-3">{(rows as FeedbackSheetModel['communication']).map((item) => <div key={item.label}><p className="text-sm font-medium">{item.label}: {item.score}</p><p className="mt-1 whitespace-pre-wrap text-sm text-gray-600">{item.notScoredReason || item.feedback}</p></div>)}</div></section>)}</div>
-    {model.safety && <section className="rounded-lg border p-4"><h2 className="font-semibold">{FEEDBACK_SHEET_LABELS.separateSafety}</h2><p className="mt-2 text-sm font-medium">{model.safety.level}</p><p className="mt-1 whitespace-pre-wrap text-sm text-gray-700">{model.safety.detail}</p></section>}
-    {model.commentIntegrity.length > 0 && <section role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4"><h2 className="font-semibold">{FEEDBACK_SHEET_LABELS.commentIntegrity}</h2><ul className="mt-1 list-disc pl-5 text-sm text-gray-700">{model.commentIntegrity.map((item) => <li key={item}>{item}</li>)}</ul></section>}
-    {model.commentError && <section className="rounded-lg border border-red-200 bg-red-50 p-4"><h2 className="font-semibold">{FEEDBACK_SHEET_LABELS.commentError}</h2><p className="mt-1 text-sm text-gray-700">{FEEDBACK_SHEET_LABELS.commentErrorBody} {model.commentError}</p></section>}
-    {listSection(FEEDBACK_SHEET_LABELS.strengths, model.strengths)}
-    {listSection(FEEDBACK_SHEET_LABELS.improvements, model.improvements, 'border-amber-200 bg-amber-50')}
+    {model.ungraded ? (
+      <section className="rounded-lg border border-amber-300 bg-amber-50 p-4">
+        <h2 className="font-semibold">{UNGRADED_TITLE}</h2>
+        <p>{model.ungraded}</p>
+      </section>
+    ) : <>
+      {model.savedDiagnosis && <p className="break-words"><b>Target diagnosis</b> {model.savedDiagnosis}</p>}
+      {model.priority && (
+        <section className="break-words rounded-lg border-l-4 border-teal-600 bg-teal-50 p-4 text-teal-950">
+          <h2 className="font-semibold">{model.priority.label}</h2>
+          <p>{model.priority.text}</p>
+        </section>
+      )}
+      {model.clinicalTags?.length > 0 && listSection(FEEDBACK_SHEET_LABELS.clinicalTags, model.clinicalTags)}
+      {listSection(FEEDBACK_SHEET_LABELS.caseGoals, model.goals)}
+      <div className="grid gap-4 md:grid-cols-2">{[[FEEDBACK_SHEET_LABELS.communication, model.communicationScore, model.communication], [FEEDBACK_SHEET_LABELS.clinicalReasoning, model.clinicalReasoningScore, model.clinicalReasoning]].map(([title, total, rows]) => <section key={title as string} className="rounded-lg border p-4"><div className="flex items-baseline justify-between"><h2 className="font-semibold">{title as string}</h2><strong className="text-xl text-blue-700">{typeof total === 'number' ? `${total}/5` : FEEDBACK_SHEET_LABELS.notScored}</strong></div><div className="mt-3 space-y-3">{(rows as FeedbackSheetModel['communication']).map((item) => <div key={item.label}><p className="text-sm font-medium">{item.label}: {item.score}</p><p className="mt-1 whitespace-pre-wrap text-sm text-gray-600">{item.notScoredReason || item.feedback}</p></div>)}</div></section>)}</div>
+      {model.safety && <section className="rounded-lg border p-4"><h2 className="font-semibold">{FEEDBACK_SHEET_LABELS.separateSafety}</h2><p className="mt-2 text-sm font-medium">{model.safety.level}</p><p className="mt-1 whitespace-pre-wrap text-sm text-gray-700">{model.safety.detail}</p></section>}
+      {model.commentIntegrity.length > 0 && <section role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4"><h2 className="font-semibold">{FEEDBACK_SHEET_LABELS.commentIntegrity}</h2><ul className="mt-1 list-disc pl-5 text-sm text-gray-700">{model.commentIntegrity.map((item) => <li key={item}>{item}</li>)}</ul></section>}
+      {model.commentError && <section className="rounded-lg border border-red-200 bg-red-50 p-4"><h2 className="font-semibold">{FEEDBACK_SHEET_LABELS.commentError}</h2><p className="mt-1 text-sm text-gray-700">{FEEDBACK_SHEET_LABELS.commentErrorBody} {model.commentError}</p></section>}
+      {listSection(FEEDBACK_SHEET_LABELS.strengths, model.strengths)}
+      {listSection(FEEDBACK_SHEET_LABELS.improvements, model.improvements, 'border-amber-200 bg-amber-50')}
+    </>}
   </article>;
 }
 
@@ -232,7 +263,11 @@ const htmlSection = (title: string, content: string, className = '') => `<sectio
 
 export function renderFeedbackSheetHtml(model: FeedbackSheetModel): string {
   const scoreSection = (title: string, total: number | null, rows: FeedbackSheetModel['communication']) => htmlSection(title, `<strong class="total">${total === null ? FEEDBACK_SHEET_LABELS.notScored : `${total}/5`}</strong>${rows.map((item) => `<div class="row"><b>${escapeHtml(item.label)}: ${escapeHtml(item.score)}</b><p>${escapeHtml(item.notScoredReason || item.feedback)}</p></div>`).join('')}`, 'score');
-  return `<article class="sheet"><header><p class="kicker">${escapeHtml(FEEDBACK_SHEET_LABELS.kicker)}</p><h1>${escapeHtml(FEEDBACK_SHEET_LABELS.title)}</h1><p>${escapeHtml(model.studentName)} · Room ${escapeHtml(model.roomNumber)}</p><small>Recorded ${escapeHtml(model.generatedAt ? new Date(model.generatedAt).toLocaleString() : FEEDBACK_SHEET_LABELS.dateNotRecorded)}${model.version ? ` · Version ${escapeHtml(model.version)}` : ''}</small></header>${model.processingNotice ? '<p class="section"><strong>' + escapeHtml(model.processingNotice) + '</strong></p>' : ''}${model.clinicalTags?.length ? htmlSection(FEEDBACK_SHEET_LABELS.clinicalTags, htmlList(model.clinicalTags)) : ''}${htmlSection(FEEDBACK_SHEET_LABELS.caseGoals, htmlList(model.goals))}<div class="grid">${scoreSection(FEEDBACK_SHEET_LABELS.communication, model.communicationScore, model.communication)}${scoreSection(FEEDBACK_SHEET_LABELS.clinicalReasoning, model.clinicalReasoningScore, model.clinicalReasoning)}</div>${model.safety ? htmlSection(FEEDBACK_SHEET_LABELS.separateSafety, `<b>${escapeHtml(model.safety.level)}</b><p class="pre">${escapeHtml(model.safety.detail)}</p>`, 'safety') : ''}${model.commentIntegrity.length ? htmlSection(FEEDBACK_SHEET_LABELS.commentIntegrity, `<ul>${model.commentIntegrity.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`, 'safety') : ''}${model.commentError ? htmlSection(FEEDBACK_SHEET_LABELS.commentError, `<p class="pre">${escapeHtml(FEEDBACK_SHEET_LABELS.commentErrorBody)} ${escapeHtml(model.commentError)}</p>`, 'safety') : ''}${htmlSection(FEEDBACK_SHEET_LABELS.strengths, htmlList(model.strengths))}${htmlSection(FEEDBACK_SHEET_LABELS.improvements, htmlList(model.improvements), 'improvements')}</article>`;
+  const top = `<article class="sheet"><header><p class="kicker">${escapeHtml(FEEDBACK_SHEET_LABELS.kicker)}</p><h1>${escapeHtml(FEEDBACK_SHEET_LABELS.title)}</h1><p>${escapeHtml(model.studentName)} · Room ${escapeHtml(model.roomNumber)}</p><small>Recorded ${escapeHtml(model.generatedAt ? new Date(model.generatedAt).toLocaleString() : FEEDBACK_SHEET_LABELS.dateNotRecorded)}${model.version ? ` · Version ${escapeHtml(model.version)}` : ''}</small></header>${model.processingNotice ? '<p class="section"><strong>' + escapeHtml(model.processingNotice) + '</strong></p>' : ''}`;
+  if (model.ungraded) return `${top}${htmlSection(UNGRADED_TITLE, `<p>${escapeHtml(model.ungraded)}</p>`)}</article>`;
+  const diagnosis = model.savedDiagnosis ? `<p><b>Target diagnosis</b> ${escapeHtml(model.savedDiagnosis)}</p>` : '';
+  const priority = model.priority ? htmlSection(model.priority.label, `<p>${escapeHtml(model.priority.text)}</p>`, 'priority') : '';
+  return `${top}${diagnosis}${priority}${model.clinicalTags?.length ? htmlSection(FEEDBACK_SHEET_LABELS.clinicalTags, htmlList(model.clinicalTags)) : ''}${htmlSection(FEEDBACK_SHEET_LABELS.caseGoals, htmlList(model.goals))}<div class="grid">${scoreSection(FEEDBACK_SHEET_LABELS.communication, model.communicationScore, model.communication)}${scoreSection(FEEDBACK_SHEET_LABELS.clinicalReasoning, model.clinicalReasoningScore, model.clinicalReasoning)}</div>${model.safety ? htmlSection(FEEDBACK_SHEET_LABELS.separateSafety, `<b>${escapeHtml(model.safety.level)}</b><p class="pre">${escapeHtml(model.safety.detail)}</p>`, 'safety') : ''}${model.commentIntegrity.length ? htmlSection(FEEDBACK_SHEET_LABELS.commentIntegrity, `<ul>${model.commentIntegrity.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`, 'safety') : ''}${model.commentError ? htmlSection(FEEDBACK_SHEET_LABELS.commentError, `<p class="pre">${escapeHtml(FEEDBACK_SHEET_LABELS.commentErrorBody)} ${escapeHtml(model.commentError)}</p>`, 'safety') : ''}${htmlSection(FEEDBACK_SHEET_LABELS.strengths, htmlList(model.strengths))}${htmlSection(FEEDBACK_SHEET_LABELS.improvements, htmlList(model.improvements), 'improvements')}</article>`;
 }
 
-export const feedbackSheetStyles = `@page{size:Letter;margin:.45in}*{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#111827;background:#fff;margin:0;font-size:10pt;line-height:1.35}.sheet{max-width:7.6in;margin:0 auto}.sheet header{border-bottom:1px solid #9ca3af;padding-bottom:8pt}.kicker{color:#1d4ed8;font-size:8pt;font-weight:bold;letter-spacing:.06em;text-transform:uppercase}.sheet h1{font-size:20pt;line-height:1.1;margin:3pt 0}.sheet h2{font-size:11pt;margin:0 0 5pt}.sheet header p{margin:2pt 0}.sheet header small{color:#4b5563}.section{border:1px solid #d1d5db;border-radius:5px;padding:8pt;margin-top:8pt;break-inside:avoid}.section p{margin:4pt 0}.section ul{margin:4pt 0;padding-left:18pt}.missing{color:#6b7280}.pre{white-space:pre-wrap}.grid{display:grid;grid-template-columns:1fr 1fr;gap:8pt}.score{position:relative}.total{position:absolute;right:8pt;top:8pt;color:#1d4ed8;font-size:13pt}.row{margin-top:7pt}.row p{font-size:9pt}.safety{border-color:#f59e0b}.improvements{background:#fffbeb;border-color:#f59e0b}@media print{.section{box-shadow:none}}`;
+export const feedbackSheetStyles = `@page{size:Letter;margin:.45in}*{box-sizing:border-box}.sheet{overflow-wrap:anywhere}.section.priority{border-left:4px solid #0d9488;background:#f0fdfa;break-inside:avoid}body{font-family:Arial,sans-serif;color:#111827;background:#fff;margin:0;font-size:10pt;line-height:1.35}.sheet{max-width:7.6in;margin:0 auto}.sheet header{border-bottom:1px solid #9ca3af;padding-bottom:8pt}.kicker{color:#1d4ed8;font-size:8pt;font-weight:bold;letter-spacing:.06em;text-transform:uppercase}.sheet h1{font-size:20pt;line-height:1.1;margin:3pt 0}.sheet h2{font-size:11pt;margin:0 0 5pt}.sheet header p{margin:2pt 0}.sheet header small{color:#4b5563}.section{border:1px solid #d1d5db;border-radius:5px;padding:8pt;margin-top:8pt;break-inside:avoid}.section p{margin:4pt 0}.section ul{margin:4pt 0;padding-left:18pt}.missing{color:#6b7280}.pre{white-space:pre-wrap}.grid{display:grid;grid-template-columns:1fr 1fr;gap:8pt}.score{position:relative}.total{position:absolute;right:8pt;top:8pt;color:#1d4ed8;font-size:13pt}.row{margin-top:7pt}.row p{font-size:9pt}.safety{border-color:#f59e0b}.improvements{background:#fffbeb;border-color:#f59e0b}@media print{.section{box-shadow:none}}`;

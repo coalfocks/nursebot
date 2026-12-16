@@ -328,6 +328,44 @@ describe('Feedback loaded from a directory row', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not verify saved feedback');
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+  it('keeps the signed-in school review and its download on the saved priorities', async () => {
+    const row = attempt('synthetic-attempt-7');
+    mocks.byId = {
+      ...row,
+      room: { ...row.room, case_goals: ['Updated after this assessment.'] },
+      feedback_debrief: {
+        case_key_version: 'case-key-v3-focused-goals',
+        case_goals: [
+          'Recognize Sample historical diagnosis.',
+          'MDM — Required orders. Order the simulation test.',
+          'Communication — Collect a focused history.',
+          'Communication — Confirm a plan with the team.',
+          'MDM — Review the recorded result.',
+        ],
+      },
+    };
+    await openFirst();
+    const dialog = await screen.findByRole('dialog', { name: 'Review feedback' });
+    expect(dialog).toHaveTextContent('Sample historical diagnosis');
+    expect(dialog).toHaveTextContent('Order the simulation test.');
+    expect(dialog).not.toHaveTextContent('Updated after this assessment.');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    const url = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:synthetic');
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    try {
+      fireEvent.click(screen.getAllByRole('button', { name: 'Download feedback sheet' })[0]);
+      await waitFor(() => expect(click).toHaveBeenCalledOnce());
+      const html = await (url.mock.calls[0][0] as Blob).text();
+      const page = new DOMParser().parseFromString(html, 'text/html');
+      expect(page.body).toHaveTextContent('Sample historical diagnosis');
+      expect(page.body).toHaveTextContent('Order the simulation test.');
+      expect(page.body).not.toHaveTextContent('Updated after this assessment.');
+      expect(page.querySelector('h2')?.textContent).toBe('Required orders');
+    } finally {
+      click.mockRestore();
+      url.mockRestore();
+    }
+  });
   it('does not download a partial sheet on failure and can retry from the same row', async()=>{
     const objectUrl=vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:synthetic');
     const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>undefined);
