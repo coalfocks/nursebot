@@ -1,3 +1,5 @@
+import './AnalyticsAttempts.css';
+import { clinicalTagKey } from '../lib/clinicalRoomTags';
 import { outcomeKeys, reviewCounts, reviewKeys, reviewLabels, type ReviewFocus } from '../lib/analyticsReview';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Download, ExternalLink, FileText, Loader2, RefreshCw } from 'lucide-react';
@@ -20,7 +22,7 @@ const pct = (value: number | null) => value == null ? '—' : `${value}%`;
 /** Loading, failed, and loaded are distinct: nothing renders as 0/empty until a load has succeeded. */
 type LoadState = { status: 'loading' }
   | { status: 'error'; message: string }
-  | { status: 'ready'; rows: AnalyticsRow[]; caseStartUnavailable: boolean; missingSpecialties: boolean };
+  | { status: 'ready'; rows: AnalyticsRow[]; caseStartUnavailable: boolean; tagsUnavailable: boolean; missingSpecialties: boolean };
 const EMPTY_ANALYTICS_ROWS: AnalyticsRow[] = [];
 
 export default function AdminAnalytics() {
@@ -95,9 +97,10 @@ export default function AdminAnalytics() {
     const run = async () => {
       try {
         // Every authorized attempt exactly once (keyset paging + exact-count check); throws rather than return a partial set.
-        const { rows: raw, caseStartAvailable } = await fetchAnalyticsAttempts(supabase as unknown as AnalyticsFetchClient, { schoolId: scopedSchoolId, includeTest, signal, onPage: watchRequest });
+        const { rows: raw, caseStartAvailable, clinicalTagsAvailable } = await fetchAnalyticsAttempts(supabase as unknown as AnalyticsFetchClient, { schoolId: scopedSchoolId, includeTest, signal, onPage: watchRequest });
         if (signal.aborted) return;
-        const specialtyIds = specialtyIdsFor(raw);
+        const eligible = includeTest ? raw : raw.filter(item => !item.is_sandbox && item.student?.role !== 'test_user');
+        const specialtyIds = specialtyIdsFor(eligible);
         const specialtyMap = new Map<string, string>();
         if (specialtyIds.length) {
           watchRequest();
@@ -107,9 +110,9 @@ export default function AdminAnalytics() {
             if (item.name?.trim()) specialtyMap.set(item.id, item.name.trim());
           }
         }
-        const mapped: AnalyticsRow[] = dedupeByAssignmentId(raw).map((item) => mapAnalyticsRecord(item, specialtyMap, caseStartAvailable));
+        const mapped: AnalyticsRow[] = dedupeByAssignmentId(eligible).map((item) => mapAnalyticsRecord(item, specialtyMap, caseStartAvailable));
         if (!signal.aborted) setSnapshot({ key: loadKey, load: { status: 'ready', rows: mapped, caseStartUnavailable: !caseStartAvailable,
-          missingSpecialties: specialtyIds.some(id => !specialtyMap.has(id)) } });
+          tagsUnavailable: clinicalTagsAvailable === false, missingSpecialties: specialtyIds.some(id => !specialtyMap.has(id)) } });
       } catch (err) {
         if (!signal.aborted) setSnapshot({ key: loadKey, load: { status: 'error', message: describeAnalyticsLoadError(err) } });
       } finally {
@@ -122,6 +125,8 @@ export default function AdminAnalytics() {
 
   const ready = load.status === 'ready';
   const incompleteLabels = load.status === 'ready' && load.missingSpecialties;
+  const tagsUnavailable = load.status === 'ready' && load.tagsUnavailable;
+  const topicBlocked = tagsUnavailable && Boolean(scope.clinicalTag);
   const specialtyBlocked = incompleteLabels && scope.specialty !== 'all';
   const specialtyNotice = 'Some specialty names could not be loaded. Refresh to retry or view all specialties.';
   const specialties = useMemo(() => {
@@ -131,6 +136,17 @@ export default function AdminAnalytics() {
     }
     return [...options].sort((a, b) => a.localeCompare(b));
   }, [rows, scope.specialty]);
+  const topics = useMemo(() => {
+    const byKey = new Map<string, string>();
+    for (const row of rows) {
+      for (const tag of row.clinicalTags ?? []) {
+        const key = clinicalTagKey(tag);
+        if (key && !byKey.has(key)) byKey.set(key, tag);
+      }
+    }
+    if (scope.clinicalTag) byKey.set(clinicalTagKey(scope.clinicalTag), scope.clinicalTag);
+    return [...byKey.values()].sort((a, b) => a.localeCompare(b));
+  }, [rows, scope.clinicalTag]);
   const learners = useMemo(() => [...new Map(rows.map((row) => [row.studentId, { id: row.studentId ?? '', name: row.studentName }])).values()].filter((row) => row.id), [rows]);
   const cases = useMemo(() => [...new Map(rows.map((row) => [row.roomId, { id: row.roomId, name: row.roomNumber }])).values()], [rows]);
 
@@ -142,7 +158,7 @@ export default function AdminAnalytics() {
   const dateProblem = invalidDate ? 'Enter a valid date for each boundary, or clear the date filter.'
     : scope.time === 'custom' && scope.from && scope.from > effectiveToDate(scope, asOf)
       ? 'Choose an end date on or after the start date.' : null;
-  const filteredRows = useMemo(() => dateProblem || specialtyBlocked ? EMPTY_ANALYTICS_ROWS : filterAnalyticsRows(rows, scope, asOf), [rows, scope, asOf, dateProblem, specialtyBlocked]);
+  const filteredRows = useMemo(() => dateProblem || specialtyBlocked || topicBlocked ? EMPTY_ANALYTICS_ROWS : filterAnalyticsRows(rows, scope, asOf), [rows, scope, asOf, dateProblem, specialtyBlocked, topicBlocked]);
   const selectedLearner = scope.learnerId === 'all' ? null : learners.find((item) => item.id === scope.learnerId) ?? null;
   const selectedCase = scope.caseId === 'all' ? null : cases.find((item) => String(item.id) === scope.caseId) ?? null;
   const schoolName = !scopedSchoolId ? (superAdmin ? 'All schools' : 'Your school')
@@ -210,7 +226,7 @@ export default function AdminAnalytics() {
     };
   }, [loadKey, returnPath, adminAccess, schoolMissing, reportingDay, dateProblem]);
 
-  const exportBlockedReason = specialtyBlocked ? specialtyNotice : dateProblem ? 'Fix the date range before exporting.' : load.status === 'loading' ? 'Excel is available once this scope has finished loading.'
+  const exportBlockedReason = topicBlocked ? 'Clear the clinical tag or retry loading before exporting.' : specialtyBlocked ? specialtyNotice : dateProblem ? 'Fix the date range before exporting.' : load.status === 'loading' ? 'Excel is available once this scope has finished loading.'
     : load.status === 'error' ? 'Excel is unavailable because analytics for this scope failed to load.'
       : !filteredRows.length ? 'No attempts match the current scope, so there is nothing to export.' : null;
   const exportExcel = async () => {
@@ -268,8 +284,14 @@ export default function AdminAnalytics() {
           <p id="analytics-export-note" className="sr-only">{exportBlockedReason ?? 'Export the same attempts, timing and scores shown here.'}</p>
         </div>
         <div id="analytics-filters" className={`px-4 py-3 sm:block print:hidden ${filtersOpen ? 'block' : 'hidden'}`}>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5 md:gap-3">
+        <div className={`grid grid-cols-2 gap-2 sm:grid-cols-3 md:gap-3 ${topics.length ? 'lg:grid-cols-6' : 'md:grid-cols-5'}`}>
           <label className={label}>Specialty<select value={scope.specialty} onChange={(e) => updateScope({ specialty: e.target.value })} className={control}><option value="all">All specialties</option>{specialties.map((item) => <option key={item} value={item}>{item}</option>)}{scope.specialty !== 'all' && !specialties.includes(scope.specialty) && <option value={scope.specialty}>{scope.specialty}</option>}</select></label>
+          {topics.length > 0 && <label className={label}>Clinical tag
+            <select className={control} value={scope.clinicalTag} onChange={e => updateScope({ clinicalTag: e.target.value })}>
+              <option value="">All clinical tags</option>
+              {topics.map(item => <option key={clinicalTagKey(item)} value={item}>{item}</option>)}
+            </select>
+          </label>}
           <label className={label}>Case<select value={scope.caseId} onChange={(e) => updateScope({ caseId: e.target.value })} className={control}><option value="all">All cases</option>{cases.map((item) => <option key={item.id} value={String(item.id)}>Room {item.name}</option>)}{scope.caseId !== 'all' && !selectedCase && <option value={scope.caseId}>{ready ? 'Case not in this scope' : 'Loading…'}</option>}</select></label>
           <label className={label}>Status<select value={scope.status} onChange={(e) => updateScope({ status: e.target.value })} className={control}><option value="all">All statuses</option>{ANALYTICS_STATUSES.map((item) => <option key={item} value={item}>{item.replace('_', ' ')}</option>)}</select></label>
           <label className={label}>Review focus<select value={scope.focus} className={control}
@@ -284,7 +306,7 @@ export default function AdminAnalytics() {
         </div>
         </div>
         <section aria-label="Current analytics scope" className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-b-2xl border-t border-slate-100 bg-slate-50 px-4 py-2.5 text-xs text-slate-600">
-          <strong className="text-slate-900">{load.status === 'loading' ? 'Loading this scope…' : load.status === 'error' ? 'This scope failed to load.' : specialtyBlocked ? 'Specialty totals unavailable' : dateProblem ? 'Check the selected dates.' : `${filteredRows.length} attempt${filteredRows.length === 1 ? '' : 's'} in scope`}</strong>
+          <strong className="text-slate-900">{load.status === 'loading' ? 'Loading this scope…' : load.status === 'error' ? 'This scope failed to load.' : topicBlocked ? 'Matching attempts could not be verified.' : specialtyBlocked ? 'Specialty totals unavailable' : dateProblem ? 'Check the selected dates.' : `${filteredRows.length} attempt${filteredRows.length === 1 ? '' : 's'} in scope`}</strong>
           <dl className="flex min-w-0 flex-wrap gap-x-3 gap-y-1">
             {scopeParts.map(([key,value]) => <div key={key} className={value.startsWith('All ') && key !== 'Dates' && key !== 'School' ? 'sr-only print:not-sr-only' : 'break-words'}>
               <dt className="inline">{key}: </dt><dd className="inline font-medium text-slate-800">{value}</dd>
@@ -297,6 +319,11 @@ export default function AdminAnalytics() {
         </section>
       </section>
 
+      {tagsUnavailable && <div role={topicBlocked ? 'alert' : 'status'} className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+        Clinical tags are unavailable. {topicBlocked ? 'Clear the clinical tag to view other results.' : 'All other filters still apply.'}{' '}
+        <button type="button" onClick={() => setReloadKey(n => n + 1)} className="underline">Retry tags</button>
+        {topicBlocked && <button type="button" onClick={() => updateScope({ clinicalTag: '' })} className="ml-3 underline">Clear clinical tag</button>}
+      </div>}
       {incompleteLabels && <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-900">
         {specialtyNotice} {specialtyBlocked && <button type="button" className="underline" onClick={() => updateScope({specialty: 'all'})}>View all specialties</button>}
       </div>}
@@ -306,7 +333,7 @@ export default function AdminAnalytics() {
         : dateProblem ? <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-900">
           {dateProblem} <button type="button" className="underline" onClick={() => updateScope({ time: 'all', from: '', to: '' })}>Clear dates</button>
         </div>
-        : specialtyBlocked ? null : !filteredRows.length ? <EmptyState noData={!rows.length} /> : <>
+        : specialtyBlocked || topicBlocked ? null : !filteredRows.length ? <EmptyState noData={!rows.length} /> : <>
         {caseStartUnavailable && <div role="status" className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{CASE_START_UNAVAILABLE_NOTICE}</div>}
         <nav aria-label="Review shortcuts" className="grid gap-1.5 sm:grid-cols-3">
           {reviewShortcuts.map(({ target, label, detail, urgent }) => <button
@@ -403,36 +430,37 @@ function FeedbackLabel({ row }: { row: AnalyticsRow }) {
   return reason ? <span>Not scored · {reason}</span> : <>{row.feedbackStatus ?? 'missing'}</>;
 }
 function LearnerTable({ rows, onOpen }: { rows: AnalyticsRow[]; onOpen: (attemptId: string, panel?: AttemptReviewPanel) => void }) {
-  return <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-    <h2 className="font-semibold text-slate-900">Learner attempts and evidence links</h2>
-    <p className="mt-1 text-xs text-slate-500">Open the timeline or saved feedback for an exact attempt.</p>
-    <div className="mt-4 overflow-x-auto">
-      <table className="w-full min-w-[760px] text-left text-sm">
-        <thead className="border-b text-xs uppercase text-slate-500">
-          <tr><th>Learner</th><th>Case</th><th>Status</th><th>Feedback</th><th>Domains</th><th>Review</th></tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => <tr key={row.id} className="border-b last:border-0">
-            <td className="py-3 pr-2 font-medium">{row.studentName}</td>
-            <td>Room {row.roomNumber}<span className="block text-xs text-slate-500">{row.specialty}</span></td>
-            <td>{row.status ?? 'unknown'}</td>
-            <td><FeedbackLabel row={row} /></td>
-            <td>{row.communicationScore ?? '—'} / {row.mdmScore ?? '—'}</td>
-            <td>
-              <div className="flex flex-wrap items-center gap-x-3">
-                <button type="button" onClick={() => onOpen(row.id, 'evidence')} className="inline-flex min-h-10 items-center gap-1 text-blue-700 hover:underline">
-                  <ExternalLink className="h-3 w-3" aria-hidden="true" />Open evidence
-                </button>
-                {isAssessed(row) && <button type="button" onClick={() => onOpen(row.id, 'feedback')} className="min-h-10 text-blue-700 hover:underline">
-                  Open saved feedback
-                </button>}
-              </div>
-            </td>
-          </tr>)}
-        </tbody>
-      </table>
-    </div>
-  </section>;
+  const headings = ['Learner', 'Case', 'Status', 'Feedback', 'Communication', 'Clinical reasoning', 'Review'];
+  const score = (value: number | null) => value == null ? '—' : `${value}/5`;
+  return <div className="analytics-attempts">
+    <table aria-label="Learner attempts" role="table" className="text-sm text-slate-800">
+      <thead role="rowgroup" className="border-b bg-slate-50">
+        <tr role="row">{headings.map(title => <th key={title} scope="col" role="columnheader">{title}</th>)}</tr>
+      </thead>
+      <tbody role="rowgroup">
+        {rows.map(row => <tr role="row" key={row.id} className="border-b border-slate-200 last:border-0">
+          <td role="cell" className="font-semibold">{row.studentName}</td>
+          <td role="cell">Room {row.roomNumber}<span className="block text-xs text-slate-500">{row.specialty}</span>
+            {!!row.clinicalTags?.length && <span className="block text-xs text-teal-800">{row.clinicalTags.join(' · ')}</span>}
+          </td>
+          <td role="cell"><span className="mobile-label" aria-hidden="true">Status</span>{row.status?.replace(/_/g, ' ') ?? 'unknown'}</td>
+          <td role="cell"><span className="mobile-label" aria-hidden="true">Feedback</span><FeedbackLabel row={row} /></td>
+          <td role="cell"><span className="mobile-label" aria-hidden="true">Communication</span><strong className="tabular-nums">{score(row.communicationScore)}</strong></td>
+          <td role="cell"><span className="mobile-label" aria-hidden="true">Clinical reasoning</span><strong className="tabular-nums">{score(row.mdmScore)}</strong></td>
+          <td role="cell">
+            <div className="review-links">
+              <button type="button" onClick={() => onOpen(row.id, 'evidence')} className="inline-flex min-h-9 items-center gap-1 text-blue-700 hover:underline">
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />Open evidence
+              </button>
+              {isAssessed(row) && <button type="button" onClick={() => onOpen(row.id, 'feedback')} className="min-h-9 rounded-md bg-blue-50 px-2 font-medium text-blue-800 hover:bg-blue-100">
+                Open saved feedback
+              </button>}
+            </div>
+          </td>
+        </tr>)}
+      </tbody>
+    </table>
+  </div>;
 }
 
 function GroupedTable({ rows, groupBy }: { rows: AnalyticsRow[]; groupBy: 'school' | 'specialty' }) {

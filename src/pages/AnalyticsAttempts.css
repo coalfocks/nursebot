@@ -1,0 +1,82 @@
+.analytics-attempts {
+  container-type: inline-size;
+}
+
+.analytics-attempts table {
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.analytics-attempts td,
+.analytics-attempts th {
+  padding: .7rem .5rem;
+  vertical-align: middle;
+}
+
+.analytics-attempts thead,
+.analytics-attempts .mobile-label {
+  color: #475569;
+  font-size: .75rem;
+  font-weight: 600;
+}
+
+.analytics-attempts .mobile-label {
+  display: none;
+}
+
+.analytics-attempts .review-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem .75rem;
+}
+
+@container (width < 60rem) {
+  .analytics-attempts thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .analytics-attempts table,
+  .analytics-attempts tbody {
+    display: block;
+  }
+
+  .analytics-attempts tbody tr {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: start;
+    row-gap: .65rem;
+    padding: .9rem 0;
+  }
+
+  .analytics-attempts td {
+    padding: 0 .5rem 0 0;
+  }
+
+  .analytics-attempts td:nth-child(-n+2) {
+    grid-column: span 2;
+  }
+
+  .analytics-attempts td:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .analytics-attempts .mobile-label {
+    display: block;
+    margin-bottom: .1rem;
+  }
+}
+
+@container (width < 35rem) {
+  .analytics-attempts tbody tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .analytics-attempts td:nth-child(-n+2) {
+    grid-column: span 1;
+  }
+}
