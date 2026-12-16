@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { directoryRows } from '../../supabase/functions/_shared/admin-directory';
 import { supabase } from '../lib/supabase';
 import type { Database } from '../lib/database.types';
 
@@ -26,12 +27,12 @@ export function useSchools() {
       setLoading(true);
       setError(null);
       try {
-        const { data, error: queryError } = await supabase
+        const data = await directoryRows<School>((first, last) => supabase
           .from('schools')
-          .select('id, name, display_name, slug, timezone, enabled_programs')
-          .order('display_name');
-
-        if (queryError) throw queryError;
+          .select('id, name, display_name, slug, timezone, enabled_programs', { count: 'exact' })
+          .order('display_name')
+          .order('id')
+          .range(first, last));
 
         if (isMounted) {
           setSchools(data ?? []);

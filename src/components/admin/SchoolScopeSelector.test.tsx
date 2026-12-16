@@ -10,9 +10,12 @@ const db = vi.hoisted(() => ({
 }));
 vi.mock('../../stores/authStore', () => ({useAuthStore: () => db}));
 vi.mock('../../lib/supabase', () => ({supabase: {
-  from: () => ({select: () => ({order: db.query})}),
+  from: () => ({ select: () => {
+    const chain = { order: () => chain, range: db.query };
+    return chain;
+  } }),
 }}));
-const list = {data: [{id:'s1',name:'Training',display_name:'Training School'}],error:null};
+const list = {data: [{id:'s1',name:'Training',display_name:'Training School'}],error:null,count:1};
 beforeEach(() => {
   db.profile.role = 'super_admin';
   db.activeSchoolId = 's1';
@@ -81,11 +84,26 @@ it('distinguishes campuses with the same display name and preserves the actual s
   db.query.mockResolvedValueOnce({ data: [
     { id: 's1', name: 'West', display_name: 'College', slug: 'west' },
     { id: 's2', name: 'East', display_name: 'COLLEGE ', slug: 'east' },
-  ], error: null });
+  ], error: null, count: 2 });
   render(<SchoolScopeSelector />);
   const picker = screen.getByRole('combobox');
   await waitFor(() => expect(picker).toHaveDisplayValue('College (west)'));
   expect(screen.getByRole('option', { name: 'COLLEGE (east)' })).toHaveValue('s2');
   fireEvent.change(picker, { target: { value: 's2' } });
   expect(db.setActiveSchoolId).toHaveBeenCalledWith('s2');
+});
+
+it('keeps a newly created campus on the last page selectable when the server caps school lists', async () => {
+  db.activeSchoolId = 's43';
+  const rows = Array.from({ length: 43 }, (_, i) => ({
+    id: 's' + (i + 1), name: 'Campus ' + (i + 1), slug: 'campus-' + (i + 1),
+  }));
+  db.query.mockImplementation(async (from: number) => ({
+    data: rows.slice(from, from + 17), count: rows.length, error: null,
+  }));
+  render(<SchoolScopeSelector />);
+  await waitFor(() => expect(screen.getByRole('combobox')).toHaveDisplayValue('Campus 43'));
+  expect(screen.getAllByRole('option')).toHaveLength(44);
+  expect(db.query.mock.calls.map(([from]) => from)).toEqual([0, 17, 34]);
+  expect(db.setActiveSchoolId).not.toHaveBeenCalled();
 });

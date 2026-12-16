@@ -5,7 +5,7 @@ import AdminUsers from './AdminUsers';
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 
 vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
-vi.mock('../stores/authStore', () => ({ useAuthStore: () => ({ profile: { id: 'super-1', role: 'super_admin' } }) }));
+vi.mock('../stores/authStore', () => ({ useAuthStore: () => ({ user: { id: 'super-1' }, profile: { id: 'super-1', role: 'super_admin' } }) }));
 vi.mock('../lib/roles', () => ({ isSuperAdmin: (profile: { role?: string }) => profile?.role === 'super_admin' }));
 vi.mock('../lib/supabase', () => ({ supabase: { functions: { invoke } } }));
 
