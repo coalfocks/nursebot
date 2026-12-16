@@ -17,6 +17,10 @@ export const FEEDBACK_POLL_MIN_GAP_MS = 2000;
 
 export const feedbackPollDelay = (readsSoFar: number): number => FEEDBACK_POLL_DELAYS_MS[Math.min(readsSoFar, FEEDBACK_POLL_DELAYS_MS.length - 1)];
 
+// Match the visible waiting state to the existing scheduled read budget.
+export const FEEDBACK_WAIT_MS = Array.from({ length: FEEDBACK_POLL_MAX_READS },
+  (_, index) => feedbackPollDelay(index)).reduce((total, delay) => total + delay, 0);
+
 export const isFeedbackTerminal = (status: FeedbackStatus): boolean => status === 'completed' || status === 'failed';
 
 /** True only for a completed case whose feedback is still pending or processing: the one state the fallback exists for. */

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { Loader2, Plus, Search, MessageSquare, Download, Eye, RefreshCw, X, ArrowUp, ArrowDown } from 'lucide-react';
@@ -13,15 +13,19 @@ import {
   getAssignableStudentCutoffDate,
   isAssignableStudentProfile,
 } from '../lib/studentVisibility';
+import { isRoomVisibleToSchool } from '../lib/caseVisibility';
+import { useRequestIdentity, type RequestToken } from '../hooks/useRequestIdentity';
 import { getSchoolDisplayName } from '../hooks/useSchools';
 import { classifyFeedbackScore } from '../lib/feedbackScore';
 import { withTimeout } from '../lib/asyncTimeout';
 import { buildAssignmentByIdQuery, buildAssignmentListQuery } from '../lib/assignmentQueries';
 import { safeAnalyticsReturnPath } from '../lib/analyticsScope';
-import { downloadText, eventContent, eventLabel, manifestToCsv, type AssignmentEventManifest } from '../lib/assignmentEventManifest';
+import { downloadText, eventContent, eventLabel, formatEvidenceTime, manifestToCsv, type AssignmentEventManifest } from '../lib/assignmentEventManifest';
 import { getMissingAssignmentRows, type PendingAssignmentCreate } from '../lib/assignmentCreation';
 import { FeedbackSheet, feedbackSheetStyles, mapFeedbackSheet, renderFeedbackSheetHtml } from '../lib/feedbackSheet';
 import type { FeedbackSheetAssignment } from '../lib/feedbackSheet';
+import { clinicalTagKey, clinicalTagOptions, formatClinicalTags, hasClinicalTag, roomClinicalTags, type ClinicalRoomTagRelation } from '../lib/clinicalRoomTags';
+import ClinicalTopicFilter from '../components/admin/ClinicalTopicFilter';
 
 type Assignment = Database['public']['Tables']['student_room_assignments']['Row'] & {
   student: {
@@ -32,20 +36,25 @@ type Assignment = Database['public']['Tables']['student_room_assignments']['Row'
     school_id: string | null;
     specialization_interest: string | null;
   };
-  room: {
+  room: ClinicalRoomTagRelation & {
     id: number;
     room_number: string;
     specialty_id: string | null;
+    specialty_ids: string[] | null;
     difficulty_level: string | null;
     school_id: string;
-  } | null;
+  };
 };
 
-type Room = Database['public']['Tables']['rooms']['Row'];
+type Room = Database['public']['Tables']['rooms']['Row'] & ClinicalRoomTagRelation;
 type Profile = Database['public']['Tables']['profiles']['Row'];
+type AssignmentStudent = Pick<Profile, 'id' | 'full_name' | 'study_year' | 'email' | 'school_id' | 'specialization_interest' | 'created_at'>;
+const studentDetails = (student: Pick<AssignmentStudent, 'study_year' | 'specialization_interest'>, school?: string) =>
+  [student.study_year ? `Year ${student.study_year}` : '', student.specialization_interest?.trim(), school].filter(Boolean).join(' • ');
+
 type ChatMessage = Database['public']['Tables']['chat_messages']['Row'];
-type Specialty = Database['public']['Tables']['specialties']['Row'];
-type School = Database['public']['Tables']['schools']['Row'];
+type Specialty = Pick<Database['public']['Tables']['specialties']['Row'], 'id' | 'name'>;
+type School = Database['public']['Tables']['schools']['Row'] & { display_name?: string | null };
 
 type AssignmentCreateStatus = {
   kind: 'error' | 'success' | 'info';
@@ -56,16 +65,142 @@ type AssignmentCreateStatus = {
 
 type EvidenceAudit = AssignmentEventManifest;
 
+const assignmentListClient = {
+  from: (table: 'student_room_assignments') => supabase.from(table),
+};
+const CATALOG_PAGE_SIZE = 500;
+const ASSIGNMENT_BATCH_SIZE = 100;
+
+async function readCatalogPages<T extends { id: string | number }>(
+  fetchPage: (start: number, end: number) => PromiseLike<{ data: T[] | null; error: unknown; count: number | null }>,
+  incompleteMessage = 'The assignment list is incomplete or changed while loading. Please retry.',
+) {
+  const rows: T[] = [];
+  const ids = new Set<T['id']>();
+  const incomplete = new Error(incompleteMessage);
+  let total: number | undefined;
+  while (total === undefined || rows.length < total) {
+    const { data, error, count } = await fetchPage(rows.length, rows.length + CATALOG_PAGE_SIZE - 1);
+    if (error) throw error;
+    if (count === null || !Number.isSafeInteger(count) || count < 0 || !data ||
+        (total !== undefined && count !== total) || (!data.length && count > rows.length) ||
+        rows.length + data.length > count) throw incomplete;
+    total = count;
+    for (const row of data) {
+      if (ids.has(row.id)) throw incomplete;
+      ids.add(row.id);
+      rows.push(row);
+    }
+  }
+  return rows;
+}
+
+function readAssignmentPages(scope: string | null, current: () => boolean) {
+  return readCatalogPages<Assignment>(async (start, end) => {
+    if (!current()) throw new Error('The selected school changed.');
+    const page = await buildAssignmentListQuery(assignmentListClient, scope).range(start, end);
+    return { ...page, data: page.data as Assignment[] | null };
+  });
+}
+
+// Only match whole aliases. Preserve custom specialty labels, including numeric suffixes.
+const specialtyAliases = new Map<string, string>([
+  ['internalmedicine', 'im'], ['im', 'im'],
+  ['obgyn', 'obgyn'], ['obstetricsandgynecology', 'obgyn'], ['obstetricsgynecology', 'obgyn'],
+  ['surgery', 'surgery'], ['generalsurgery', 'surgery'],
+  ['psychiatry', 'psych'], ['psych', 'psych'],
+  ['pediatrics', 'peds'], ['pediatry', 'peds'], ['peds', 'peds'],
+  ['emergencymedicine', 'em'], ['em', 'em'],
+  ['familymedicine', 'fm'], ['fm', 'fm'],
+]);
+
+function specialtyKey(value?: string | null) {
+  const name = value?.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase() ?? '';
+  return specialtyAliases.get(name.replace(/[\s.&/_-]/g, '')) ?? name;
+}
+
+type SpecialtyRef = Pick<Room, 'specialty_id' | 'specialty_ids'>;
+const specialtyIds = (room: SpecialtyRef) => [room.specialty_id, ...(room.specialty_ids ?? [])]
+  .filter((id): id is string => Boolean(id));
+
+// A shared case can reference a specialty owned by its authoring school.
+// Resolve only referenced names with the signed-in admin's existing access.
+async function sharedSpecialties(
+  rooms: Room[], scope: string, known: Specialty[], current: () => boolean,
+) {
+  const resolved = new Set(known.map(item => item.id));
+  const missing = new Set<string>();
+  for (const room of rooms) {
+    if (room.school_id === scope || !isRoomVisibleToSchool(room, scope)) continue;
+    for (const id of specialtyIds(room)) {
+      if (!resolved.has(id)) missing.add(id);
+    }
+  }
+  const ids = [...missing];
+  const extra: Specialty[] = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    if (!current()) break;
+    const batch = ids.slice(i, i + 50);
+    const labels = supabase.from('specialties').select('id, name', { count: 'exact' })
+      .in('id', batch).order('id');
+    const matches = await readCatalogPages<Specialty>((start, end) => labels.range(start, end));
+    extra.push(...matches.filter(label => batch.includes(label.id)));
+  }
+  return extra;
+}
+
+function AssignmentFeedback({ assignment }: { assignment: Assignment & { technical_incomplete?: boolean | null } }) {
+  const feedback = assignment.nurse_feedback;
+  const legacyValue = feedback && typeof feedback === 'object' && !Array.isArray(feedback)
+    ? feedback.overall_score : undefined;
+  const legacy = classifyFeedbackScore(legacyValue, 'legacy');
+  const scores: string[] = [];
+  for (const [name, value] of [['Communication', assignment.communication_score], ['MDM', assignment.mdm_score]] as const) {
+    const score = classifyFeedbackScore(value);
+    if (score.kind === 'canonical') scores.push(name + ' ' + score.displayText);
+  }
+
+  // A failed refresh can leave valid scores from an earlier assessment. Keep both facts visible.
+  const status = assignment.feedback_status;
+  const saved = scores.length > 0 || Boolean(feedback) || Boolean(assignment.feedback_generated_at);
+  let label = saved ? 'Saved feedback' : 'No feedback yet';
+  if (assignment.status === 'completed') {
+    if (status === 'failed') label = 'Feedback unavailable';
+    else if (status === 'processing' || status === 'pending') label = 'Feedback pending';
+    else if (assignment.technical_incomplete && !scores.length && legacy.kind !== 'legacy') label = 'No score assigned';
+    else if (status === 'completed') label = 'Feedback provided';
+  }
+
+  return (
+    <div className="max-w-sm whitespace-normal text-sm">
+      {scores.length > 0 && <div className="font-medium text-gray-900">{scores.join(' · ')}</div>}
+      <div className={status === 'failed' ? 'text-amber-800' : 'text-gray-600'}>{label}</div>
+      {legacy.kind === 'legacy' && (
+        <details className="mt-1 text-xs text-gray-600">
+          <summary className="cursor-pointer">{legacy.displayText}</summary>
+          <p>{legacy.explanation}</p>
+        </details>
+      )}
+    </div>
+  );
+}
+
 export default function AssignmentManager() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, profile, activeSchoolId } = useAuthStore();
   const hasAdmin = hasAdminAccess(profile);
   const superAdmin = isSuperAdmin(profile);
   const scopedSchoolId = superAdmin ? activeSchoolId : profile?.school_id ?? null;
+  const missingSchool = hasAdmin && !superAdmin && !scopedSchoolId;
+  const canLoad = Boolean(user && hasAdmin && !missingSchool);
+  const schoolScopeKey = JSON.stringify([user?.id, profile?.role, scopedSchoolId]);
+  const schoolRequest = useRequestIdentity(schoolScopeKey);
+  const [loadedSchoolScopeKey, setLoadedSchoolScopeKey] = useState<string | null>(null);
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [loading, setLoading] = useState(true);
+  const schoolLoading = loading || loadedSchoolScopeKey !== schoolScopeKey;
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [students, setStudents] = useState<Profile[]>([]);
+  const [students, setStudents] = useState<AssignmentStudent[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [specialties, setSpecialties] = useState<Specialty[]>([]);
   const [schools, setSchools] = useState<School[]>([]);
@@ -82,24 +217,44 @@ export default function AssignmentManager() {
     status: '',
     studentId: '',
     roomIds: [] as string[],
-    specialtyId: '',
+    specialtyName: '',
+    clinicalTag: '',
     search: ''
   });
+  const [listPage, setListPage] = useState(0);
+  useLayoutEffect(() => { setListPage(0); }, [filters, schoolScopeKey, assignments]);
   const [showAssignModal, setShowAssignModal] = useState(false);
   const [targetingMode, setTargetingMode] = useState<'individual' | 'bulk'>('individual');
   const [selectedStudent, setSelectedStudent] = useState<string>('');
   const [studentSearch, setStudentSearch] = useState('');
   const [selectedRooms, setSelectedRooms] = useState<string[]>([]);
+  const [roomSpecialty, setRoomSpecialty] = useState('');
+  const [roomClinicalTag, setRoomClinicalTag] = useState('');
   const [windowStart, setWindowStart] = useState<string>('');
   const [windowEnd, setWindowEnd] = useState<string>('');
   const [selectedTimezone, setSelectedTimezone] = useState<string>(Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Denver');
   const [bulkTargetSchoolId, setBulkTargetSchoolId] = useState<string>('');
   const [bulkTargetSpecialty, setBulkTargetSpecialty] = useState<string>('');
   const [selectedBulkStudents, setSelectedBulkStudents] = useState<string[]>([]);
-  const [createStatus, setCreateStatus] = useState<AssignmentCreateStatus | null>(null);
-  const [pendingAssignmentCreate, setPendingAssignmentCreate] = useState<PendingAssignmentCreate | null>(null);
+  const [createStatusMessage, setCreateStatus] = useState<AssignmentCreateStatus | null>(null);
+  const [pendingCreateByScope, setPendingCreateByScope] = useState<{
+    key: string; request: PendingAssignmentCreate;
+  } | null>(null);
   const [createInFlight, setCreateInFlight] = useState(false);
+  const createLock = useRef(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const canContinueCreate = (scope: RequestToken) => mounted.current && schoolRequest.isCurrent(scope);
+  const mutationToken = useRef<RequestToken | null>(null);
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [scheduleError, setScheduleError] = useState('');
   const [editingAssignment, setEditingAssignment] = useState<{
+    original: Assignment;
+    schoolKey: string;
+    release: string;
     id: string;
     window_start: string;
     window_end: string;
@@ -117,10 +272,13 @@ export default function AssignmentManager() {
   const evidenceCloseButtonRef = useRef<HTMLButtonElement>(null);
   // Chat evidence is secondary: a failed lookup must never hide assignments or read as "no chat".
   // 'loaded' = lookup confirmed which assignments have persisted chat; 'unavailable' = lookup failed (unknown).
-  const [chatEvidence, setChatEvidence] = useState<{ status: 'loading' | 'loaded' | 'unavailable'; ids: Set<string> }>({ status: 'loaded', ids: new Set() });
+  const [chatResult, setChatResult] = useState<{
+    key: string; source: Assignment[]; status: 'loaded' | 'unavailable'; ids: Set<string>;
+  } | null>(null);
+  const [chatRetry, setChatRetry] = useState(0);
+  const chatRequestId = useRef(0);
   // Monotonic list-load token: responses from an older load (e.g. before a school switch) are discarded.
   const listLoadSeqRef = useRef(0);
-  const chatEvidenceSeqRef = useRef(0);
   const [reloadToken, setReloadToken] = useState(0);
   const [rerunningAssessments, setRerunningAssessments] = useState<Set<string>>(new Set());
   const assignableStudents = students.filter((student) => isAssignableStudentProfile(student));
@@ -130,11 +288,49 @@ export default function AssignmentManager() {
   const requestedAttemptId = searchParams.get('attempt');
   const requestedPanel: 'feedback' | 'evidence' = searchParams.get('panel') === 'feedback' ? 'feedback' : 'evidence';
   const analyticsReturnPath = safeAnalyticsReturnPath(searchParams.get('returnTo'));
+  // Analytics already chose an attempt. Defer the roster, room directory and
+  // class eligibility requests until the user actually opens Case Assignments.
+  const directReview = Boolean(requestedAttemptId && analyticsReturnPath);
   const [attemptLinkStatus, setAttemptLinkStatus] = useState<{ kind: 'info' | 'error'; message: string } | null>(null);
+  const linkRequest = useRequestIdentity(JSON.stringify([schoolScopeKey, requestedAttemptId, requestedPanel, directReview]));
   const handledAttemptLinkRef = useRef<string | null>(null);
-  const pendingAssignmentStorageKey = user
+  const evidenceRequestId = useRef(0);
+  const pendingAssignmentStorageKey = user && canLoad
     ? `assignment-create-pending:${user.id}:${scopedSchoolId ?? 'all-schools'}`
     : null;
+  const pendingAssignmentCreate = pendingCreateByScope && pendingCreateByScope.key === pendingAssignmentStorageKey
+    ? pendingCreateByScope.request : null;
+  const createStatus: AssignmentCreateStatus | null = createStatusMessage ?? (pendingAssignmentCreate ? {
+    kind: 'info',
+    code: 'ASSIGNMENT_CREATE_RECOVERED',
+    message: 'An earlier assignment request was not confirmed. Retry the original request to read back its assignments.',
+    requestId: pendingAssignmentCreate.requestId,
+  } : null);
+
+  const resetAssignmentDraft = useCallback(() => {
+    setSelectedStudent('');
+    setStudentSearch('');
+    setSelectedRooms([]);
+    setRoomSpecialty('');
+    setRoomClinicalTag('');
+    setWindowStart('');
+    setWindowEnd('');
+    setTargetingMode('individual');
+    setBulkTargetSchoolId('');
+    setBulkTargetSpecialty('');
+    setSelectedBulkStudents([]);
+  }, []);
+
+  useEffect(() => {
+    setShowAssignModal(false);
+    setFilters(previous => previous.clinicalTag ? { ...previous, clinicalTag: '' } : previous);
+    setCreateStatus(null);
+    resetAssignmentDraft();
+    mutationToken.current = null;
+    setEditingAssignment(null);
+    setSavingSchedule(false);
+    setScheduleError('');
+  }, [schoolScopeKey, resetAssignmentDraft]);
 
   useEffect(() => {
     if (!pendingAssignmentStorageKey || pendingAssignmentCreate) return;
@@ -143,13 +339,7 @@ export default function AssignmentManager() {
       if (!raw) return;
       const parsed = JSON.parse(raw) as PendingAssignmentCreate;
       if (typeof parsed.requestId === 'string' && Array.isArray(parsed.assignments) && parsed.assignments.length > 0) {
-        setPendingAssignmentCreate(parsed);
-        setCreateStatus({
-          kind: 'info',
-          code: 'ASSIGNMENT_CREATE_RECOVERED',
-          message: 'An earlier assignment request was not confirmed. Retry it to read back the original request before creating anything new.',
-          requestId: parsed.requestId,
-        });
+        setPendingCreateByScope({ key: pendingAssignmentStorageKey, request: parsed });
       }
     } catch (error) {
       console.error('Unable to recover pending assignment creation:', error);
@@ -158,8 +348,8 @@ export default function AssignmentManager() {
   }, [pendingAssignmentStorageKey, pendingAssignmentCreate]);
 
   const persistPendingAssignmentCreate = (request: PendingAssignmentCreate) => {
-    setPendingAssignmentCreate(request);
     if (!pendingAssignmentStorageKey) return;
+    setPendingCreateByScope({ key: pendingAssignmentStorageKey, request });
     try {
       window.localStorage.setItem(pendingAssignmentStorageKey, JSON.stringify(request));
     } catch (error) {
@@ -168,8 +358,8 @@ export default function AssignmentManager() {
   };
 
   const clearPendingAssignmentCreate = () => {
-    setPendingAssignmentCreate(null);
     if (!pendingAssignmentStorageKey) return;
+    setPendingCreateByScope(current => current?.key === pendingAssignmentStorageKey ? null : current);
     try {
       window.localStorage.removeItem(pendingAssignmentStorageKey);
     } catch (error) {
@@ -177,27 +367,6 @@ export default function AssignmentManager() {
     }
   };
 
-  const fetchPersistedChatAssignmentIds = async (assignmentIds: string[]) => {
-    const result = new Set<string>();
-    // Keep the `in` filter bounded. All-school admin views can contain thousands
-    // of assignments, and a 1,000-ID URL can exceed the REST gateway envelope.
-    const pageSize = 200;
-    for (let from = 0; from < assignmentIds.length; from += pageSize) {
-      const { data, error } = await withTimeout(
-        supabase
-          .from('chat_messages')
-          .select('assignment_id')
-          .in('assignment_id', assignmentIds.slice(from, from + pageSize))
-          .range(0, pageSize - 1),
-        'chat evidence lookup'
-      );
-      if (error) throw error;
-      (data ?? []).forEach((message) => result.add(message.assignment_id));
-    }
-    return result;
-  };
-
-  // Secondary lookup. Never throws and never clears the assignment rows; on failure the evidence is 'unavailable'.
   // Eligible-case list for the picker. Never fails the assignment list; on failure the picker offers nothing.
   const loadClassEligibility = async () => {
     const seq = ++classEligibilitySeqRef.current;
@@ -206,38 +375,28 @@ export default function AssignmentManager() {
     if (seq === classEligibilitySeqRef.current) setClassEligibility(result);
   };
 
-  const loadChatEvidence = async (assignmentIds: string[], listSeq: number) => {
-    const chatSeq = ++chatEvidenceSeqRef.current;
-    const current = () => listSeq === listLoadSeqRef.current && chatSeq === chatEvidenceSeqRef.current;
-    if (assignmentIds.length === 0) {
-      setChatEvidence({ status: 'loaded', ids: new Set() });
+  useEffect(() => {
+    if (!canLoad) return;
+    const request = schoolRequest.capture();
+    handledAttemptLinkRef.current = null;
+    const seq = ++listLoadSeqRef.current;
+    const isCurrent = () => seq === listLoadSeqRef.current && schoolRequest.isCurrent(request);
+    evidenceRequestId.current += 1;
+    chatRequestId.current += 1;
+    setSelectedChatMessages([]);
+    setSelectedAssignment(null);
+    setReviewAssignment(null);
+    setShowEvidenceModal(false);
+    setShowChatModal(false);
+    setEvidenceAudit(null);
+    setEvidenceError(null);
+    setAttemptLinkStatus(null);
+    if (directReview) {
+      setLoading(true);
+      setAssignments([]);
+      setRooms([]);
       return;
     }
-    setChatEvidence({ status: 'loading', ids: new Set() });
-    try {
-      const ids = await fetchPersistedChatAssignmentIds(assignmentIds);
-      if (current()) setChatEvidence({ status: 'loaded', ids });
-    } catch (error) {
-      console.error('Chat evidence lookup failed; assignments remain listed:', error);
-      if (current()) setChatEvidence({ status: 'unavailable', ids: new Set() });
-    }
-  };
-
-  const retryChatEvidence = () => {
-    void loadChatEvidence(assignments.map((assignment) => assignment.id), listLoadSeqRef.current);
-  };
-
-  const getOverallScore = (feedback: Database['public']['Tables']['student_room_assignments']['Row']['nurse_feedback']) => {
-    if (feedback && typeof feedback === 'object' && !Array.isArray(feedback) && 'overall_score' in feedback) {
-      return feedback.overall_score;
-    }
-    return undefined;
-  };
-
-  useEffect(() => {
-    if (!hasAdmin) return;
-    const seq = ++listLoadSeqRef.current;
-    const isCurrent = () => seq === listLoadSeqRef.current;
     const loadData = async () => {
       setLoading(true);
       setLoadError(null);
@@ -245,85 +404,101 @@ export default function AssignmentManager() {
       setClassEligibility({ status: 'loading' });
       // Never show rows from a previous school scope while the new scope loads (or if it fails).
       setAssignments([]);
-      setChatEvidence({ status: 'loaded', ids: new Set() });
+      setChatResult(null);
       try {
-        // Scope check: a school admin must be bound to a school; never fall back to an unscoped list.
-        if (!superAdmin && !scopedSchoolId) {
-          throw new Error('Your account is not linked to a school, so no assignments can be shown.');
-        }
-        const assignmentsQuery = buildAssignmentListQuery(supabase, scopedSchoolId);
+        const assignmentsQuery = readAssignmentPages(scopedSchoolId, isCurrent);
 
         let studentsQuery = supabase
           .from('profiles')
-          .select('id, full_name, study_year, email, role, school_id, specialization_interest, created_at')
+          .select('id, full_name, study_year, email, role, school_id, specialization_interest, created_at', { count: 'exact' })
           .eq('role', 'student')
-          .order('full_name');
+          .order('full_name')
+          .order('id');
 
-        let roomsQuery = supabase
-          .from('rooms')
-          .select('*')
-          .order('room_number');
+        const loadRooms = async (includeTags: boolean) => {
+          const directory = supabase.from('rooms');
+          const builder = includeTags
+            ? directory.select('*, room_clinical_tags(labels)', { count: 'exact' })
+            : directory.select('*', { count: 'exact' });
+          let roomsQuery = builder.order('room_number').order('id');
+          if (scopedSchoolId) {
+            roomsQuery = roomsQuery.or(`school_id.eq.${scopedSchoolId},available_school_ids.cs.{${scopedSchoolId}},available_school_ids.eq.{}`);
+          }
+          return readCatalogPages<Room>((start, end) => roomsQuery.range(start, end));
+        };
+        const loadRoomDirectory = async () => {
+          try {
+            return await loadRooms(true);
+          } catch (error) {
+            // An older deployment may lack tag storage. Restart paging under the same scope.
+            const failure = error as { code?: string; message?: string } | null;
+            if (!isCurrent() || !['PGRST200', 'PGRST205', '42P01'].includes(failure?.code ?? '')
+              || !failure?.message?.includes('room_clinical_tags')) throw error;
+            return loadRooms(false);
+          }
+        };
 
         let specialtiesQuery = supabase
           .from('specialties')
-          .select('*')
-          .order('name');
+          .select('id, name', { count: 'exact' })
+          .order('name')
+          .order('id');
 
+        let schoolsQuery = supabase.from('schools').select('*', { count: 'exact' }).order('name').order('id');
         if (scopedSchoolId) {
+          schoolsQuery = schoolsQuery.eq('id', scopedSchoolId);
           studentsQuery = studentsQuery.eq('school_id', scopedSchoolId);
-          roomsQuery = roomsQuery.or(`school_id.eq.${scopedSchoolId},available_school_ids.cs.{${scopedSchoolId}},available_school_ids.cs.{}`);
           specialtiesQuery = specialtiesQuery.or(`school_id.eq.${scopedSchoolId},school_id.is.null`);
         }
 
         const [
           assignmentsResult,
-          studentsResult,
-          roomsResult,
-          specialtiesResult,
-          schoolsResult,
+          scopedStudents,
+          scopedRooms,
+          scopedSpecialties,
+          scopedSchools,
         ] = await withTimeout(Promise.all([
           assignmentsQuery,
-          studentsQuery,
-          roomsQuery,
-          specialtiesQuery,
-          supabase.from('schools').select('*').order('name'),
+          readCatalogPages((start, end) => studentsQuery.range(start, end)),
+          loadRoomDirectory(),
+          readCatalogPages((start, end) => specialtiesQuery.range(start, end)),
+          readCatalogPages((start, end) => schoolsQuery.range(start, end)),
         ]), 'case assignments data load', 30000);
 
-        if (assignmentsResult.error) throw assignmentsResult.error;
-        if (studentsResult.error) throw studentsResult.error;
-        if (roomsResult.error) throw roomsResult.error;
-        if (specialtiesResult.error) throw specialtiesResult.error;
-        if (schoolsResult.error) throw schoolsResult.error;
 
         if (!isCurrent()) return;
-        const loadedAssignments = ((assignmentsResult.data ?? []) as Assignment[]).filter(a => a.room !== null);
+        const shared = scopedSchoolId
+          ? await withTimeout(sharedSpecialties(scopedRooms, scopedSchoolId, scopedSpecialties, isCurrent), 'shared specialty labels', 15000)
+          : [];
+        if (!isCurrent()) return;
+        const loadedAssignments = assignmentsResult.filter(a => a.room !== null);
+        if (!schoolRequest.isCurrent(request)) return;
         setAssignments(loadedAssignments);
-        setStudents(studentsResult.data || []);
-        setRooms(roomsResult.data || []);
-        setSpecialties(specialtiesResult.data || []);
-        setSchools(schoolsResult.data || []);
-        setLoading(false);
+        setStudents(scopedStudents);
+        setRooms(scopedRooms);
+        setSpecialties([...scopedSpecialties, ...shared]);
+        setSchools(scopedSchools);
         void loadClassEligibility();
-        // Chat evidence loads after the rows are shown; its failure cannot fail the list.
-        void loadChatEvidence(loadedAssignments.map((assignment) => assignment.id), seq);
       } catch (error) {
         if (!isCurrent()) return;
         console.error('Error fetching data:', error);
         // Fail closed: primary assignment or scope failures show no rows at all.
         setAssignments([]);
         setLoadError(error instanceof Error ? error.message : 'Unable to load case assignments.');
-        setLoading(false);
+      } finally {
+        if (isCurrent()) {
+          setLoadedSchoolScopeKey(schoolScopeKey);
+          setLoading(false);
+        }
       }
     };
 
     void loadData();
-    // reloadToken drives the explicit "Try again" after a fail-closed load error. loadChatEvidence only touches refs,
-    // state setters and the client, and its result is guarded by the load token, so it is not a dependency.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasAdmin, superAdmin, scopedSchoolId, reloadToken]);
+  }, [canLoad, scopedSchoolId, schoolRequest, schoolScopeKey, reloadToken, directReview]);
 
   useEffect(() => {
-    if (loading || !requestedStudentId || showAssignModal || pendingAssignmentCreate) return;
+    if (!canLoad || loadError || schoolLoading || !requestedStudentId || showAssignModal || pendingAssignmentCreate) return;
 
     const requestedStudent = assignableStudents.find((student) => student.id === requestedStudentId);
     if (!requestedStudent) {
@@ -342,32 +517,123 @@ export default function AssignmentManager() {
     setCreateStatus(null);
     setShowAssignModal(true);
     setSearchParams({}, { replace: true });
-  }, [assignableStudents, loading, pendingAssignmentCreate, requestedStudentId, setSearchParams, showAssignModal]);
+  }, [assignableStudents, canLoad, loadError, schoolLoading, pendingAssignmentCreate, requestedStudentId, setSearchParams, showAssignModal]);
+
+  const handleViewEvidence = useCallback(async (assignment: Assignment) => {
+    if (scopedSchoolId && assignment.school_id !== scopedSchoolId) return;
+    const request = schoolRequest.capture();
+    chatRequestId.current += 1;
+    setShowChatModal(false);
+    setSelectedChatMessages([]);
+    const id = ++evidenceRequestId.current;
+    const current = () => schoolRequest.isCurrent(request) && evidenceRequestId.current === id;
+    setSelectedAssignment(assignment);
+    setShowEvidenceModal(true);
+    setEvidenceAudit(null);
+    setEvidenceError(null);
+    setEvidenceLoading(true);
+    try {
+      const { data, error: manifestError } = await withTimeout(supabase.rpc(
+        'get_assignment_event_manifest' as never, { p_assignment_id: assignment.id } as never,
+      ), 'Assignment timeline');
+      const manifest = data as unknown as EvidenceAudit | null;
+      if (!current()) return;
+      if (manifestError) throw manifestError;
+      if (!manifest || !Array.isArray(manifest.events)) throw new Error('The assignment history manifest was not returned by the server.');
+      if (manifest.assignment_id !== assignment.id) throw new Error('This timeline does not match the selected attempt.');
+      if (!Array.isArray(manifest.gaps) || manifest.gaps.some((gap) => typeof gap !== 'string') ||
+          manifest.events.some((entry) => !entry || typeof entry.event_id !== 'string' ||
+            typeof entry.event_type !== 'string' ||
+            (entry.occurred_at != null && typeof entry.occurred_at !== 'string') ||
+            (entry.timezone != null && typeof entry.timezone !== 'string'))) {
+        throw new Error('The returned timeline is incomplete. Close this review and try again.');
+      }
+      setEvidenceAudit(manifest);
+    } catch (error) {
+      if (!current()) return;
+      console.error('Error fetching assignment evidence audit:', error);
+      setEvidenceError(error instanceof Error ? error.message : 'Unable to read assignment evidence audit.');
+    } finally {
+      if (current()) setEvidenceLoading(false);
+    }
+  }, [scopedSchoolId, schoolRequest]);
+
+  // History navigation may change or remove a deep link without remounting this page.
+  // Remove the previous review before the next link becomes visible.
+  useLayoutEffect(() => {
+    handledAttemptLinkRef.current = null;
+    evidenceRequestId.current += 1;
+    chatRequestId.current += 1;
+    setShowChatModal(false);
+    setSelectedChatMessages([]);
+    setShowEvidenceModal(false);
+    setEvidenceAudit(null);
+    setEvidenceError(null);
+    setReviewAssignment(null);
+    setAttemptLinkStatus(null);
+  }, [schoolScopeKey, requestedAttemptId, requestedPanel, directReview]);
+
+  const linkMounted = useRef(false);
+  useLayoutEffect(() => {
+    linkMounted.current = true;
+    return () => { linkMounted.current = false; evidenceRequestId.current += 1; };
+  }, []);
 
   useEffect(() => {
-    if (loading || loadError || !requestedAttemptId) return;
-    const linkKey = `${scopedSchoolId ?? 'all'}:${requestedAttemptId}:${requestedPanel}`;
+    if (!canLoad || !requestedAttemptId || (!directReview && (schoolLoading || loadError))) return;
+    const request = linkRequest.capture();
+    const linkKey = request.key;
     if (handledAttemptLinkRef.current === linkKey) return;
     handledAttemptLinkRef.current = linkKey;
     const open = (assignment: Assignment) => {
-      setAttemptLinkStatus(null);
-      if (requestedPanel === 'feedback') handleReviewFeedback(assignment);
-      else void handleViewEvidence(assignment);
-    };
-    const listed = assignments.find((assignment) => assignment.id === requestedAttemptId);
-    if (listed) { open(listed); return; }
-    // Not in the default list (e.g. a test/sandbox attempt). Read it by id with the same school scope; RLS still decides.
-    setAttemptLinkStatus({ kind: 'info', message: 'Opening the linked attempt…' });
-    void (async () => {
-      const { data, error } = await buildAssignmentByIdQuery(supabase as never, requestedAttemptId, scopedSchoolId);
-      if (error || !data || !(data as Assignment).room) {
+      if (!linkRequest.isCurrent(request)) return;
+      // The room may belong to a different school when this assignment uses a shared teaching case.
+      if (!assignment.student_id || assignment.student?.id !== assignment.student_id ||
+          assignment.room_id == null || assignment.room?.id !== assignment.room_id) {
         setAttemptLinkStatus({ kind: 'error', message: 'The linked attempt is not available to you in the current school scope.' });
         return;
       }
-      open(data as Assignment);
+      setAttemptLinkStatus(null);
+      if (requestedPanel === 'feedback') setReviewAssignment(assignment);
+      else void handleViewEvidence(assignment);
+    };
+    const listed = !directReview && assignments.find((assignment) =>
+      assignment.id === requestedAttemptId && (!scopedSchoolId || assignment.school_id === scopedSchoolId),
+    );
+    if (listed && requestedPanel === 'evidence') { open(listed); return; }
+    // Saved feedback needs the complete row even if its summary was in the directory.
+    setAttemptLinkStatus({ kind: 'info', message: 'Opening the linked attempt…' });
+    void (async () => {
+      try {
+        const current = () => linkMounted.current && linkRequest.isCurrent(request);
+        const load = (tags: boolean) => buildAssignmentByIdQuery(supabase as never, requestedAttemptId, scopedSchoolId, tags);
+        const readRow = async () => {
+          const includeTags = directReview && requestedPanel === 'feedback';
+          const result = await load(includeTags);
+          const failure = result.error as { code?: string; message?: string } | null;
+          // Older deployments have no tag relation. Keep the same ID, school,
+          // permissions and timeout when retrying without optional metadata.
+          if (includeTags && current() && ['PGRST200', 'PGRST205', '42P01'].includes(failure?.code ?? '')
+            && failure?.message?.includes('room_clinical_tags')) return load(false);
+          return result;
+        };
+        const { data, error } = await withTimeout(readRow(), 'Linked assignment');
+        if (!current()) return;
+        const row = data as Assignment | null;
+        if (error || !row?.room || !row.student || row.id !== requestedAttemptId ||
+            (scopedSchoolId && row.school_id !== scopedSchoolId)) {
+          setAttemptLinkStatus({ kind: 'error', message: 'The linked attempt is not available to you in the current school scope.' });
+          return;
+        }
+        open(row);
+      } catch {
+        if (linkMounted.current && linkRequest.isCurrent(request)) {
+          setAttemptLinkStatus({ kind: 'error', message: 'The linked attempt could not be loaded. Return to Analytics and try again.' });
+        }
+      }
     })();
     // Guarded by handledAttemptLinkRef so each deep link opens once, even when the list reloads.
-  }, [assignments, loadError, loading, requestedAttemptId, requestedPanel, scopedSchoolId]);
+  }, [assignments, canLoad, loadError, schoolLoading, requestedAttemptId, requestedPanel, scopedSchoolId, linkRequest, handleViewEvidence, directReview]);
 
   const clearAttemptLink = () => {
     if (!requestedAttemptId) return;
@@ -377,24 +643,22 @@ export default function AssignmentManager() {
     setSearchParams(next, { replace: true });
   };
 
-  const fetchAssignments = async () => {
+  const fetchAssignments = async (): Promise<void> => {
+    const request = schoolRequest.capture();
     const seq = listLoadSeqRef.current;
-    const query = buildAssignmentListQuery(supabase, scopedSchoolId);
-
-    const { data, error } = await query;
-
-    if (error) throw error;
+    const data = await withTimeout(readAssignmentPages(scopedSchoolId,
+      () => seq === listLoadSeqRef.current && schoolRequest.isCurrent(request)), 'assignment refresh', 30000);
     // A school switch started a newer load: drop this (older-scope) response.
     if (seq !== listLoadSeqRef.current) return;
-    const loadedAssignments = ((data ?? []) as Assignment[]).filter(a => a.room !== null);
+    const loadedAssignments = data.filter(a => a.room !== null);
+    if (!schoolRequest.isCurrent(request)) return;
     setAssignments(loadedAssignments);
-    void loadChatEvidence(loadedAssignments.map((assignment) => assignment.id), seq);
   };
 
   const validateRoomOrdersConfig = (room: Room): boolean => {
     if (!room.orders_config) return false;
     const config = room.orders_config as { labs?: Array<{ name: string; type: string }> };
-    return config.labs && config.labs.length > 0;
+    return Array.isArray(config.labs) && config.labs.length > 0;
   };
 
 
@@ -424,7 +688,7 @@ export default function AssignmentManager() {
     }
 
     // Ensure there's enough time for the window (at least 20 minutes for multiple cases)
-    const minWindowDuration = 20 * 60 * 1000; // 20 minutes in ms
+    const minWindowDuration = FIRST_CASE_WINDOW_MINUTES * 60 * 1000; // 20 minutes in ms
     if (windowEndMs - windowStartMs < minWindowDuration) {
       return { valid: false, error: 'Window must be at least 20 minutes long (first case within 20 minutes of start).' };
     }
@@ -435,6 +699,7 @@ export default function AssignmentManager() {
   // Slot padding: ensures minimum time between any two assignments
   const SLOT_PADDING_MINUTES = 20;
   const FIRST_CASE_WINDOW_MINUTES = 20;
+  const minimumWindowMinutes = Math.max(FIRST_CASE_WINDOW_MINUTES, (selectedRooms.length - 1) * SLOT_PADDING_MINUTES);
 
   const moveSelectedRoom = (roomId: string, direction: 'up' | 'down') => {
     setSelectedRooms((prev) => {
@@ -462,29 +727,41 @@ export default function AssignmentManager() {
     return extras.map((extra) => minGapMs + extra);
   };
 
-  const readBackCreatedAssignments = async (request: PendingAssignmentCreate) => {
-    const { data, error } = await supabase
-      .from('student_room_assignments')
-      .select('id')
-      .in('id', request.assignments.map((assignment) => assignment.id));
-    if (error) throw error;
-    const existingIds = new Set((data ?? []).map((assignment) => assignment.id));
+  const readBackCreatedAssignments = async (request: PendingAssignmentCreate, scope: RequestToken) => {
+    const existingIds = new Set<string>();
+    const ids = request.assignments.map((assignment) => assignment.id);
+    for (let start = 0; start < ids.length; start += ASSIGNMENT_BATCH_SIZE) {
+      if (!canContinueCreate(scope)) throw new Error('School selection changed.');
+      const batch = ids.slice(start, start + ASSIGNMENT_BATCH_SIZE);
+      // A server cap smaller than the write batch must not turn existing IDs into a retry.
+      const rows = await withTimeout(readCatalogPages<{ id: string }>((first, last) => {
+        if (!canContinueCreate(scope)) throw new Error('School selection changed.');
+        return supabase.from('student_room_assignments')
+          .select('id', { count: 'exact' })
+          .in('id', batch)
+          .order('id')
+          .range(first, last);
+      }, 'Assignment verification is incomplete. Please retry.'), 'Checking assignments');
+      for (const row of rows) {
+        if (!batch.includes(row.id)) throw new Error('Unexpected assignment in verification.');
+        existingIds.add(row.id);
+      }
+    }
     return {
       existingIds,
       missing: getMissingAssignmentRows(request.assignments, existingIds),
     };
   };
 
-  const confirmAssignmentCreate = async (request: PendingAssignmentCreate) => {
-    const beforeInsert = await readBackCreatedAssignments(request);
-    if (beforeInsert.missing.length > 0) {
-      const { error } = await supabase
-        .from('student_room_assignments')
-        .insert(beforeInsert.missing);
+  const confirmAssignmentCreate = async (request: PendingAssignmentCreate, scope: RequestToken) => {
+    const { missing } = await readBackCreatedAssignments(request, scope);
+    for (let start = 0; start < missing.length; start += ASSIGNMENT_BATCH_SIZE) {
+      if (!canContinueCreate(scope)) throw new Error('School selection changed.');
+      const { error } = await withTimeout(supabase.from('student_room_assignments')
+        .insert(missing.slice(start, start + ASSIGNMENT_BATCH_SIZE)), 'Saving assignments');
       if (error) throw error;
     }
-
-    const afterInsert = await readBackCreatedAssignments(request);
+    const afterInsert = await readBackCreatedAssignments(request, scope);
     if (afterInsert.missing.length > 0) {
       const error = new Error('Assignment creation returned without confirming every requested assignment. The request is retained for a safe retry.');
       (error as Error & { code?: string }).code = 'ASSIGNMENT_CREATE_UNCONFIRMED';
@@ -492,25 +769,42 @@ export default function AssignmentManager() {
     }
   };
 
-  const resetAssignmentDraft = () => {
-    setSelectedStudent('');
-    setStudentSearch('');
-    setSelectedRooms([]);
-    setWindowStart('');
-    setWindowEnd('');
-    setTargetingMode('individual');
-    setBulkTargetSchoolId('');
-    setBulkTargetSpecialty('');
-    setSelectedBulkStudents([]);
+  const finishConfirmedAssignmentCreate = async (request: PendingAssignmentCreate, scope: RequestToken) => {
+    if (!canContinueCreate(scope)) return;
+    clearPendingAssignmentCreate();
+    const { requestId, assignments: { length } } = request;
+    const roomCount = new Set(request.assignments.map(row => row.room_id)).size;
+    const learnerCount = new Set(request.assignments.map(row => row.student_id)).size;
+    setCreateStatus({ kind: 'success', code: 'ASSIGNMENT_CREATE_CONFIRMED', message: `Assignment creation confirmed (${length} assignment${length === 1 ? '' : 's'}). ${roomCount} case${roomCount === 1 ? '' : 's'} for ${learnerCount} student${learnerCount === 1 ? '' : 's'}. Each case opens at its scheduled time.`, requestId });
+    setShowAssignModal(false);
+    resetAssignmentDraft();
+    try {
+      await fetchAssignments();
+    } catch (error) {
+      console.error('Assignment created but list refresh failed:', error);
+      if (canContinueCreate(scope)) {
+        setCreateStatus({ kind: 'info', code: 'ASSIGNMENT_CREATE_CONFIRMED_REFRESH_FAILED', message: 'Assignment creation was confirmed, but the admin list could not be refreshed. Refresh the page to read it back; no second create was attempted.', requestId });
+      }
+    }
   };
 
   const handleAssign = async () => {
+    if (createLock.current || schoolLoading || createInFlight) return;
+    createLock.current = true;
+    try {
+      await submitAssignments();
+    } finally {
+      createLock.current = false;
+    }
+  };
+
+  const submitAssignments = async () => {
+    const scope = schoolRequest.capture();
     let activeRequestId = pendingAssignmentCreate?.requestId;
     const fail = (code: string, message: string) => {
-      setCreateStatus({ kind: 'error', code, message, requestId: activeRequestId });
+      if (canContinueCreate(scope)) setCreateStatus({ kind: 'error', code, message, requestId: activeRequestId });
     };
 
-    if (createInFlight) return;
 
     // An uncertain response owns its original rows. Read them back first;
     // never rebuild a request from editable form state or create duplicates.
@@ -520,21 +814,12 @@ export default function AssignmentManager() {
       setCreateInFlight(true);
       setCreateStatus({ kind: 'info', code: 'ASSIGNMENT_CREATE_RETRYING', message: `Checking the original request before retrying ${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}…`, requestId: request.requestId });
       try {
-        await confirmAssignmentCreate(request);
-        setCreateStatus({ kind: 'success', code: 'ASSIGNMENT_CREATE_CONFIRMED', message: `Assignment creation confirmed (${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}). The student can now open the case when it becomes active.`, requestId: request.requestId });
-        clearPendingAssignmentCreate();
-        setShowAssignModal(false);
-        resetAssignmentDraft();
-        try {
-          await fetchAssignments();
-        } catch (refreshError) {
-          console.error('Assignment created but list refresh failed:', refreshError);
-          setCreateStatus({ kind: 'info', code: 'ASSIGNMENT_CREATE_CONFIRMED_REFRESH_FAILED', message: 'Assignment creation was confirmed, but the admin list could not be refreshed. Refresh the page to read it back; no second create was attempted.', requestId: request.requestId });
-        }
+        await confirmAssignmentCreate(request, scope);
+        await finishConfirmedAssignmentCreate(request, scope);
       } catch (error) {
         console.error('Error retrying assignment creation:', error);
         const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'ASSIGNMENT_CREATE_RETRY_FAILED';
-        setCreateStatus({ kind: 'error', code, message: error instanceof Error ? error.message : 'The original creation request is still unconfirmed. Your draft is retained.', requestId: request.requestId });
+        fail(code, error instanceof Error ? error.message : 'The original creation request is still unconfirmed. Your draft is retained.');
       } finally {
         setCreateInFlight(false);
       }
@@ -570,7 +855,7 @@ export default function AssignmentManager() {
     let studentsToAssign: string[] = [];
 
     if (targetingMode === 'individual') {
-      if (!selectedStudent) {
+      if (!assignableStudents.some((student) => student.id === selectedStudent)) {
         fail('STUDENT_REQUIRED', 'Select a student before creating the assignment.');
         return;
       }
@@ -579,6 +864,11 @@ export default function AssignmentManager() {
       // Bulk mode
       if (selectedBulkStudents.length === 0) {
         fail('STUDENTS_REQUIRED', 'Select at least one student before creating assignments.');
+        return;
+      }
+      const visibleStudentIds = new Set(filteredBulkStudents.map(student => student.id));
+      if (selectedBulkStudents.some(id => !visibleStudentIds.has(id))) {
+        fail('STUDENTS_SCOPE_CHANGED', 'The student list changed. Select students from the current filters before creating assignments.');
         return;
       }
       studentsToAssign = selectedBulkStudents;
@@ -619,9 +909,9 @@ export default function AssignmentManager() {
       const windowDurationMinutes = windowDuration / (60 * 1000);
 
       // Check if window duration is sufficient for selected rooms with slot padding
-      const totalSlotsNeeded = (selectedRooms.length * SLOT_PADDING_MINUTES) - SLOT_PADDING_MINUTES;
+      const totalSlotsNeeded = minimumWindowMinutes;
       if (windowDurationMinutes < totalSlotsNeeded) {
-        fail('ASSIGNMENT_WINDOW_TOO_SHORT', `With ${selectedRooms.length} room(s), the window needs at least ${totalSlotsNeeded} minutes; current window is ${windowDurationMinutes.toFixed(0)} minutes.`);
+        fail('ASSIGNMENT_WINDOW_TOO_SHORT', `Choose at least ${totalSlotsNeeded} minutes for ${selectedRooms.length} rooms. The current window is ${windowDurationMinutes.toFixed(0)} minutes.`);
         return;
       }
 
@@ -689,140 +979,136 @@ export default function AssignmentManager() {
       persistPendingAssignmentCreate(request);
       setCreateStatus({ kind: 'info', code: 'ASSIGNMENT_CREATE_PENDING', message: `Creating ${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}…`, requestId });
       setCreateInFlight(true);
-      await confirmAssignmentCreate(request);
-
-      setCreateStatus({ kind: 'success', code: 'ASSIGNMENT_CREATE_CONFIRMED', message: `Assignment creation confirmed (${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}). The student can now open the case when it becomes active.`, requestId });
-      clearPendingAssignmentCreate();
-      setShowAssignModal(false);
-      resetAssignmentDraft();
-      try {
-        await fetchAssignments();
-      } catch (refreshError) {
-        console.error('Assignment created but list refresh failed:', refreshError);
-        setCreateStatus({ kind: 'info', code: 'ASSIGNMENT_CREATE_CONFIRMED_REFRESH_FAILED', message: 'Assignment creation was confirmed, but the admin list could not be refreshed. Refresh the page to read it back; no second create was attempted.', requestId });
-      }
+      await confirmAssignmentCreate(request, scope);
+      await finishConfirmedAssignmentCreate(request, scope);
     } catch (error) {
       console.error('Error assigning case:', error);
       const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'ASSIGNMENT_CREATE_FAILED';
-      setCreateStatus({ kind: 'error', code, message: error instanceof Error ? error.message : 'Assignment creation failed; no confirmation was received. Your draft is retained.', requestId: activeRequestId });
+      fail(code, error instanceof Error ? error.message : 'Could not confirm the assignments. Retry the original request to check which cases were saved.');
     } finally {
       setCreateInFlight(false);
     }
   };
 
-  const handleDelete = async (assignmentId: string) => {
-    if (!window.confirm('Are you sure you want to delete this assignment?')) {
+  // These controls are for unstarted classroom schedules only. Never rely on a future
+  // timestamp alone. The server must still authorize the change and return the matching row.
+  const canReschedule = (a: Assignment) => canLoad && !schoolLoading && !loadError &&
+    Boolean(a.school_id && a.effective_date && Date.parse(a.effective_date) > Date.now()) &&
+    (!scopedSchoolId || a.school_id === scopedSchoolId) && a.is_sandbox === false &&
+    a.status === 'assigned' && a.completed_at == null && a.case_started_at == null &&
+    a.student_progress_note == null && a.feedback == null && a.feedback_generated_at == null &&
+    a.grade == null && a.nurse_feedback == null && a.communication_score == null && a.mdm_score == null;
+
+  const changeSchedule = async (a: Assignment, dates?: { window_start: string; window_end: string; effective_date: string }) => {
+    if (mutationToken.current) return;
+    if (!canReschedule(a) || !a.effective_date || !assignments.includes(a)) {
+      setScheduleError('This assignment changed. Reload before editing.');
       return;
     }
-
+    const token = schoolRequest.capture();
+    const current = () => schoolRequest.isCurrent(token) && mutationToken.current === token;
+    mutationToken.current = token;
+    setSavingSchedule(true);
+    setScheduleError('');
     try {
-      const { error } = await supabase
-        .from('student_room_assignments')
-        .delete()
-        .eq('id', assignmentId);
+      const table = supabase.from('student_room_assignments');
+      const action = dates ? table.update({ ...dates, updated_at: new Date().toISOString() }) : table.delete();
+      let match = action.eq('id', a.id).eq('school_id', a.school_id).eq('student_id', a.student_id)
+        .eq('room_id', a.room_id).eq('is_sandbox', false).eq('status', 'assigned')
+        .eq('effective_date', a.effective_date).gt('effective_date', new Date().toISOString())
+        .is('case_started_at', null).is('completed_at', null).is('grade', null)
+        .is('student_progress_note', null).is('feedback', null).is('feedback_generated_at', null)
+        .is('nurse_feedback', null).is('communication_score', null).is('mdm_score', null);
+      for (const key of ['window_start', 'window_end', 'updated_at'] as const) {
+        const value = a[key];
+        match = value == null ? match.is(key, null) : match.eq(key, value);
+      }
+      const result = await withTimeout(
+        match.select('id, school_id, student_id, room_id, effective_date, window_start, window_end').maybeSingle(),
+        'Schedule change', 20000);
+      if (!current()) return;
+      const row = result.data;
+      if (result.error || !row || row.id !== a.id || row.school_id !== a.school_id ||
+        row.student_id !== a.student_id || row.room_id !== a.room_id ||
+        (dates && (['window_start','window_end','effective_date'] as const).some(key =>
+          Date.parse(row[key] ?? '') !== Date.parse(dates[key])))) {
+        setScheduleError('Change not confirmed. Reload the assignment list before trying again.');
+        return;
+      }
+      setEditingAssignment(null);
+      setReloadToken(t => t + 1);
+    } catch {
+      if (current()) setScheduleError('Change not confirmed. Reload the assignment list to check the saved schedule.');
+    } finally {
+      if (current()) {
+        mutationToken.current = null;
+        setSavingSchedule(false);
+      }
+    }
+  };
 
-      if (error) throw error;
-      await fetchAssignments();
-    } catch (error) {
-      console.error('Error deleting assignment:', error);
-      alert('Error deleting assignment. Please try again.');
+  const handleDelete = (a: Assignment) => {
+    if (!canReschedule(a) || mutationToken.current) return;
+    if (window.confirm(`Remove the scheduled assignment for ${a.student.full_name}, Room ${a.room.room_number}?`)) {
+      void changeSchedule(a);
     }
   };
 
   const handleEdit = async () => {
-    if (!editingAssignment) return;
-
-    // Validate date constraints
-    const dateValidation = validateAssignmentDates(
-      editingAssignment.window_start,
-      editingAssignment.window_end
-    );
-    if (!dateValidation.valid) {
-      alert(dateValidation.error);
+    if (!editingAssignment || editingAssignment.schoolKey !== schoolScopeKey || mutationToken.current) return;
+    const { original: a, window_start, window_end, release } = editingAssignment;
+    // Retain seconds and milliseconds on untouched fields, even when editing only one bound.
+    const resolveDate = (text: string, stored: string | null) =>
+      stored && text === formatForDateTimeLocal(new Date(stored), selectedTimezone)
+        ? stored : convertToUTC(text, selectedTimezone)?.toISOString();
+    const start = resolveDate(window_start, a.window_start);
+    const end = resolveDate(window_end, a.window_end);
+    const at = resolveDate(release, a.effective_date);
+    if (start === a.window_start && end === a.window_end && at === a.effective_date) {
+      setScheduleError('');
+      setEditingAssignment(null);
       return;
     }
-
-    try {
-      const windowStartUTCDate = convertToUTC(editingAssignment.window_start, selectedTimezone);
-      const windowEndUTCDate = convertToUTC(editingAssignment.window_end, selectedTimezone);
-
-      if (!windowStartUTCDate || !windowEndUTCDate) {
-        alert('Please provide valid window start and end times.');
-        return;
-      }
-
-      // Re-calculate the effective_date based on the new window
-      const windowStartMs = windowStartUTCDate.getTime();
-      const windowEndMs = windowEndUTCDate.getTime();
-      const windowDuration = windowEndMs - windowStartMs;
-      const randomOffset = Math.floor(Math.random() * windowDuration);
-      const newEffectiveDate = new Date(windowStartMs + randomOffset).toISOString();
-
-      const updateData: Record<string, string | null> = {
-        window_start: windowStartUTCDate.toISOString(),
-        window_end: windowEndUTCDate.toISOString(),
-        effective_date: newEffectiveDate,
-        updated_at: new Date().toISOString()
-      };
-
-      const { error } = await supabase
-        .from('student_room_assignments')
-        .update(updateData)
-        .eq('id', editingAssignment.id);
-
-      if (error) throw error;
-      setEditingAssignment(null);
-      await fetchAssignments();
-    } catch (error) {
-      console.error('Error updating assignment:', error);
-      alert('Error updating assignment. Please try again.');
+    if (!start || !end || !at || Date.parse(end) - Date.parse(start) < 20 * 60000 ||
+        Date.parse(at) < Date.parse(start) || Date.parse(at) > Date.parse(end) ||
+        Date.parse(at) <= Date.now() || (start !== a.window_start && Date.parse(start) < Date.now())) {
+      setScheduleError('Choose a future release within a window of at least 20 minutes.');
+      return;
     }
-  };
-
-  const fetchChatMessages = async (assignmentId: string) => {
-    setChatLoading(true);
-    setChatError(null);
-    try {
-      const { data, error } = await supabase
-        .from('chat_messages')
-        .select('*')
-        .eq('assignment_id', assignmentId)
-        .order('created_at', { ascending: true });
-
-      if (error) throw error;
-      return data || [];
-    } catch (error) {
-      console.error('Error fetching chat messages:', error);
-      setChatError(error instanceof Error ? error.message : 'Unable to read persisted chat events for this attempt.');
-      return [];
-    } finally {
-      setChatLoading(false);
-    }
+    await changeSchedule(a, {window_start: start, window_end: end, effective_date: at});
   };
 
   const handleViewChat = async (assignment: Assignment) => {
+    if (!canLoad || (scopedSchoolId && assignment.school_id !== scopedSchoolId)) return;
+    const request = schoolRequest.capture();
+    const seq = ++chatRequestId.current;
+    const current = () => seq === chatRequestId.current && schoolRequest.isCurrent(request);
+    evidenceRequestId.current += 1;
+    setShowEvidenceModal(false);
     setSelectedAssignment(assignment);
-    const messages = await fetchChatMessages(assignment.id);
-    setSelectedChatMessages(messages);
+    setSelectedChatMessages([]);
+    setChatLoading(true);
+    setChatError(null);
     setShowChatModal(true);
-  };
-
-  const handleViewEvidence = async (assignment: Assignment) => {
-    setSelectedAssignment(assignment);
-    setShowEvidenceModal(true);
-    setEvidenceAudit(null);
-    setEvidenceError(null);
-    setEvidenceLoading(true);
     try {
-      const { data: manifest, error: manifestError } = await (supabase as any).rpc('get_assignment_event_manifest', { p_assignment_id: assignment.id });
-      if (manifestError) throw manifestError;
-      if (!manifest || !Array.isArray(manifest.events)) throw new Error('The assignment history manifest was not returned by the server.');
-      setEvidenceAudit(manifest);
+      const messages = await readCatalogPages<ChatMessage>(async (start, end) => {
+        if (!current()) throw new Error('Review closed.');
+        const result = await withTimeout(
+          supabase.from('chat_messages').select('*', { count: 'exact' })
+            .eq('assignment_id', assignment.id)
+            .order('created_at', { ascending: true }).order('id', { ascending: true })
+            .range(start, end), 'chat transcript'
+        );
+        if (result.data?.some(row => row.assignment_id !== assignment.id)) {
+          throw new Error('Unable to verify the selected transcript.');
+        }
+        return result;
+      }, 'The transcript changed while loading. Reopen it to retry.');
+      if (current()) setSelectedChatMessages(messages);
     } catch (error) {
-      console.error('Error fetching assignment evidence audit:', error);
-      setEvidenceError(error instanceof Error ? error.message : 'Unable to read assignment evidence audit.');
+      if (current()) setChatError(error instanceof Error ? error.message : 'Unable to read persisted chat events for this attempt.');
     } finally {
-      setEvidenceLoading(false);
+      if (current()) setChatLoading(false);
     }
   };
 
@@ -870,15 +1156,13 @@ export default function AssignmentManager() {
     }
   };
 
+  const roomsById = new Map(rooms.map((room) => [room.id, room]));
   const getFeedbackSheetModel = (assignment: Assignment) => mapFeedbackSheet({
     ...assignment,
     student: assignment.student,
     room: assignment.room,
+    clinicalTags: assignment.status === 'completed' ? roomClinicalTags(directReview ? assignment.room : roomsById.get(assignment.room_id) ?? {}) : [],
   } as unknown as FeedbackSheetAssignment);
-
-  const handleReviewFeedback = (assignment: Assignment) => {
-    setReviewAssignment(assignment);
-  };
 
   const handleDownloadFeedback = (assignment: Assignment) => {
     const model = getFeedbackSheetModel(assignment);
@@ -901,15 +1185,59 @@ export default function AssignmentManager() {
     );
   });
 
+  const canonicalSpecialtyNames = new Map<string, string>();
+  const specialtyNamesById = new Map<string, string>();
+  for (const { id, name } of specialties) {
+    const key = specialtyKey(name);
+    if (!key) continue;
+    const canonical = canonicalSpecialtyNames.get(key) ?? name.trim();
+    canonicalSpecialtyNames.set(key, canonical);
+    specialtyNamesById.set(id, canonical);
+  }
+  const roomSpecialtyNames = (room: SpecialtyRef) => Array.from(new Set(
+    specialtyIds(room)
+      .map(id => specialtyNamesById.get(id))
+      .filter((name): name is string => Boolean(name)),
+  ));
+  const specialtyLabel = (room: Room) => {
+    const names = roomSpecialtyNames(room);
+    if (specialtyIds(room).some(id => !specialtyNamesById.has(id))) names.push('Specialty unavailable');
+    return names.join(', ') || 'Specialty not set';
+  };
+  const roomSpecialties = Array.from(new Set(assignableRooms.flatMap(roomSpecialtyNames)))
+    .sort((first, second) => first.localeCompare(second));
+  const availableClinicalTags = clinicalTagOptions(assignableRooms);
+  const allClinicalTags = clinicalTagOptions(rooms);
+  const activeClinicalTag = allClinicalTags.some((label) => clinicalTagKey(label) === filters.clinicalTag) ? filters.clinicalTag : '';
+  const filteredAssignableRooms = assignableRooms.filter((room) =>
+    (!roomSpecialty || roomSpecialtyNames(room).includes(roomSpecialty)) && hasClinicalTag(room, roomClinicalTag),
+  );
+  const configuredRooms = filteredAssignableRooms.filter(validateRoomOrdersConfig);
+  const missingOrders = filteredAssignableRooms.length - configuredRooms.length;
+  const addableRoomIds = configuredRooms
+    .map(room => String(room.id))
+    .filter(id => !selectedRooms.includes(id));
+  const normalizedBulkSpecialty = specialtyKey(bulkTargetSpecialty);
+  const studentSpecialtyOptions = new Map(canonicalSpecialtyNames);
+  for (const { specialization_interest } of assignableStudents) {
+    const key = specialtyKey(specialization_interest);
+    if (key && specialization_interest && !studentSpecialtyOptions.has(key)) {
+      studentSpecialtyOptions.set(key, specialization_interest.trim());
+    }
+  }
+  const studentSpecialties = [...studentSpecialtyOptions.values()].sort((first, second) => first.localeCompare(second));
+  const filteredBulkStudents = assignableStudents.filter(student =>
+    (!bulkTargetSchoolId || student.school_id === bulkTargetSchoolId) &&
+    (!normalizedBulkSpecialty || specialtyKey(student.specialization_interest) === normalizedBulkSpecialty),
+  );
+  const selectedBulkStudentIds = new Set(selectedBulkStudents);
+
   const filteredAssignments = assignments.filter((assignment) => {
     if (filters.status && assignment.status !== filters.status) return false;
+    if (!hasClinicalTag(roomsById.get(assignment.room_id) ?? {}, activeClinicalTag)) return false;
     if (filters.studentId && assignment.student_id !== filters.studentId) return false;
     if (filters.roomIds.length > 0 && !filters.roomIds.includes(assignment.room_id.toString())) return false;
-    if (filters.specialtyId) {
-      // Check if the room's specialty_id or specialty_ids matches the filter
-      const roomSpecialtyIds = [assignment.room.specialty_id, ...(assignment.room.specialty_ids || [])].filter(Boolean);
-      if (!roomSpecialtyIds.includes(filters.specialtyId)) return false;
-    }
+    if (filters.specialtyName && !roomSpecialtyNames(assignment.room).includes(filters.specialtyName)) return false;
     if (filters.search) {
       const searchTerm = filters.search.toLowerCase();
       return (
@@ -921,17 +1249,95 @@ export default function AssignmentManager() {
     return true;
   });
 
-  const getRoomsForSpecialty = () => {
-    if (!filters.specialtyId) {
-      return rooms;
+  const rowsPerPage = 50;
+  const page = Math.min(listPage, Math.max(0, Math.ceil(filteredAssignments.length / rowsPerPage) - 1));
+  const offset = page * rowsPerPage;
+  const displayed = filteredAssignments.slice(offset, offset + rowsPerPage);
+
+  // Presence is per assignment, while the server limits rows per message.
+  // Only check visible rows. If a long thread fills the response, remove all
+  // proven IDs and retry just the outstanding ones until the result is complete.
+  const visibleIds = JSON.stringify(displayed.map(row => row.id));
+  const feedbackRequestId = useRef(0);
+  const [feedbackRead, setFeedbackRead] = useState<{ id: string; failed: boolean } | null>(null);
+  useLayoutEffect(() => {
+    setFeedbackRead(null);
+    return () => { feedbackRequestId.current += 1; };
+  }, [assignments, visibleIds, linkRequest, showChatModal, showEvidenceModal, showAssignModal]);
+
+  // Only the selected row needs the full saved review. Never use the list projection
+  // as a fallback for a failed read or let a late response open another learner's sheet.
+  const readFeedback = async (listed: Assignment, action: 'review' | 'download') => {
+    if (!canLoad || schoolLoading || loadError || !displayed.includes(listed) ||
+        listed.status !== 'completed' || listed.is_sandbox !== false ||
+        (scopedSchoolId && listed.school_id !== scopedSchoolId)) return;
+    const scope = linkRequest.capture();
+    const sequence = ++feedbackRequestId.current;
+    const current = () => linkRequest.isCurrent(scope) && sequence === feedbackRequestId.current;
+    setFeedbackRead({ id: listed.id, failed: false });
+    try {
+      const result = await withTimeout(
+        buildAssignmentByIdQuery(supabase as never, listed.id, scopedSchoolId ?? listed.school_id),
+        'Saved feedback',
+      );
+      if (!current()) return;
+      const detail = result.data as Assignment | null;
+      if (result.error || !detail || detail.id !== listed.id || detail.school_id !== listed.school_id ||
+          detail.status !== 'completed' || detail.is_sandbox !== false ||
+          !detail.student_id || detail.student_id !== listed.student_id || detail.student?.id !== listed.student_id ||
+          detail.room_id == null || detail.room_id !== listed.room_id || detail.room?.id !== listed.room_id) {
+        throw new Error('The selected assignment changed.');
+      }
+      if (action === 'download') handleDownloadFeedback(detail);
+      else setReviewAssignment(detail);
+      setFeedbackRead(null);
+    } catch {
+      if (current()) setFeedbackRead({ id: listed.id, failed: true });
     }
-    return rooms.filter(room => {
-      const roomSpecialtyIds = [room.specialty_id, ...(room.specialty_ids || [])].filter(Boolean);
-      return roomSpecialtyIds.includes(filters.specialtyId);
-    });
   };
 
-  const getStatusBadge = (status: string) => {
+  const chatKey = JSON.stringify([schoolScopeKey, visibleIds, chatRetry]);
+  const chatEvidence = chatResult?.key === chatKey && chatResult.source === assignments
+    ? chatResult : { status: 'loading' as const, ids: new Set<string>() };
+  const retryChatEvidence = () => setChatRetry(n => n + 1);
+  useEffect(() => {
+    if (!canLoad || schoolLoading || loadError || visibleIds === '[]') return;
+    let cancelled = false;
+    const lookup = async () => {
+      const remaining = new Set<string>(JSON.parse(visibleIds));
+      const ids = new Set<string>();
+      while (!cancelled && remaining.size) {
+        const { data, error, count } = await withTimeout(
+          supabase.from('chat_messages').select('assignment_id', { count: 'exact' })
+            .in('assignment_id', Array.from(remaining)).range(0, 199),
+          'chat evidence lookup'
+        );
+        if (cancelled) return;
+        if (error || !data || count === null || !Number.isSafeInteger(count) ||
+            count < data.length || (count > 0 && data.length === 0)) {
+          throw new Error('Chat evidence lookup incomplete.');
+        }
+        const found = new Set(data.map(message => message.assignment_id));
+        for (const id of found) {
+          if (!id || !remaining.delete(id)) throw new Error('Unexpected assignment in chat lookup.');
+          ids.add(id);
+        }
+        if (count === data.length) break;
+      }
+      if (!cancelled) setChatResult({ key: chatKey, source: assignments, status: 'loaded', ids });
+    };
+    void lookup().catch(() => {
+      if (!cancelled) setChatResult({ key: chatKey, source: assignments, status: 'unavailable', ids: new Set() });
+    });
+    return () => { cancelled = true; };
+  }, [canLoad, schoolLoading, loadError, assignments, chatKey, visibleIds]);
+
+  const getRoomsForSpecialty = () => filters.specialtyName
+    ? rooms.filter(room => roomSpecialtyNames(room).includes(filters.specialtyName))
+    : rooms;
+
+  const getStatusBadge = (status: string | null) => {
+    if (!status) return <span>Status unavailable</span>;
     const badges = {
       assigned: 'bg-yellow-100 text-yellow-800',
       in_progress: 'bg-blue-100 text-blue-800',
@@ -956,7 +1362,14 @@ export default function AssignmentManager() {
 
     const utcGuess = new Date(Date.UTC(year, month - 1, day, hour, minute, 0));
     const offsetMs = getTimeZoneOffsetMs(utcGuess, timezone);
-    return new Date(utcGuess.getTime() - offsetMs);
+    let candidate = new Date(utcGuess.getTime() - offsetMs);
+    // Offset changes on a daylight saving boundary can differ between the UTC guess
+    // and the actual local time. Never silently move a non-existent wall time.
+    for (let i = 0; i < 2; i += 1) {
+      if (formatForDateTimeLocal(candidate, timezone) === localDateTime.slice(0, 16)) return candidate;
+      candidate = new Date(utcGuess.getTime() - getTimeZoneOffsetMs(candidate, timezone));
+    }
+    return null;
   }
 
   // Convert UTC Date back to datetime-local string for selected timezone
@@ -969,7 +1382,7 @@ export default function AssignmentManager() {
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
-      hour12: false
+      hourCycle: 'h23'
     }).format(utcDate);
     const [datePart, timePart] = localString.split(', ');
     const [month, day, year] = datePart.trim().split('/');
@@ -986,7 +1399,7 @@ export default function AssignmentManager() {
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
-      hour12: false
+      hourCycle: 'h23'
     }).formatToParts(date);
 
     const lookup = parts.reduce<Record<string, string>>((acc, part) => {
@@ -1045,11 +1458,77 @@ export default function AssignmentManager() {
     return <AdminLayout><div className="flex h-full items-center justify-center py-24"><Loader2 className="w-8 h-8 animate-spin text-blue-600" /></div></AdminLayout>;
   }
 
-  if (loading) {
+  if (missingSchool) {
+    return <AdminLayout><div role="alert" className="p-6">
+      <h2 className="font-semibold">Case Assignments could not be loaded</h2>
+      <p>A school assignment is required to manage cases.</p>
+    </div></AdminLayout>;
+  }
+
+  const reviewPanels = (
+    <>
+      {showEvidenceModal && selectedAssignment && (
+        <EvidenceAuditModal
+          assignment={selectedAssignment}
+          audit={evidenceAudit}
+          loading={evidenceLoading}
+          error={evidenceError}
+          closeButtonRef={evidenceCloseButtonRef}
+          analyticsReturnPath={analyticsReturnPath}
+          onClose={() => {
+            evidenceRequestId.current += 1;
+            setShowEvidenceModal(false);
+            setEvidenceAudit(null);
+            setEvidenceError(null);
+            clearAttemptLink();
+          }}
+        />
+      )}
+
+      {reviewAssignment && (
+        <div className="fixed inset-0 z-20 overflow-y-auto" role="presentation">
+          <div className="fixed inset-0 bg-gray-500 bg-opacity-75" onClick={() => { setReviewAssignment(null); clearAttemptLink(); }} aria-hidden="true" />
+          <div className="flex min-h-screen items-end justify-center px-4 pt-4 pb-20 text-center sm:block sm:p-0">
+            <div role="dialog" aria-modal="true" aria-labelledby="review-feedback-title" className="relative inline-block w-full max-w-5xl transform overflow-hidden rounded-lg bg-white px-4 pt-5 pb-4 text-left align-bottom shadow-xl sm:my-8 sm:p-6 sm:align-middle">
+              <div className="max-h-[75vh] overflow-y-auto">
+                <h2 id="review-feedback-title" className="sr-only">Review feedback</h2>
+                <FeedbackSheet model={getFeedbackSheetModel(reviewAssignment)} />
+              </div>
+              <div className="mt-5 flex justify-end gap-2">
+                {analyticsReturnPath && <Link to={analyticsReturnPath} state={{ reviewedAttempt: reviewAssignment.id }} className="rounded-md border border-blue-200 bg-white px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50">Back to Analytics</Link>}
+                <button type="button" onClick={() => { setReviewAssignment(null); clearAttemptLink(); }} className="rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">Close</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  if (directReview && analyticsReturnPath && canLoad) {
+    const failed = attemptLinkStatus?.kind === 'error';
     return (
       <AdminLayout>
-        <div className="flex h-full items-center justify-center py-24">
-          <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
+        {!showEvidenceModal && !reviewAssignment && (
+          <section className="mx-auto max-w-3xl space-y-4 px-6 py-12">
+            <Link to={analyticsReturnPath} className="text-sm font-medium text-blue-700 hover:underline">← Back to Analytics</Link>
+            <div role={failed ? 'alert' : 'status'} className="flex items-center gap-3 rounded-xl border bg-white p-5 text-slate-800">
+              {!failed && <Loader2 aria-hidden="true" className="h-5 w-5 animate-spin text-blue-600" />}
+              {attemptLinkStatus?.message ?? 'Opening the linked attempt…'}
+            </div>
+          </section>
+        )}
+        {reviewPanels}
+      </AdminLayout>
+    );
+  }
+
+  if (schoolLoading) {
+    return (
+      <AdminLayout>
+        <div role="status" className="flex h-full items-center justify-center gap-3 py-24">
+          <Loader2 aria-hidden="true" className="w-8 h-8 animate-spin text-blue-600" />
+          Loading case assignments…
         </div>
       </AdminLayout>
     );
@@ -1128,7 +1607,7 @@ export default function AssignmentManager() {
         {/* Filters */}
         <div className="bg-white shadow rounded-lg mb-6">
           <div className="p-4">
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-5">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3 xl:grid-cols-6">
               <div>
                 <label className="block text-sm font-medium text-gray-700">Status</label>
                 <select
@@ -1160,9 +1639,10 @@ export default function AssignmentManager() {
                 </select>
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700">Room</label>
+                <label htmlFor="list-room" className="block text-sm font-medium text-gray-700">Room</label>
                 <div className="mt-1">
                   <select
+                    id="list-room"
                     value=""
                     onChange={(e) => {
                       const roomId = e.target.value;
@@ -1209,20 +1689,28 @@ export default function AssignmentManager() {
                 </div>
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700">Specialty</label>
+                <label htmlFor="list-specialty" className="block text-sm font-medium text-gray-700">Specialty</label>
                 <select
-                  value={filters.specialtyId}
-                  onChange={(e) => setFilters({ ...filters, specialtyId: e.target.value, roomIds: [] })}
+                  id="list-specialty"
+                  value={filters.specialtyName}
+                  onChange={(e) => setFilters({ ...filters, specialtyName: e.target.value, roomIds: [] })}
                   className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"
                 >
                   <option value="">All Specialties</option>
-                  {specialties.map(specialty => (
-                    <option key={specialty.id} value={specialty.id}>
-                      {specialty.name}
+                  {[...canonicalSpecialtyNames.values()].sort((a, b) => a.localeCompare(b)).map(name => (
+                    <option key={name} value={name}>
+                      {name}
                     </option>
                   ))}
                 </select>
               </div>
+              {allClinicalTags.length > 0 && (
+                <ClinicalTopicFilter
+                  options={allClinicalTags}
+                  value={activeClinicalTag}
+                  onChange={(clinicalTag) => setFilters((current) => ({ ...current, clinicalTag }))}
+                />
+              )}
               <div>
                 <label className="block text-sm font-medium text-gray-700">Search</label>
                 <div className="mt-1 relative rounded-md shadow-sm">
@@ -1255,6 +1743,17 @@ export default function AssignmentManager() {
           </div>
         )}
 
+        <nav aria-label="Assignment pages" className="mb-3 flex flex-wrap items-center gap-3 text-sm">
+          <span aria-live="polite" className="mr-auto text-gray-700">
+            {filteredAssignments.length ? `${offset + 1}–${offset + displayed.length} of ${filteredAssignments.length} assignments` : 'No matching assignments'}
+          </span>
+          {filteredAssignments.length > rowsPerPage && <>
+            <button type="button" className="rounded-md border bg-white px-3 py-2 disabled:opacity-50"
+              disabled={!page} onClick={() => setListPage(page - 1)}>Previous page</button>
+            <button type="button" className="rounded-md border bg-white px-3 py-2 disabled:opacity-50"
+              disabled={offset + displayed.length >= filteredAssignments.length} onClick={() => setListPage(page + 1)}>Next page</button>
+          </>}
+        </nav>
         {/* Assignments List */}
         <div className="bg-white shadow rounded-lg">
           <div className="overflow-x-auto">
@@ -1282,15 +1781,14 @@ export default function AssignmentManager() {
                 </tr>
               </thead>
               <tbody className="bg-white divide-y divide-gray-200">
-                {filteredAssignments.map((assignment) => (
+                {displayed.map((assignment) => (
                   <tr key={assignment.id}>
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div className="text-sm font-medium text-gray-900">
                         {assignment.student.full_name}
                       </div>
                       <div className="text-sm text-gray-500">
-                        Year {assignment.student.study_year}
-                        {assignment.student.specialization_interest && ` • ${assignment.student.specialization_interest}`}
+                        {studentDetails(assignment.student)}
                       </div>
                       {assignment.student.email && (
                         <div className="text-sm text-gray-500">{assignment.student.email}</div>
@@ -1310,45 +1808,25 @@ export default function AssignmentManager() {
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                       <div>{formatDate(assignment.window_start)}</div>
                       <div className="text-xs">to {formatDate(assignment.window_end)}</div>
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      {assignment.nurse_feedback ? (
-                        <div className="text-sm">
-                          <div className="font-medium text-gray-900">
-                            {(() => {
-                              const score = classifyFeedbackScore(getOverallScore(assignment.nurse_feedback), 'legacy');
-                              if (score.kind === 'legacy') {
-                                return (
-                                <>
-                                  <div>{score.displayText}</div>
-                                  <div className="mt-1 text-xs font-normal text-gray-500">{score.explanation}</div>
-                                </>
-                                );
-                              }
-                              const canonicalScores = [
-                                typeof assignment.communication_score === 'number' ? `Communication: ${assignment.communication_score}/5` : null,
-                                typeof assignment.mdm_score === 'number' ? `MDM: ${assignment.mdm_score}/5` : null,
-                              ].filter((value): value is string => value !== null);
-                              return canonicalScores.length > 0 ? canonicalScores.join(' · ') : score.displayText;
-                            })()}
-                          </div>
-                          <div className="text-gray-500">
-                            Feedback provided
-                          </div>
-                          {chatEvidenceLabel(assignment.id, 'div')}
-                        </div>
-                      ) : (
-                        <span className="text-sm text-gray-500">
-                          No feedback yet
-                          {chatEvidenceLabel(assignment.id, 'span')}
-                        </span>
+                      {assignment.effective_date && assignment.status === 'assigned' && (
+                        <div className="mt-1 text-xs font-medium">Release {formatDate(assignment.effective_date)}</div>
                       )}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
+                      <AssignmentFeedback assignment={assignment} />
+                      {feedbackRead?.id === assignment.id && (
+                        feedbackRead.failed
+                          ? <p role="alert" className="max-w-xs whitespace-normal text-sm text-red-700">Could not verify saved feedback. Try again.</p>
+                          : <p role="status" className="text-sm text-gray-600">Loading saved feedback…</p>
+                      )}
+                      {chatEvidenceLabel(assignment.id, 'div')}
+                    </td>
+                    <td className="px-6 py-4 whitespace-nowrap">
                       <div className="ml-4 flex space-x-2">
-                        {new Date(assignment.effective_date || '') > new Date() && (
+                        {canReschedule(assignment) && (
                           <>
                             <button
+                              disabled={savingSchedule}
                               onClick={() => {
                                 // Format dates for the datetime-local input
                                 const windowStart = assignment.window_start
@@ -1358,7 +1836,11 @@ export default function AssignmentManager() {
                                   ? formatForDateTimeLocal(new Date(assignment.window_end), selectedTimezone)
                                   : '';
 
+                                setScheduleError('');
                                 setEditingAssignment({
+                                  schoolKey: schoolScopeKey,
+                                  original: assignment,
+                                  release: formatForDateTimeLocal(new Date(assignment.effective_date!), selectedTimezone),
                                   id: assignment.id,
                                   window_start: windowStart,
                                   window_end: windowEnd
@@ -1369,14 +1851,15 @@ export default function AssignmentManager() {
                               Edit
                             </button>
                             <button
-                              onClick={() => handleDelete(assignment.id)}
+                              disabled={savingSchedule}
+                              onClick={() => handleDelete(assignment)}
                               className="inline-flex items-center px-3 py-2 border border-red-300 shadow-sm text-sm leading-4 font-medium rounded-md text-red-700 bg-white hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500"
                             >
                               Delete
                             </button>
                           </>
                         )}
-                        {['completed', 'bedside'].includes(assignment.status) && (
+                        {['completed', 'bedside'].includes(assignment.status ?? '') && (
                           <>
                             <button
                               onClick={() => handleViewChat(assignment)}
@@ -1409,7 +1892,8 @@ export default function AssignmentManager() {
                               <>
                                 <button
                                   type="button"
-                                  onClick={() => handleDownloadFeedback(assignment)}
+                                  disabled={feedbackRead?.id === assignment.id && !feedbackRead.failed}
+                                  onClick={() => void readFeedback(assignment, 'download')}
                                   className="inline-flex items-center px-3 py-2 border border-blue-300 shadow-sm text-sm leading-4 font-medium rounded-md text-blue-700 bg-white hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
                                 >
                                   <Download className="w-4 h-4 mr-1" />
@@ -1417,7 +1901,8 @@ export default function AssignmentManager() {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleReviewFeedback(assignment)}
+                                  disabled={feedbackRead?.id === assignment.id && !feedbackRead.failed}
+                                  onClick={() => void readFeedback(assignment, 'review')}
                                   className="inline-flex items-center px-3 py-2 border border-slate-300 shadow-sm text-sm leading-4 font-medium rounded-md text-slate-700 bg-white hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-slate-500"
                                 >
                                   <Eye className="w-4 h-4 mr-1" />
@@ -1442,9 +1927,9 @@ export default function AssignmentManager() {
         <div className="fixed z-10 inset-0 overflow-y-auto">
           <div className="flex items-end justify-center min-h-screen pt-4 px-4 pb-20 text-center sm:block sm:p-0">
             <div className="fixed inset-0 bg-gray-500 bg-opacity-75 transition-opacity"></div>
-            <div className="inline-block align-bottom bg-white rounded-lg px-4 pt-5 pb-4 text-left overflow-hidden shadow-xl transform transition-all sm:my-8 sm:align-middle sm:max-w-2xl sm:w-full sm:p-6">
+            <div role="dialog" aria-modal="true" aria-labelledby="assign-cases-heading" className="inline-block align-bottom bg-white rounded-lg px-4 pt-5 pb-4 text-left overflow-hidden shadow-xl transform transition-all sm:my-8 sm:align-middle sm:max-w-4xl sm:w-full sm:p-6">
               <div>
-                <h3 className="text-lg font-medium text-gray-900 mb-4">Assign Case</h3>
+                <h3 id="assign-cases-heading" className="text-lg font-medium text-gray-900 mb-4">Assign Cases</h3>
                 {createStatus && (
                   <div
                     role={createStatus.kind === 'error' ? 'alert' : 'status'}
@@ -1512,10 +1997,49 @@ export default function AssignmentManager() {
 
                   {/* Room Selection */}
                   <div>
-                    <label className="block text-sm font-medium text-gray-700">Select Rooms ({selectedRooms.length} selected)</label>
+                    <h4 className="text-sm font-medium text-gray-700">Select Rooms ({selectedRooms.length} selected)</h4>
+                    <div className="mt-2 flex flex-wrap items-end gap-2">
+                      <div className="min-w-40 flex-1">
+                        <label htmlFor="assign-room-specialty" className="block text-sm text-gray-700">Filter cases by specialty</label>
+                        <select
+                          id="assign-room-specialty"
+                          value={roomSpecialty}
+                          onChange={event => setRoomSpecialty(event.target.value)}
+                          className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"
+                        >
+                          <option value="">All specialties</option>
+                          {roomSpecialties.map(specialty => <option key={specialty} value={specialty}>{specialty}</option>)}
+                        </select>
+                      </div>
+                      {availableClinicalTags.length > 0 && (
+                        <ClinicalTopicFilter options={availableClinicalTags} value={roomClinicalTag} onChange={setRoomClinicalTag} />
+                      )}
+                      <button
+                        type="button"
+                        disabled={addableRoomIds.length === 0}
+                        onClick={() => setSelectedRooms(current => Array.from(new Set([...current, ...addableRoomIds])))}
+                        className="min-h-10 rounded-md border border-blue-300 px-3 py-1.5 text-sm font-semibold text-blue-800 hover:bg-blue-50 focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50"
+                      >
+                        {roomSpecialty || roomClinicalTag ? 'Select all matching cases' : 'Select all cases'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!selectedRooms.length}
+                        onClick={() => setSelectedRooms([])}
+                        className="min-h-10 rounded-md px-3 text-sm font-semibold text-blue-800 hover:bg-blue-50 disabled:opacity-50"
+                      >
+                        Clear cases
+                      </button>
+                    </div>
                     <div className="mt-2 grid gap-4 md:grid-cols-2">
                       <div>
                         <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Available Rooms</p>
+                        {missingOrders > 0 && (
+                          <p role="status" className="mt-1 text-xs text-amber-800">
+                            {missingOrders === 1 ? '1 case needs orders' : `${missingOrders} cases need orders`} before assignment.
+                            {' '}Bulk selection skips {missingOrders === 1 ? 'this case' : 'these cases'}.
+                          </p>
+                        )}
                         <div className="mt-2 max-h-56 overflow-y-auto border border-gray-200 rounded-md">
                           {classEligibility.status === 'loading' && (
                             <div className="px-4 py-3 text-sm text-gray-500" role="status">Loading eligible cases…</div>
@@ -1526,25 +2050,33 @@ export default function AssignmentManager() {
                               <button type="button" onClick={() => void loadClassEligibility()} className="ml-2 underline">Retry eligible cases</button>
                             </div>
                           )}
-                          {assignableRooms.map(room => {
+                          {classEligibility.status !== 'unavailable' && classEligibility.status !== 'loading' && filteredAssignableRooms.length === 0 && (
+                            <p className="px-4 py-3 text-sm text-gray-600">No cases match these filters.</p>
+                          )}
+                          {filteredAssignableRooms.map(room => {
                             const roomId = room.id.toString();
                             const hasOrdersConfig = validateRoomOrdersConfig(room);
+                            const tags = formatClinicalTags(roomClinicalTags(room));
                             const isSelected = selectedRooms.includes(roomId);
                             return (
                               <button
                                 key={room.id}
                                 type="button"
                                 disabled={!hasOrdersConfig || isSelected}
-                                onClick={() => setSelectedRooms([...selectedRooms, roomId])}
-                                className={`w-full text-left px-4 py-2 hover:bg-gray-50 focus:outline-none ${
+                                onClick={() => setSelectedRooms(current => current.includes(roomId) ? current : [...current, roomId])}
+                                className={`w-full text-left px-4 py-2 hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 ${
                                   isSelected ? 'bg-blue-50 text-blue-900' : 'text-gray-900'
                                 } ${!hasOrdersConfig ? 'opacity-50 cursor-not-allowed' : ''}`}
                               >
                                 <div className="font-medium">Room {room.room_number}</div>
                                 <div className="text-sm text-gray-500">
-                                  {room.difficulty_level || 'No difficulty set'}
+                                  {specialtyLabel(room)}
+                                  {room.difficulty_level && ` • ${room.difficulty_level}`}
                                   {!hasOrdersConfig && ' • No orders configured'}
                                 </div>
+                                {tags && (
+                                  <p className="mt-1 text-xs text-teal-800">{tags}</p>
+                                )}
                               </button>
                             );
                           })}
@@ -1562,11 +2094,14 @@ export default function AssignmentManager() {
                                 <div key={roomId} className="flex items-center justify-between px-4 py-2 border-b last:border-b-0">
                                   <div>
                                     <div className="font-medium text-gray-900">#{index + 1} • Room {room?.room_number ?? roomId}</div>
-                                    <div className="text-xs text-gray-500">{room?.difficulty_level || 'No difficulty set'}</div>
+                                    <div className="text-xs text-gray-500">
+                                      {room ? specialtyLabel(room) : 'Case unavailable'}
+                                    </div>
                                   </div>
                                   <div className="flex items-center gap-2">
                                     <button
                                       type="button"
+                                      aria-label={`Move room ${room?.room_number ?? roomId} up`}
                                       onClick={() => moveSelectedRoom(roomId, 'up')}
                                       disabled={index === 0}
                                       className="inline-flex items-center rounded-md border border-gray-200 p-1 text-gray-600 hover:bg-gray-50 disabled:opacity-50"
@@ -1575,6 +2110,7 @@ export default function AssignmentManager() {
                                     </button>
                                     <button
                                       type="button"
+                                      aria-label={`Move room ${room?.room_number ?? roomId} down`}
                                       onClick={() => moveSelectedRoom(roomId, 'down')}
                                       disabled={index === selectedRooms.length - 1}
                                       className="inline-flex items-center rounded-md border border-gray-200 p-1 text-gray-600 hover:bg-gray-50 disabled:opacity-50"
@@ -1583,6 +2119,7 @@ export default function AssignmentManager() {
                                     </button>
                                     <button
                                       type="button"
+                                      aria-label={`Remove room ${room?.room_number ?? roomId}`}
                                       onClick={() => setSelectedRooms(selectedRooms.filter(id => id !== roomId))}
                                       className="inline-flex items-center rounded-md border border-gray-200 p-1 text-red-600 hover:bg-red-50"
                                     >
@@ -1632,8 +2169,7 @@ export default function AssignmentManager() {
                           >
                             <div className="font-medium text-gray-900">{student.full_name}</div>
                             <div className="text-sm text-gray-500">
-                              Year {student.study_year}
-                              {student.specialization_interest && ` • ${student.specialization_interest}`}
+                              {studentDetails(student)}
                             </div>
                           </button>
                         ))}
@@ -1649,19 +2185,21 @@ export default function AssignmentManager() {
                     <div className="space-y-4">
                       {/* School Filter */}
                       <div>
-                        <label className="block text-sm font-medium text-gray-700">Filter by School</label>
+                        <label htmlFor="assign-student-school" className="block text-sm font-medium text-gray-700">Filter by School</label>
                         <select
-                          value={bulkTargetSchoolId}
+                          id="assign-student-school"
+                          value={scopedSchoolId || bulkTargetSchoolId}
+                          disabled={Boolean(scopedSchoolId)}
                           onChange={(e) => {
                             setBulkTargetSchoolId(e.target.value);
                             setSelectedBulkStudents([]);
                           }}
                           className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"
                         >
-                          <option value="">All Schools</option>
+                          {!scopedSchoolId && <option value="">All Schools</option>}
                           {schools.map(school => (
                             <option key={school.id} value={school.id}>
-                              {getSchoolDisplayName(school)}
+                              {getSchoolDisplayName({ name: school.name, display_name: school.display_name ?? null })}
                             </option>
                           ))}
                         </select>
@@ -1669,8 +2207,9 @@ export default function AssignmentManager() {
 
                       {/* Specialty Filter */}
                       <div>
-                        <label className="block text-sm font-medium text-gray-700">Filter by Specialty Interest</label>
+                        <label htmlFor="assign-student-specialty" className="block text-sm font-medium text-gray-700">Filter by Specialty Interest</label>
                         <select
+                          id="assign-student-specialty"
                           value={bulkTargetSpecialty}
                           onChange={(e) => {
                             setBulkTargetSpecialty(e.target.value);
@@ -1679,9 +2218,9 @@ export default function AssignmentManager() {
                           className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"
                         >
                           <option value="">All Specialties</option>
-                          {specialties.map(specialty => (
-                            <option key={specialty.id} value={specialty.name}>
-                              {specialty.name}
+                          {studentSpecialties.map(specialty => (
+                            <option key={specialty} value={specialty}>
+                              {specialty}
                             </option>
                           ))}
                         </select>
@@ -1689,30 +2228,44 @@ export default function AssignmentManager() {
 
                       {/* Student List */}
                       <div>
-                        <label className="block text-sm font-medium text-gray-700">
-                          Select Students ({selectedBulkStudents.length} selected)
-                        </label>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="text-sm font-medium text-gray-700">
+                            Select Students ({selectedBulkStudents.length} selected)
+                          </h4>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={filteredBulkStudents.length === 0 || filteredBulkStudents.every(student => selectedBulkStudentIds.has(student.id))}
+                              onClick={() => setSelectedBulkStudents(filteredBulkStudents.map(student => student.id))}
+                              className="min-h-10 rounded-md border border-blue-300 px-3 py-1.5 text-sm font-semibold text-blue-800 hover:bg-blue-50 focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50"
+                            >
+                              Select all students
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!selectedBulkStudents.length}
+                              onClick={() => setSelectedBulkStudents([])}
+                              className="min-h-10 rounded-md px-3 text-sm font-semibold text-blue-800 hover:bg-blue-50 disabled:opacity-50"
+                            >
+                              Clear students
+                            </button>
+                          </div>
+                        </div>
                         <p className="mt-1 text-xs text-gray-500">
                           Showing students created within the last {ASSIGNABLE_STUDENT_LOOKBACK_MONTHS} months
                           (since {assignableStudentCutoff.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}).
                         </p>
                         <div className="mt-2 max-h-48 overflow-y-auto border border-gray-200 rounded-md">
-                          {assignableStudents
-                            .filter(student => {
-                              if (bulkTargetSchoolId && student.school_id !== bulkTargetSchoolId) return false;
-                              if (bulkTargetSpecialty && student.specialization_interest !== bulkTargetSpecialty) return false;
-                              return true;
-                            })
-                            .map(student => (
+                          {filteredBulkStudents.map(student => (
                               <label
                                 key={student.id}
                                 className={`flex items-center px-4 py-2 hover:bg-gray-50 cursor-pointer ${
-                                  selectedBulkStudents.includes(student.id) ? 'bg-blue-50' : ''
+                                  selectedBulkStudentIds.has(student.id) ? 'bg-blue-50' : ''
                                 }`}
                               >
                                 <input
                                   type="checkbox"
-                                  checked={selectedBulkStudents.includes(student.id)}
+                                  checked={selectedBulkStudentIds.has(student.id)}
                                   onChange={(e) => {
                                     if (e.target.checked) {
                                       setSelectedBulkStudents([...selectedBulkStudents, student.id]);
@@ -1725,18 +2278,12 @@ export default function AssignmentManager() {
                                 <div className="ml-3 flex-1">
                                   <div className="font-medium text-gray-900">{student.full_name}</div>
                                   <div className="text-sm text-gray-500">
-                                    Year {student.study_year}
-                                    {student.specialization_interest && ` • ${student.specialization_interest}`}
-                                    {student.school_id && ` • ${schools.find(s => s.id === student.school_id)?.name || student.school_id}`}
+                                    {studentDetails(student, schools.find(s => s.id === student.school_id)?.name)}
                                   </div>
                                 </div>
                               </label>
                             ))}
-                          {assignableStudents.filter(student => {
-                            if (bulkTargetSchoolId && student.school_id !== bulkTargetSchoolId) return false;
-                            if (bulkTargetSpecialty && student.specialization_interest !== bulkTargetSpecialty) return false;
-                            return true;
-                          }).length === 0 && (
+                          {filteredBulkStudents.length === 0 && (
                             <div className="px-4 py-2 text-sm text-gray-500">
                               No students match the selected filters
                             </div>
@@ -1748,8 +2295,9 @@ export default function AssignmentManager() {
 
                   {/* Timezone Selection */}
                   <div>
-                    <label className="block text-sm font-medium text-gray-700">Timezone</label>
+                    <label htmlFor="assign-window-timezone" className="block text-sm font-medium text-gray-700">Timezone</label>
                     <select
+                      id="assign-window-timezone"
                       value={selectedTimezone}
                       onChange={(e) => setSelectedTimezone(e.target.value)}
                       className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"
@@ -1768,8 +2316,9 @@ export default function AssignmentManager() {
 
                   {/* Window Start */}
                   <div>
-                    <label className="block text-sm font-medium text-gray-700">Window Start <span className="text-red-500">*</span></label>
+                    <label htmlFor="assign-window-start" className="block text-sm font-medium text-gray-700">Window Start <span aria-hidden="true" className="text-red-500">*</span></label>
                     <input
+                      id="assign-window-start"
                       type="datetime-local"
                       value={windowStart}
                       onChange={(e) => setWindowStart(e.target.value)}
@@ -1788,8 +2337,9 @@ export default function AssignmentManager() {
 
                   {/* Window End */}
                   <div>
-                    <label className="block text-sm font-medium text-gray-700">Window End <span className="text-red-500">*</span></label>
+                    <label htmlFor="assign-window-end" className="block text-sm font-medium text-gray-700">Window End <span aria-hidden="true" className="text-red-500">*</span></label>
                     <input
+                      id="assign-window-end"
                       type="datetime-local"
                       value={windowEnd}
                       onChange={(e) => setWindowEnd(e.target.value)}
@@ -1797,7 +2347,8 @@ export default function AssignmentManager() {
                       className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"
                     />
                     <p className="mt-1 text-sm text-gray-500">
-                      The latest time cases can become active. Minimum window length is {selectedRooms.length * 20} minutes for {selectedRooms.length} room{selectedRooms.length !== 1 ? 's' : ''} (first case within 20 min + 20 min spacing).
+                      Minimum window length is {minimumWindowMinutes} minutes{selectedRooms.length > 0 && ` for ${selectedRooms.length} room${selectedRooms.length === 1 ? '' : 's'}`}.
+                      {' '}The first case starts within {FIRST_CASE_WINDOW_MINUTES} minutes. Cases start at least {SLOT_PADDING_MINUTES} minutes apart.
                     </p>
                     {windowEndUTCPreview && (
                       <p className="mt-2 text-sm text-blue-600">
@@ -1814,7 +2365,7 @@ export default function AssignmentManager() {
                   disabled={createInFlight}
                   className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-blue-600 text-base font-medium text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 sm:col-start-2"
                 >
-                  {createInFlight ? 'Creating…' : (() => {
+                  {createInFlight ? 'Creating…' : pendingAssignmentCreate ? 'Retry original assignment request' : (() => {
                     const studentCount = targetingMode === 'individual' ? 1 : selectedBulkStudents.length;
                     const totalAssignments = studentCount * selectedRooms.length;
                     return targetingMode === 'individual'
@@ -1826,15 +2377,7 @@ export default function AssignmentManager() {
                   type="button"
                   onClick={() => {
                     setShowAssignModal(false);
-                    setSelectedStudent('');
-                    setStudentSearch('');
-                    setSelectedRooms([]);
-                    setWindowStart('');
-                    setWindowEnd('');
-                    setTargetingMode('individual');
-                    setBulkTargetSchoolId('');
-                    setBulkTargetSpecialty('');
-                    setSelectedBulkStudents([]);
+                    resetAssignmentDraft();
                   }}
                   className="mt-3 w-full inline-flex justify-center rounded-md border border-gray-300 shadow-sm px-4 py-2 bg-white text-base font-medium text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 sm:mt-0 sm:col-start-1"
                 >
@@ -1846,20 +2389,25 @@ export default function AssignmentManager() {
         </div>
       )}
 
+      {!editingAssignment && scheduleError && <div className="p-3 text-red-700" role="alert">
+        {scheduleError} <button onClick={() => { setScheduleError(''); setReloadToken(t => t + 1); }}>Reload assignments</button>
+      </div>}
       {/* Edit Assignment Modal */}
-      {editingAssignment && (
+      {editingAssignment && editingAssignment.schoolKey === schoolScopeKey && (
         <div className="fixed z-10 inset-0 overflow-y-auto">
           <div className="flex items-end justify-center min-h-screen pt-4 px-4 pb-20 text-center sm:block sm:p-0">
             <div className="fixed inset-0 bg-gray-500 bg-opacity-75 transition-opacity"></div>
             <div className="inline-block align-bottom bg-white rounded-lg px-4 pt-5 pb-4 text-left overflow-hidden shadow-xl transform transition-all sm:my-8 sm:align-middle sm:max-w-lg sm:w-full sm:p-6">
               <div>
                 <h3 className="text-lg font-medium text-gray-900 mb-4">Edit Assignment</h3>
+                <p>{editingAssignment.original.student.full_name} · Room {editingAssignment.original.room.room_number} · {selectedTimezone}</p>
+                {scheduleError && <p role="alert" className="py-2 text-red-700">{scheduleError}</p>}
                 <div className="space-y-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700">Window Start <span className="text-red-500">*</span></label>
                     <input
                       type="datetime-local"
-                      value={editingAssignment.window_start}
+                      disabled={savingSchedule} value={editingAssignment.window_start}
                       onChange={(e) => setEditingAssignment({
                         ...editingAssignment,
                         window_start: e.target.value
@@ -1868,14 +2416,14 @@ export default function AssignmentManager() {
                       className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"
                     />
                     <p className="mt-1 text-sm text-gray-500">
-                      The earliest time cases can become active. A new activation time will be randomly selected within the window.
+                      The existing release time is preserved unless you change it.
                     </p>
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700">Window End <span className="text-red-500">*</span></label>
                     <input
                       type="datetime-local"
-                      value={editingAssignment.window_end}
+                      disabled={savingSchedule} value={editingAssignment.window_end}
                       onChange={(e) => setEditingAssignment({
                         ...editingAssignment,
                         window_end: e.target.value
@@ -1884,8 +2432,14 @@ export default function AssignmentManager() {
                       className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"
                     />
                     <p className="mt-1 text-sm text-gray-500">
-                      The latest time cases can become active. Minimum window is 20 minutes (first case within 20 min of window start).
+                      The release must fall inside the window. Allow at least 20 minutes for the window.
                     </p>
+                    <label className="mt-3 block text-sm font-medium text-gray-700">
+                      Scheduled release
+                      <input type="datetime-local" value={editingAssignment.release} disabled={savingSchedule}
+                        onChange={e => setEditingAssignment({ ...editingAssignment, release: e.target.value })}
+                        className="mt-1 block w-full rounded border p-2" />
+                    </label>
                     {editWindowEndUTCPreview && (
                       <p className="mt-2 text-sm text-blue-600">
                         <strong>Note:</strong> This will be saved as UTC: {editWindowEndUTCPreview}
@@ -1897,14 +2451,14 @@ export default function AssignmentManager() {
               <div className="mt-5 sm:mt-6 sm:grid sm:grid-cols-2 sm:gap-3 sm:grid-flow-row-dense">
                 <button
                   type="button"
-                  onClick={handleEdit}
+                  disabled={savingSchedule} onClick={handleEdit}
                   className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-blue-600 text-base font-medium text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 sm:col-start-2 sm:text-sm"
                 >
                   Save Changes
                 </button>
                 <button
                   type="button"
-                  onClick={() => setEditingAssignment(null)}
+                  disabled={savingSchedule} onClick={() => {setEditingAssignment(null);setScheduleError('');}}
                   className="mt-3 w-full inline-flex justify-center rounded-md border border-gray-300 shadow-sm px-4 py-2 bg-white text-base font-medium text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 sm:mt-0 sm:col-start-1 sm:text-sm"
                 >
                   Cancel
@@ -1959,6 +2513,7 @@ export default function AssignmentManager() {
                 <button
                   type="button"
                   onClick={() => {
+                    chatRequestId.current += 1;
                     setShowChatModal(false);
                     setSelectedChatMessages([]);
                     setSelectedAssignment(null);
@@ -1973,39 +2528,7 @@ export default function AssignmentManager() {
         </div>
       )}
 
-      {showEvidenceModal && selectedAssignment && (
-        <EvidenceAuditModal
-          assignment={selectedAssignment}
-          audit={evidenceAudit}
-          loading={evidenceLoading}
-          error={evidenceError}
-          closeButtonRef={evidenceCloseButtonRef}
-          onClose={() => {
-            setShowEvidenceModal(false);
-            setEvidenceAudit(null);
-            setEvidenceError(null);
-            clearAttemptLink();
-          }}
-        />
-      )}
-
-      {reviewAssignment && (
-        <div className="fixed inset-0 z-20 overflow-y-auto" role="presentation">
-          <div className="fixed inset-0 bg-gray-500 bg-opacity-75" onClick={() => { setReviewAssignment(null); clearAttemptLink(); }} aria-hidden="true" />
-          <div className="flex min-h-screen items-end justify-center px-4 pt-4 pb-20 text-center sm:block sm:p-0">
-            <div role="dialog" aria-modal="true" aria-labelledby="review-feedback-title" className="relative inline-block w-full max-w-5xl transform overflow-hidden rounded-lg bg-white px-4 pt-5 pb-4 text-left align-bottom shadow-xl sm:my-8 sm:p-6 sm:align-middle">
-              <div className="max-h-[75vh] overflow-y-auto">
-                <h2 id="review-feedback-title" className="sr-only">Review feedback</h2>
-                <FeedbackSheet model={getFeedbackSheetModel(reviewAssignment)} />
-              </div>
-              <div className="mt-5 flex justify-end gap-2">
-                {analyticsReturnPath && <Link to={analyticsReturnPath} className="rounded-md border border-blue-200 bg-white px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50">Back to Analytics</Link>}
-                <button type="button" onClick={() => { setReviewAssignment(null); clearAttemptLink(); }} className="rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">Close</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {reviewPanels}
     </AdminLayout>
   );
 }
@@ -2016,6 +2539,7 @@ function EvidenceAuditModal({
   loading,
   error,
   closeButtonRef,
+  analyticsReturnPath,
   onClose,
 }: {
   assignment: Assignment;
@@ -2023,6 +2547,7 @@ function EvidenceAuditModal({
   loading: boolean;
   error: string | null;
   closeButtonRef: React.RefObject<HTMLButtonElement>;
+  analyticsReturnPath: string | null;
   onClose: () => void;
 }) {
   useEffect(() => {
@@ -2056,12 +2581,15 @@ function EvidenceAuditModal({
                     </div>
                   </div>
                   {audit.gaps.length > 0 && <div className="mt-3 rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"><p className="font-medium">Capture notes</p><ul className="mt-1 list-disc pl-5">{audit.gaps.map((gap) => <li key={gap}>{gap}</li>)}</ul></div>}
-                  {audit.events.length === 0 ? <p className="mt-2 text-sm text-amber-700">No case activity was captured.</p> : <div className="mt-2 space-y-2">{audit.events.map((event) => <div key={event.event_id} className={`rounded border p-3 text-sm ${event.ordering_ambiguous ? 'border-amber-200 bg-amber-50' : 'border-gray-100 bg-gray-50'}`}><div className="font-medium text-gray-900">{eventLabel(event)}</div><div className="text-xs text-gray-500">{event.occurred_at ? new Date(event.occurred_at).toLocaleString() : 'Time not recorded'}{event.timezone ? ` · ${event.timezone}` : ''}{event.ordering_ambiguous ? ' · Events share an uncertain order' : ''}</div><div className="mt-1 text-xs text-gray-500">{[event.actor?.role ? `By ${event.actor.role}` : null, event.channel ? `via ${event.channel}` : null].filter(Boolean).join(' · ')}</div><div className="mt-2 whitespace-pre-wrap text-gray-700">{eventContent(event) || 'No details recorded'}</div></div>)}</div>}
+                  {audit.events.length === 0 ? <p className="mt-2 text-sm text-amber-700">No case activity was captured.</p> : <div className="mt-2 space-y-2">{audit.events.map((event) => <div key={event.event_id} className={`rounded border p-3 text-sm ${event.ordering_ambiguous ? 'border-amber-200 bg-amber-50' : 'border-gray-100 bg-gray-50'}`}><div className="font-medium text-gray-900">{eventLabel(event)}</div><div className="text-xs text-gray-500">{formatEvidenceTime(event)}{event.ordering_ambiguous ? ' · Events share an uncertain order' : ''}</div><div className="mt-1 text-xs text-gray-500">{[event.actor?.role ? `By ${event.actor.role}` : null, event.channel ? `via ${event.channel}` : null].filter(Boolean).join(' · ')}</div><div className="mt-2 whitespace-pre-wrap text-gray-700">{eventContent(event) || 'No details recorded'}</div></div>)}</div>}
                 </section>
               </>
             )}
           </div>
-          <div className="mt-5 flex justify-end">{close}</div>
+          <div className="mt-5 flex flex-wrap justify-end gap-2">
+            {analyticsReturnPath && <Link to={analyticsReturnPath} state={{ reviewedAttempt: assignment.id }} className="rounded-md border border-blue-200 bg-white px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50">Back to Analytics</Link>}
+            {close}
+          </div>
         </div>
       </div>
     </div>

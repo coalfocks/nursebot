@@ -47,3 +47,16 @@ describe('consultant history recovery', () => {
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
   });
 });
+
+it('opens the saved consult for review without offering a new request', async () => {
+  mocks.history.mockResolvedValue({ data: [{
+    service_id: 'adult-endocrinology', service_label: 'Endocrinology', audience: 'adult',
+    role: 'consultant', id: 'old', content: 'Saved consult', created_at: '2026-01-01T00:00:00Z',
+  }], error: null });
+  localStorage.setItem('consultant:selected:assignment', 'adult-endocrinology');
+  render(<ConsultantPortal assignmentId="assignment" open readOnly onClose={() => {}} />);
+  expect(await screen.findByText('Saved consult')).toBeVisible();
+  expect(screen.queryByLabelText('Consultant message')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+  expect(mocks.invoke).not.toHaveBeenCalled();
+});

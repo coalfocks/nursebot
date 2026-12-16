@@ -1,0 +1,42 @@
+{
+  "status": "completed",
+  "feedback_status": "completed",
+  "feedback_debrief": {
+    "reason": "no_learner_activity",
+    "summary": "No learner actions were recorded after the first nurse page, so no learner score was assigned.",
+    "formative_notice": "Formative feedback for learning only.",
+    "technical_incomplete": true
+  },
+  "communication_score": null,
+  "mdm_score": null,
+  "communication_breakdown": {
+    "information_sharing": {
+      "score": 0,
+      "feedback": ""
+    },
+    "efficiency_deduction": {
+      "score": 0,
+      "feedback": "",
+      "cau_count": 0,
+      "case_difficulty": "intermediate"
+    },
+    "responsive_communication": {
+      "score": 0,
+      "feedback": ""
+    }
+  },
+  "mdm_breakdown": {
+    "safety_deduction": {
+      "score": 0,
+      "feedback": ""
+    },
+    "labs_orders_quality": {
+      "score": 0,
+      "feedback": ""
+    },
+    "note_thought_process": {
+      "score": 0,
+      "feedback": ""
+    }
+  }
+}

@@ -56,7 +56,7 @@ vi.mock('../lib/supabase', () => ({ supabase: {
         mocks.chatCalls += 1;
         result = mocks.chatError ? { data: null, error: mocks.chatError } : { data: mocks.chatRows, error: null };
       }
-      return Promise.resolve(result).then(resolve, reject);
+      return Promise.resolve({...result,count:Array.isArray(result.data)?result.data.length:0}).then(resolve, reject);
     };
     return query;
   },
@@ -91,6 +91,33 @@ beforeEach(() => {
   mocks.deferred = {};
   mocks.deferSchools = new Set();
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
+});
+
+describe('Saved feedback in the assignment list', () => {
+  it.each([
+    ['failed', 0, 0, 0, false, 'Feedback unavailable', 'Communication 0/5 · MDM 0/5'],
+    ['failed', 5, 4, null, false, 'Feedback unavailable', 'Communication 5/5 · MDM 4/5'],
+    ['completed', 4, 4, 77, false, 'Feedback provided', 'Communication 4/5 · MDM 4/5'],
+    ['completed', 0, null, null, true, 'Feedback provided', 'Communication 0/5'],
+    ['completed', null, null, null, true, 'No score assigned', null],
+    ['processing', 3, 2, null, false, 'Feedback pending', 'Communication 3/5 · MDM 2/5'],
+    ['pending', null, null, null, false, 'Feedback pending', null],
+    [null, null, null, 0, false, 'Saved feedback', null],
+  ] as const)('shows %s with saved %s and %s, legacy %s', async (feedback_status,communication_score,mdm_score,legacy,technical_incomplete,label,scores) => {
+    mocks.assignmentsBySchool['syn-school-a'] = [{
+      ...row('assigned', '204', 'Synthetic Student A', 'syn-school-a'), status:'completed',
+      feedback_status,communication_score,mdm_score,technical_incomplete,
+      nurse_feedback: legacy == null ? null : {overall_score:legacy},
+    }];
+    renderPage();
+    await screen.findByText('Synthetic Student A');
+    expect(screen.getByText(label)).toBeInTheDocument();
+    if (label !== 'Feedback provided') expect(screen.queryByText('Feedback provided')).toBeNull();
+    if (scores) expect(screen.getByText(scores)).toBeInTheDocument();
+    else expect(screen.queryByText(/Communication [0-9]/)).toBeNull();
+    if (legacy != null) expect(screen.getByText(new RegExp('Legacy score: '+legacy+' '))).toBeInTheDocument();
+    expect(screen.getByText('View timeline / Export')).toBeInTheDocument();
+  });
 });
 
 describe('Assignment list chat evidence', () => {

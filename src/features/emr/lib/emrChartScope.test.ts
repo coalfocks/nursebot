@@ -77,7 +77,7 @@ describe('emrApi.listPatientDirectory', () => {
     const rows = Array.from({ length: 150 }, (_, i) => ({ id: `p${String(149 - i).padStart(3, '0')}`, access: 'owned' }));
     rpc.mockResolvedValue({ data: [...rows, { id: 'unreadable', access: 'shared' }], error: null });
     const out = await emrApi.listPatientDirectory('A');
-    expect(rpc).toHaveBeenCalledWith('admin_list_school_patients', { p_school_id: 'A' });
+    expect(rpc).toHaveBeenCalledWith('admin_list_school_patients', { p_school_id: 'A' }, { count: 'exact' });
     expect(inCalls.map((c) => c.length)).toEqual([100, 51]);
     expect(out.map((p) => p.id)).toEqual(rows.map((r) => r.id));
   });

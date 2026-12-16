@@ -72,3 +72,27 @@ describe('saved two-plus-two comments (object shape)', () => {
     expect(html).not.toContain('[object Object]');
   });
 });
+
+describe('Feedback processing on the faculty sheet', () => {
+  it.each([
+    ['failed', 'Feedback processing failed.'],
+    ['pending', 'Feedback is pending.'],
+    ['processing', 'Feedback is still processing.'],
+  ])('labels %s results before any saved scores in the review and printable HTML', (status, warning) => {
+    const source = Object.freeze({ ...assignment, feedback_status: status, communication_score: 0, mdm_score: 2 });
+    const model = mapFeedbackSheet(source);
+    const preview = renderToStaticMarkup(createElement(FeedbackSheet, {model}));
+    for (const html of [preview, renderFeedbackSheetHtml(model)]) {
+      expect(html).toContain(warning);
+      expect(html).toContain('0/5');
+      expect(html).toContain('2/5');
+      expect(html.indexOf(warning)).toBeLessThan(html.indexOf('0/5'));
+    }
+  });
+
+  it.each(['completed', undefined, null])('does not invent a failure for %s feedback', feedback_status => {
+    const model = mapFeedbackSheet({...assignment, feedback_status});
+    expect(model.processingNotice).toBeNull();
+    expect(renderFeedbackSheetHtml(model)).not.toContain('Feedback processing failed.');
+  });
+});

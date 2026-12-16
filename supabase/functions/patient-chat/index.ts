@@ -4,6 +4,7 @@ import { corsHeaders } from '../_shared/cors.ts';
 import { getOpenAIModel } from '../_shared/openai-model.ts';
 import { decideExistingPatientChatRequest } from '../_shared/patient-chat-request-claim.ts';
 import { resolvePatientChatConfig, type PatientChatRoomConfig } from '../_shared/patient-chat-config.ts';
+import { resolvePatientReplySpeaker } from '../_shared/patient-chat-speaker.ts';
 
 interface ChatMessage {
   role: 'system' | 'assistant' | 'user';
@@ -34,6 +35,9 @@ const jsonResponse = (body: Record<string, unknown>, status = 200) =>
     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   });
 
+const closedConversation = () =>
+  jsonResponse({ error: 'This bedside conversation is read-only.' }, 409);
+
 const requestLeaseMs = 60_000;
 
 type PatientChatRequest = {
@@ -48,6 +52,12 @@ type PatientChatReply = {
   content: string;
   role: 'patient' | 'caregiver';
 };
+
+const replyResponse = (
+  requestId: string,
+  { content, role }: { content: string | null; role: PatientChatReply['role'] | null },
+  replayed = false,
+) => jsonResponse({ message: content, role, requestId, ...(replayed ? { replayed: true } : {}) });
 
 const findPersistedReply = async (assignmentId: string, clientMessageId: string) => {
   const { data: reply, error } = await supabaseAdmin
@@ -201,12 +211,13 @@ Deno.serve(async (req) => {
         // Keep this projection compatible with production schemas that do not
         // yet have the optional dedicated mode column. Structured mode is
         // resolved from the pinned nested/legacy configuration instead.
-        'scenario_baseline, room:room_id(emr_context, patient_conversation_prompt, patient_conversation_enabled, patient_participation_reason, patient_speaker_type)',
+        'status, completed_at, scenario_baseline, room:room_id(emr_context, patient_conversation_prompt, patient_conversation_enabled, patient_participation_reason, patient_speaker_type)',
       )
       .eq('id', payload.assignmentId)
       .eq('student_id', authData.user.id)
       .maybeSingle();
     if (assignmentError) throw assignmentError;
+    if (!assignment || assignment.status === 'completed' || assignment.completed_at) return closedConversation();
     const room = Array.isArray(assignment?.room) ? assignment.room[0] : assignment?.room;
     const pinnedRoom = resolvePinnedRoom(room as PatientChatRoom | null, assignment?.scenario_baseline);
     const config = resolvePatientChatConfig(pinnedRoom);
@@ -223,22 +234,21 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: 'Request is already processing', requestId, retryable: true }, 409);
     }
     if (requestClaim.kind === 'completed') {
-      return jsonResponse({
-        message: requestClaim.request.response_content,
-        requestId,
-        replayed: true,
-      });
+      return replyResponse(requestId, {
+        content: requestClaim.request.response_content,
+        role: requestClaim.request.response_role,
+      }, true);
     }
 
     try {
       const persistedReply = await findPersistedReply(payload.assignmentId, payload.clientMessageId);
       if (persistedReply) {
         await completeRequest(requestId, persistedReply);
-        return jsonResponse({ message: persistedReply.content, requestId, replayed: true });
+        return replyResponse(requestId, persistedReply, true);
       }
 
       if (config.responseMode === 'unable') {
-        const reply = { content: 'Patient unable to respond.', role: config.speaker as 'patient' | 'caregiver' };
+        const reply = { content: 'Patient unable to respond.', role: config.speaker };
         const { error: replySaveError } = await supabaseAdmin.from('patient_chat_messages').insert({
           assignment_id: payload.assignmentId,
           role: reply.role,
@@ -250,10 +260,10 @@ Deno.serve(async (req) => {
           const existingReply = await findPersistedReply(payload.assignmentId, payload.clientMessageId);
           if (!existingReply) throw replySaveError;
           await completeRequest(requestId, existingReply);
-          return jsonResponse({ message: existingReply.content, requestId, replayed: true });
+          return replyResponse(requestId, existingReply, true);
         }
         await completeRequest(requestId, reply);
-        return jsonResponse({ message: reply.content, requestId });
+        return replyResponse(requestId, reply);
       }
 
       const openai = new OpenAI({
@@ -280,9 +290,23 @@ Deno.serve(async (req) => {
       const message = completion.choices[0].message?.content?.trim() ?? '';
       if (!message) throw new Error('Patient response was empty');
 
+      // The learner may have completed the case while the model was replying.
+      const { data: current, error: readError } = await supabaseAdmin
+        .from('student_room_assignments')
+        .select('status, completed_at')
+        .eq('id', payload.assignmentId)
+        .eq('student_id', authData.user.id)
+        .maybeSingle();
+      if (readError) throw readError;
+      if (!current || current.status === 'completed' || current.completed_at) {
+        await markRequestFailed(requestId);
+        return closedConversation();
+      }
+
+      const role = resolvePatientReplySpeaker(config.speaker, message, config.prompt);
       const { error: replySaveError } = await supabaseAdmin.from('patient_chat_messages').insert({
         assignment_id: payload.assignmentId,
-        role: config.speaker,
+        role,
         content: message,
         reply_to_client_message_id: payload.clientMessageId,
       });
@@ -291,12 +315,13 @@ Deno.serve(async (req) => {
         const existingReply = await findPersistedReply(payload.assignmentId, payload.clientMessageId);
         if (!existingReply) throw replySaveError;
         await completeRequest(requestId, existingReply);
-        return jsonResponse({ message: existingReply.content, requestId, replayed: true });
+        return replyResponse(requestId, existingReply, true);
       }
 
-      await completeRequest(requestId, { content: message, role: config.speaker });
+      const reply = { content: message, role };
+      await completeRequest(requestId, reply);
 
-      return jsonResponse({ message, requestId });
+      return replyResponse(requestId, reply);
     } catch {
       await markRequestFailed(requestId);
       return jsonResponse({ error: 'Patient response unavailable. Please try again.', requestId, retryable: true }, 500);

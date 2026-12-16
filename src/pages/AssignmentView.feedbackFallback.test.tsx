@@ -45,6 +45,21 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-12T10:00:00Z')); calls.length = 0; channelHandlers = []; ownRow = base(); setVisibility('visible'); vi.spyOn(console, 'log').mockImplementation(() => {}); });
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
+  it.each([
+    ['same time', '2026-12-12T10:00:00Z', false],
+    ['older', '2026-12-12T09:59:59Z', false],
+    ['newer', '2026-12-12T10:00:03Z', true],
+  ] as const)('checks the stored row after one retry without letting an ambiguous result replace it (%s)', async (_, updatedAt, ready) => {
+    ownRow = { ...base(), feedback_status: 'failed', feedback_error: 'temporary failure' };
+    await mount();
+    ownRow = { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: updatedAt };
+    await act(async () => { screen.getByRole('button', { name: 'Retry feedback generation' }).click(); });
+    expect(Boolean(screen.queryByRole('heading', { name: 'Feedback ready' }))).toBe(ready);
+    expect(Boolean(screen.queryByRole('button', { name: 'Review your feedback' }))).toBe(ready);
+    expect(Boolean(screen.queryByRole('button', { name: 'Retry feedback generation' }))).toBe(!ready);
+    expect(writes().map(call => call.op)).toEqual(['generateFeedback']);
+  });
+
   it.each(['in_progress', 'bedside'])('keeps specialty and difficulty out of %s', async status => {
     ownRow = { ...base(), status, feedback_status: null };
     await mount();
@@ -63,7 +78,7 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
     ownRow = { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: '2026-12-12T10:00:20Z' }; // saved, but realtime stays silent
     await advance(6000 + 12000);
     expect(screen.queryByText('Processing feedback...')).toBeNull();
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
   });
   it('also handles "Generating feedback…" (pending) and a failed result as terminal', async () => {
     ownRow = { ...base(), feedback_status: 'pending' };
@@ -84,7 +99,7 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
     await mount(); await advance(3000);
     const before = calls.filter((c) => c.op === 'maybeSingle').length;
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), feedback_status: 'completed', communication_score: 5, mdm_score: 5, updated_at: '2026-12-12T10:00:05Z' } })));
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
     await advance(5 * 60 * 1000); expect(calls.filter((c) => c.op === 'maybeSingle').length).toBe(before);
   });
   it('does not poll for a case that is not completed or whose feedback is already done', async () => {
@@ -97,34 +112,34 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
     act(() => setVisibility('hidden')); ownRow = { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 4, updated_at: '2026-12-12T10:01:00Z' };
     await advance(10 * 60 * 1000); expect(n()).toBe(1); expect(screen.getByText('Processing feedback...')).toBeTruthy();
     act(() => setVisibility('visible')); await advance(0);
-    expect(n()).toBe(2); expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(n()).toBe(2); expect(screen.getByText('Feedback ready')).toBeTruthy();
   });
   it('a delayed realtime "processing" event older than the saved result does not bring the spinner back', async () => {
     await mount();
     ownRow = { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: '2026-12-12T13:00:20Z' };
     await advance(3000);                                           // the fallback read shows the result
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), feedback_status: 'processing', communication_score: null, mdm_score: null, updated_at: '2026-12-12T13:00:10Z' } })));
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy(); expect(screen.queryByText('Processing feedback...')).toBeNull();
+    expect(screen.getByText('Feedback ready')).toBeTruthy(); expect(screen.queryByText('Processing feedback...')).toBeNull();
   });
   it('ignores realtime events for another attempt or another owner, and one without a timestamp, once a result shows', async () => {
     await mount();
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: '2026-12-12T10:05:00Z' } })));
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), id: 'as-OTHER', feedback_status: 'processing', updated_at: '2026-12-12T10:09:00Z' } })));
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), student_id: 'u2', feedback_status: 'processing', updated_at: '2026-12-12T10:09:00Z' } })));
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), feedback_status: 'processing', updated_at: null } })));
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy(); expect(screen.queryByText('Processing feedback...')).toBeNull();
+    expect(screen.getByText('Feedback ready')).toBeTruthy(); expect(screen.queryByText('Processing feedback...')).toBeNull();
   });
   it('still shows a genuinely newer retry that arrives after a saved result', async () => {
     await mount();
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: '2026-12-12T13:00:20Z' } })));
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), feedback_status: 'processing', communication_score: null, mdm_score: null, updated_at: '2026-12-12T13:05:00Z' } })));
     expect(screen.getByText('Processing feedback...')).toBeTruthy();          // retry in progress: the spinner is right
     ownRow = { ...base(), feedback_status: 'completed', communication_score: 5, mdm_score: 4, updated_at: '2026-12-12T13:05:40Z' };
     await advance(3000 + 6000 + 12000);                                        // and the fallback then picks up the retry's result
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
   });
   it('a read that returns the same attempt marked in progress changes nothing: the badge stays Completed and the feedback panel stays', async () => {
     await mount();
@@ -134,7 +149,7 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
     expect(screen.getByTestId('status-badge').textContent).toMatch(/Completed/); expect(screen.getByTestId('status-badge').textContent).not.toMatch(/In Progress/);
     expect(screen.getByText('Processing feedback...')).toBeTruthy();         // the sidebar is still there
     ownRow = { ...base(), status: 'completed', feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: '2026-12-12T10:31:00Z' };
-    await advance(12000); expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();   // and a proper result still gets through
+    await advance(12000); expect(screen.getByText('Feedback ready')).toBeTruthy();   // and a proper result still gets through
   });
   it('a read row with no owner id is dropped', async () => {
     await mount();
@@ -152,7 +167,7 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
     const n = () => calls.filter((c) => c.op === 'maybeSingle').length; expect(n()).toBe(1);
     ownRow = { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: '2026-12-12T10:01:00Z' };
     await advance(2000); act(() => { window.dispatchEvent(new Event('online')); }); await advance(0);
-    expect(n()).toBe(2); expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(n()).toBe(2); expect(screen.getByText('Feedback ready')).toBeTruthy();
   });
   it('a read that returns a row for another owner is dropped before it reaches the page', async () => {
     await mount();
@@ -163,9 +178,32 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
   it('ignores a stale read that arrives after the result is already showing', async () => {
     await mount();
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), feedback_status: 'completed', communication_score: 5, mdm_score: 5, updated_at: '2026-12-12T10:05:00Z' } })));
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
     ownRow = { ...base(), feedback_status: 'processing', updated_at: '2026-12-12T10:04:00Z' }; // an older snapshot
     await advance(10 * 60 * 1000);
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy(); expect(screen.queryByText('Processing feedback...')).toBeNull();
+    expect(screen.getByText('Feedback ready')).toBeTruthy(); expect(screen.queryByText('Processing feedback...')).toBeNull();
+  });
+
+  it.each(['pending','processing'])('does not show an endless spinner for historical %s feedback', async feedback_status => {
+    ownRow = { ...base(), feedback_status, completed_at: '2026-11-12T03:00:00Z', updated_at: '2026-11-12T03:00:03Z' };
+    await mount();
+    expect(screen.getByText('Feedback is delayed')).toBeTruthy();
+    expect(screen.queryByText(/Generating feedback|Processing feedback/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Retry feedback generation/ })).toBeNull();
+    ownRow = { ...ownRow, feedback_status: 'completed', communication_score: 0, mdm_score: 3, updated_at: '2026-12-12T10:01:00Z' };
+    await act(async () => screen.getByRole('button', { name: 'Check saved feedback' }).click());
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
+    expect(writes()).toEqual([]);
+  });
+
+  it('ends the waiting animation after the scheduled checks and still accepts a late result', async () => {
+    await mount();
+    expect(screen.getByText('Processing feedback...')).toBeTruthy();
+    await advance(12 * 60 * 1000);
+    expect(screen.getByText('Feedback is delayed')).toBeTruthy();
+    expect(screen.queryByText('Processing feedback...')).toBeNull();
+    act(() => channelHandlers.forEach(cb => cb({new:{ ...base(), feedback_status:'completed', communication_score:3, updated_at:'2026-12-12T10:15:00Z' }})));
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
+    expect(writes()).toEqual([]);
   });
 });
