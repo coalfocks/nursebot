@@ -215,7 +215,16 @@
 .admin-chart-shell > div {
   min-width: 0;
 }
+/* Reserve the actual height of the EMR navigation, including wrapped buttons. */
+.admin-chart-shell .admin-chart-workspace {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: calc(100dvh - 4rem);
+  min-width: 0;
+}
 .admin-chart-shell .medical-grid {
+  height: 100%;
+  min-height: 0 !important;
   grid-template-columns: minmax(14rem, 17.5rem) minmax(0, 1fr);
   min-width: 0;
 }
@@ -258,7 +267,6 @@
   .admin-chart-shell .medical-grid {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
-    height: calc(100dvh - 4rem);
     min-height: 0 !important;
   }
   .admin-chart-shell .patient-sidebar {
@@ -299,7 +307,7 @@
   .admin-chart-shell > div > header { padding-inline: .75rem; height: 3.25rem; }
   .admin-chart-shell > div > header h1 { font-size: 1rem; line-height: 1.15; }
   .admin-chart-shell > div > header p { display: none; }
-  .admin-chart-shell .medical-grid { height: calc(100dvh - 6.5rem); }
+  .admin-chart-shell .admin-chart-workspace { height: calc(100dvh - 6.5rem); }
 }
 .admin-chart-shell .patient-sidebar [data-patient-id] {
   gap: .375rem;

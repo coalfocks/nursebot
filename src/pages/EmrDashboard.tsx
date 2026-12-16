@@ -28,6 +28,10 @@ import { isLearnerChartView, redactStaffIdentity } from '../features/emr/lib/sta
 import { LabResults } from '../features/emr/components/LabResults';
 import { VitalSignsComponent } from '../features/emr/components/VitalSigns';
 import { formatVitalValue, selectLatestVitals, sortVitalsLatestFirst } from '../features/emr/lib/vitalSelection';
+import { formatResolvedWeight, formatWeightKg } from '../features/emr/lib/patientWeight';
+import { publishChartVitals } from '../features/emr/lib/chartVitalsRead';
+import { useResolvedPatientWeight } from '../hooks/useResolvedPatientWeight';
+import { codeStatusDisplay } from '../features/emr/lib/codeStatus';
 import {
   createPendingVitalWrite,
   readPendingVitalChart,
@@ -51,6 +55,7 @@ import { withTimeout } from '../features/emr/lib/labGenerationRecovery';
 import { Badge } from '../features/emr/components/ui/Badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../features/emr/components/ui/Tabs';
 import Navbar from '../components/Navbar';
+import EmrWorkspaceNavigation from '../components/admin/EmrWorkspaceNavigation';
 import AdminLayout from '../components/admin/AdminLayout';
 import { useAuthStore } from '../stores/authStore';
 import { canEditCaseContent, hasAdminAccess, isSuperAdmin, isTestUser } from '../lib/roles';
@@ -64,6 +69,7 @@ import { useEmrMonitoring } from '../features/emr/monitoring/useEmrMonitoring';
 import { resolveEmrTab } from '../features/emr/lib/emrTabs';
 import { datetimeLocalToUtc } from '../features/emr/lib/labDisplayTime';
 import { normalizeTemperatureC } from '../features/emr/lib/temperature';
+import { formatCalendarDate } from '../lib/adminPatients';
 import { ageFromDateOfBirth } from '../lib/patientAge';
 import { LEARNER_PATIENT_BANNER_CLASS } from '../features/emr/learnerPatientBanner';
 
@@ -250,6 +256,14 @@ export default function EmrDashboard() {
   const vitalsInFlightKey = useRef<string | null>(null);
   const vitalsEditorSeq = useRef(0);
   const overviewVitals = overviewVitalsState?.key === vitalsKey ? overviewVitalsState.vital : null;
+  // One resolved weight for the header (admin + learner): the shared, cutoff-scoped vitals read for this chart, the same
+  // entry the Vitals tab shows. A failed read is "Unavailable" + Retry (never the patient record).
+  const { weight: headerWeight, retry: retryHeaderWeight, bmi: patientBMI } = useResolvedPatientWeight(
+    selectedPatient,
+    effectiveAssignmentId,
+    selectedPatient?.roomId ?? null,
+  );
+  const headerCode = codeStatusDisplay(selectedPatient?.codeStatus);
   const vitalsEditor = vitalsEditorState?.key === vitalsKey ? vitalsEditorState : null;
   const vitalsNotice = vitalsNoticeState?.key === vitalsKey ? vitalsNoticeState.text : null;
   // Super Admin authoring of one concrete room (no learner attempt); writes go through the audited flowsheet RPCs.
@@ -289,15 +303,6 @@ export default function EmrDashboard() {
   );
   const [roomMeta, setRoomMeta] = useEpochState<RoomMeta | null>(chartDraftRef, chartDraftKey, null);
   const patientAge = useMemo(() => ageFromDateOfBirth(selectedPatient?.dateOfBirth), [selectedPatient?.dateOfBirth]);
-
-  const patientBMI = useMemo(() => {
-    if (!selectedPatient?.weightKg || !selectedPatient?.gender) return null;
-    
-    // Estimate height based on gender (average adult heights)
-    const avgHeightM = selectedPatient.gender === 'Male' ? 1.75 : 1.62;
-    const bmi = selectedPatient.weightKg / (avgHeightM * avgHeightM);
-    return Math.round(bmi * 10) / 10;
-  }, [selectedPatient?.weightKg, selectedPatient?.gender]);
 
   const isAdminViewer = hasAdminAccess(profile);
   const sidebarPatients =
@@ -687,10 +692,21 @@ export default function EmrDashboard() {
   const loadOverviewVitals = useCallback(
     async (requestKey: string, signal: AbortSignal): Promise<VitalSigns | null | undefined> => {
       if (!selectedPatientId) return undefined;
-      const vitals = await emrApi.listVitals(selectedPatientId, effectiveAssignmentId, selectedRoomId);
+      let vitals: VitalSigns[];
+      try {
+        vitals = sortVitalsLatestFirst(
+          await emrApi.listFlowsheetVitals(selectedPatientId, effectiveAssignmentId, selectedRoomId, { signal }),
+        );
+      } catch (error) {
+        if (signal.aborted || vitalsKeyRef.current !== requestKey) return undefined;
+        console.error('Error fetching overview vitals', error);
+        setOverviewVitals({ key: requestKey, vital: null }); // failed read: no overview values (header shows Unavailable)
+        return null;
+      }
       if (signal.aborted || vitalsKeyRef.current !== requestKey) return undefined; // late read for another chart
       const latest = selectLatestVitals(vitals, effectiveAssignmentId) ?? null;
       setOverviewVitals({ key: requestKey, vital: latest });
+      publishChartVitals({ patientId: selectedPatientId, assignmentId: effectiveAssignmentId, roomId: selectedRoomId }, vitals);
       return latest;
     },
     [selectedPatientId, selectedRoomId, effectiveAssignmentId],
@@ -1062,7 +1078,14 @@ export default function EmrDashboard() {
       draft.unconfirmed ? { ...draft, unconfirmed: { ...draft.unconfirmed, busy: true } } : { ...draft, saving: true, errors: [] },
     );
     const showRows = (rows?: VitalSigns[]) => {
-      if (rows) setOverviewVitals({ key: requestKey, vital: selectLatestVitals(sortVitalsLatestFirst(rows), effectiveAssignmentId) ?? null });
+      if (rows) {
+        setOverviewVitals({
+          key: requestKey,
+          vital: selectLatestVitals(sortVitalsLatestFirst(rows), effectiveAssignmentId) ?? null,
+        });
+        // Same chart as this view (overview editing is baseline-only): the header weight follows the confirmed rows.
+        if (isCurrent()) publishChartVitals({ patientId: pending.patientId, assignmentId: effectiveAssignmentId, roomId: pending.roomId }, rows);
+      }
     };
     try {
       const deps = { write: writePendingVital, read: (s: AbortSignal) => readPendingVitalChart(pending, s), isCurrent, signal };
@@ -1153,8 +1176,27 @@ export default function EmrDashboard() {
               </h1>
               <div className={showAdminLayout ? 'chart-demographics flex items-center gap-4 mt-2 text-sm text-muted-foreground' : 'mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-sm text-slate-200'}>
                 <span>MRN: {selectedPatient.mrn}</span>
-                {educatorAccess && <span>DOB: {new Date(selectedPatient.dateOfBirth).toLocaleDateString()}</span>}
+                {educatorAccess && <span>DOB: {formatCalendarDate(selectedPatient.dateOfBirth)}</span>}
                 <span className={showAdminLayout ? 'font-semibold text-foreground' : 'font-semibold text-white'}>Age: {patientAge ?? '—'}</span>
+                <span data-testid="emr-header-weight" className={showAdminLayout ? 'font-semibold text-foreground' : 'font-semibold text-white'}>
+                  Wt: {headerWeight === 'loading' ? '…' : formatResolvedWeight(headerWeight)}
+                </span>
+                {headerWeight && headerWeight !== 'loading' && headerWeight.status === 'unavailable' && (
+                  <button
+                    type="button"
+                    data-testid="emr-header-weight-retry"
+                    aria-label="Retry loading weight"
+                    onClick={retryHeaderWeight}
+                    className={`rounded px-1 text-xs font-semibold underline underline-offset-2 ${showAdminLayout ? 'text-primary hover:bg-muted' : 'text-white hover:bg-white/10'}`}
+                  >
+                    Retry
+                  </button>
+                )}
+                {educatorAccess && headerWeight && headerWeight !== 'loading' && headerWeight.status === 'known' && headerWeight.source === 'vitals' && headerWeight.patientRecordKg !== undefined && (
+                  <span data-testid="emr-header-weight-discrepancy" className={showAdminLayout ? 'text-amber-700' : 'text-amber-200'}>
+                    (patient record {formatWeightKg(headerWeight.patientRecordKg)}; charted weight shown)
+                  </span>
+                )}
                 <span className={showAdminLayout ? 'font-semibold text-foreground' : 'font-semibold text-white'}>BMI: {patientBMI ?? '—'}</span>
                 <span>{selectedPatient.gender}</span>
                 <span>{selectedPatient.room ? `Room ${selectedPatient.room}` : 'No room link'}</span>
@@ -1198,8 +1240,13 @@ export default function EmrDashboard() {
           </div>
 
           <div className={showAdminLayout ? 'flex items-center gap-4 mt-4' : 'mt-2 flex flex-wrap items-center gap-x-4 gap-y-1'}>
-            <Badge variant={selectedPatient.codeStatus === 'Full Code' ? 'default' : 'destructive'}>
-              {selectedPatient.codeStatus}
+            <Badge
+              data-testid="emr-header-code-status"
+              variant={!headerCode.documented ? 'outline' : headerCode.emphasis ? 'destructive' : 'default'}
+              // Outline text is dark by default: keep "Not documented" readable on the dark learner header.
+              className={!headerCode.documented && !showAdminLayout ? 'border-slate-300 text-slate-100' : undefined}
+            >
+              {headerCode.documented ? headerCode.label : `Code status: ${headerCode.label}`}
             </Badge>
             <div className="text-sm">
               <span className={showAdminLayout ? 'text-muted-foreground' : 'text-slate-300'}>Allergies: </span>
@@ -2066,7 +2113,10 @@ export default function EmrDashboard() {
 
   const adminShell = (
     <AdminLayout chartWorkspace>
-      <div className="flex-1">{content}</div>
+      <div className="admin-chart-workspace">
+        <EmrWorkspaceNavigation view="charts" />
+        {content}
+      </div>
       {vitalsEditor && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
           <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-md space-y-4" role="dialog" aria-label="Edit vitals" data-testid="overview-vitals-editor">

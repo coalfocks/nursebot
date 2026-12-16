@@ -15,7 +15,7 @@ const demo = vi.hoisted(() => ({
   writes: [] as string[],
 }));
 
-vi.mock('../stores/authStore', () => ({ useAuthStore: () => demo.auth }));
+vi.mock('../stores/authStore', () => ({ useAuthStore: () => ({ ...demo.auth, profile: { id: demo.auth.user.id, ...demo.auth.profile } }) }));
 vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => null }));
 vi.mock('../lib/supabase', () => ({
@@ -35,14 +35,19 @@ vi.mock('../lib/supabase', () => ({
           return q;
         },
         eq: () => q,
-        then: (resolve: (r: unknown) => void) => resolve({ data: null, error: null }),
+        is: () => q,
+        then: (resolve: (r: unknown) => void) => resolve({ data: null, count: 1, error: null }),
       };
       return q;
     },
   },
 }));
 
-import AdminPatients from './AdminPatients';
+import { MemoryRouter } from 'react-router-dom';
+import PatientDirectory from './AdminPatients';
+function AdminPatients() {
+  return <MemoryRouter><PatientDirectory /></MemoryRouter>;
+}
 
 const patient = (id: string, over: Record<string, unknown> = {}) => ({
   id,

@@ -19,43 +19,60 @@ const demo = vi.hoisted(() => ({
   table: new Map<string, Row>(),
   updates: [] as Row[],
   inserts: [] as Row[],
+  count: 1 as number | null,
+  loseReply: false,
+  reads: 0,
 }));
 
-vi.mock('../stores/authStore', () => ({ useAuthStore: () => demo.auth }));
+vi.mock('../stores/authStore', () => ({ useAuthStore: () => ({ ...demo.auth, profile: { id: demo.auth.user.id, ...demo.auth.profile } }) }));
 vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => null }));
 vi.mock('../lib/supabase', () => ({
   supabase: {
-    rpc: () => Promise.resolve({ data: demo.rows, error: null }),
+    rpc: (fn: string) => {
+      if (fn === 'admin_list_school_patients') demo.reads++;
+      return Promise.resolve({ data: demo.rows, error: null });
+    },
     from: () => {
-      let pending: { kind: 'update' | 'insert'; body: unknown } | null = null;
+      let pending: Row | undefined;
+      let countRequested = false;
+      const filters = new Map<string, string | null>();
       const q = {
-        update: (body: Row) => {
-          pending = { kind: 'update', body };
+        update: (body: Row, options?: { count?: string }) => {
+          countRequested = options?.count === 'exact';
+          pending = body;
           demo.updates.push(body);
           return q;
         },
-        insert: (body: Row[]) => {
-          pending = { kind: 'insert', body };
+        insert: (body: Row[], options?: { count?: string }) => {
+          countRequested = options?.count === 'exact';
           demo.inserts.push(...body);
           return q;
         },
-        eq: (col: string, val: string) => {
-          // PostgREST PATCH semantics: only keys present in the body change.
-          if (pending?.kind === 'update' && col === 'id') {
-            const prev = demo.table.get(val) ?? {};
-            demo.table.set(val, { ...prev, ...(pending.body as Row) });
+        eq: (col: string, val: string) => { filters.set(col, val); return q; },
+        is: (col: string, val: null) => { filters.set(col, val); return q; },
+        then: (resolve: (r: unknown) => void, reject: (e: Error) => void) => {
+          let count = demo.count;
+          if (pending) {
+            const matching = [...demo.table].filter(([, row]) =>
+              [...filters].every(([column, value]) => (row[column] ?? null) === value));
+            if (!matching.length) count = 0;
+            if (count === 1) for (const [id, row] of matching) demo.table.set(id, { ...row, ...pending });
           }
-          return q;
+          if (demo.loseReply) return reject(new Error('Connection lost'));
+          resolve({ data: null, error: null, count: countRequested ? count : null });
         },
-        then: (resolve: (r: unknown) => void) => resolve({ data: null, error: null }),
       };
       return q;
     },
   },
 }));
 
-import AdminPatients from './AdminPatients';
+import { MemoryRouter } from 'react-router-dom';
+import PatientDirectory from './AdminPatients';
+function AdminPatients() {
+  return <MemoryRouter><PatientDirectory /></MemoryRouter>;
+}
 
 const listRow = (id: string, over: Row = {}): Row => ({
   id,
@@ -103,6 +120,9 @@ beforeEach(() => {
   demo.table = new Map([['owned-a', { ...listRow('owned-a'), ...ENCOUNTER, notes: 'keep me' }]]);
   demo.updates.length = 0;
   demo.inserts.length = 0;
+  demo.count = 1;
+  demo.loseReply = false;
+  demo.reads = 0;
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 afterEach(() => {
@@ -142,8 +162,10 @@ describe('Admin > Patients edit keeps non-form columns', () => {
     });
     expect(demo.updates).toHaveLength(0);
     expect(demo.inserts).toHaveLength(1);
+    expect(demo.inserts[0]).not.toHaveProperty('weight_kg');
     expect(demo.inserts[0]).toMatchObject({
       first_name: 'New',
+      code_status: 'Full Code',
       last_name: 'Synthetic',
       date_of_birth: '2000-02-29',
       gender: 'Other',
@@ -211,4 +233,96 @@ describe('Admin > Patients Read-only label on shared rows', () => {
     if (profile.role === 'super_admin') expect(within(owned).queryByText('Read-only')).toBeNull();
     else expect(within(owned).getByTestId('teaching-chart-read-only')).toHaveTextContent('Read-only');
   });
+});
+
+describe('New chart measurements', () => {
+  it('writes the entered kg once with the default status and never edits a previous weight', async () => {
+    await renderLoaded();
+    fireEvent.change(field('First name'), { target: { value: 'Sim' } });
+    fireEvent.change(field('Last name'), { target: { value: 'Practice' } });
+    fireEvent.change(field('Date of birth'), { target: { value: '2000-01-02' } });
+    fireEvent.change(screen.getByLabelText('Weight (kg)'), { target: { value: '79.2' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Create patient' })); });
+    expect(demo.inserts).toHaveLength(1);
+    expect(demo.inserts[0]).toMatchObject({weight_kg:79.2, code_status:'Full Code', school_id:'school-a'});
+    expect(screen.getByLabelText('Weight (kg)')).toHaveValue(null);
+    fireEvent.change(screen.getByRole('searchbox'), {target:{value:''}});
+    fireEvent.click(within(rowFor('Last-owned-a')).getByRole('button', { name: /Edit/ }));
+    expect(screen.queryByLabelText('Weight (kg)')).toBeNull();
+    expect(screen.queryByText('Full Code')).toBeNull();
+  });
+  it.each(['-1', '0', '401'])('rejects invalid kg %s before any mutation', async weight => {
+    await renderLoaded();
+    fireEvent.change(field('First name'), { target: { value: 'Sim' } });
+    fireEvent.change(field('Last name'), { target: { value: 'Practice' } });
+    fireEvent.change(field('Date of birth'), { target: { value: '2000-01-02' } });
+    const entry = screen.getByLabelText('Weight (kg)');
+    fireEvent.change(entry, {target:{value:weight}});
+    fireEvent.submit(entry.closest('form')!);
+    expect(demo.inserts).toHaveLength(0);
+    expect(screen.getByRole('alert')).toHaveTextContent(/weight/i);
+  });
+});
+
+describe('EMR save confirmation', () => {
+  it.each([
+    ['school changed', { school_id: 'school-b' }],
+    ['archived', { deleted_at: '2026-12-15' }],
+    ['MRN changed', { mrn: 'REPLACED' }],
+  ] as const)('preserves the draft without changing the chart when %s', async (_, changed) => {
+    await renderLoaded();
+    fireEvent.click(within(rowFor('Last-owned-a')).getByRole('button', { name: /Edit/ }));
+    fireEvent.change(field('Last name'), { target: { value: 'Draft' } });
+    const updated = { ...demo.table.get('owned-a'), ...changed };
+    demo.table.set('owned-a', updated);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Update patient' })); });
+    expect(demo.table.get('owned-a')).toEqual(updated);
+    expect(screen.getByRole('alert')).toHaveTextContent(/no chart was updated/i);
+    expect(field('Last name')).toHaveValue('Draft');
+    expect(demo.reads).toBe(2);
+    expect(demo.updates).toHaveLength(1);
+  });
+
+  it.each([0, null, 2, 'lost'] as const)('keeps the MRN and checks the directory after an unconfirmed create (%s)', async result => {
+    await renderLoaded();
+    demo.loseReply = result === 'lost';
+    if (result !== 'lost') demo.count = result;
+    fireEvent.change(field('First name'), { target: { value: 'New' } });
+    fireEvent.change(field('Last name'), { target: { value: 'Demo' } });
+    fireEvent.change(screen.getByLabelText('MRN'), { target: { value: 'CHECK-001' } });
+    fireEvent.change(field('Date of birth'), { target: { value: '2000-02-29' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Create patient' })); });
+    expect(screen.getByRole('alert')).toHaveTextContent(/check.*MRN/i);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByLabelText('MRN')).toHaveValue('CHECK-001');
+    expect(screen.getByRole('searchbox')).toHaveValue('CHECK-001');
+    expect(demo.reads).toBe(2);
+    expect(demo.inserts).toHaveLength(1);
+  });
+
+  it('updates only an unassigned chart when selected under all schools', async () => {
+    demo.auth.activeSchoolId = null;
+    demo.rows = [listRow('owned-a', { school_id: null, access: 'all' })];
+    demo.table.set('owned-a', demo.rows[0]);
+    await renderLoaded();
+    fireEvent.click(within(rowFor('Last-owned-a')).getByRole('button', { name: /Edit/ }));
+    fireEvent.change(field('Last name'), { target: { value: 'Updated' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Update patient' })); });
+    expect(demo.table.get('owned-a')?.last_name).toBe('Updated');
+    expect(field('Last name')).toHaveValue('');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+it('identifies a confirmed new chart by MRN and clears the receipt on the next search', async () => {
+  await renderLoaded();
+  fireEvent.change(field('First name'), {target:{value:'Ari'}});
+  fireEvent.change(field('Last name'), {target:{value:'Example'}});
+  fireEvent.change(screen.getByLabelText('MRN'), {target:{value:'SIM-402-B'}});
+  fireEvent.change(field('Date of birth'), {target:{value:'2000-02-29'}});
+  await act(async () => { fireEvent.click(screen.getByRole('button', {name:'Create patient'})); });
+  expect(screen.getByRole('status')).toHaveTextContent(/created.*SIM-402-B/i);
+  expect(screen.getByRole('searchbox')).toHaveValue('SIM-402-B');
+  fireEvent.change(screen.getByRole('searchbox'), {target:{value:'other'}});
+  expect(screen.queryByRole('status')).toBeNull();
 });
