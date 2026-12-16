@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   responses: [] as Array<Promise<Result>>,
   fallback: { data: [], error: null } as Result,
   download: vi.fn(),
-  auth: { user: { id: 'synthetic-admin' }, profile: { id: 'synthetic-admin', role: 'school_admin', school_id: 'synthetic-school' }, activeSchoolId: null as string | null, setActiveSchoolId: vi.fn() },
+  auth: { user: { id: 'synthetic-admin' }, profile: { id: 'synthetic-admin', role: 'school_admin', school_id: 'synthetic-school' as string | null }, activeSchoolId: null as string | null, setActiveSchoolId: vi.fn() },
 }));
 vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => <span>Synthetic Training School</span> }));
@@ -511,6 +511,176 @@ describe('Excel scope changes during generation', () => {
     expect(scopeText()).toContain('1 attempt in scope');
     expect(exportButton()).toBeEnabled();
   });
+});
+
+describe('Clinical topic scope', () => {
+  const tagged = rows.map((row, i) => ({ ...row, room: { ...row.room,
+    room_clinical_tags: i % 2 ? { labels: ['Diabetes', 'Type 2 diabetes'] } : { labels: ['COPD'] },
+  } }));
+  const missing = { code: 'PGRST200', message: "Could not find a relationship between 'rooms' and 'room_clinical_tags' in the schema cache" };
+
+  it('carries the same matching attempts through evidence, back, Excel and reset', async () => {
+    mocks.fallback = { data: tagged, error: null };
+    renderAt('/admin/analytics');
+    const selector = await screen.findByLabelText('Clinical tag');
+    fireEvent.change(selector, { target: { value: 'Diabetes' } });
+    expect(scopeText()).toContain('2 attempts');
+    expect(scopeText()).toContain('Clinical tag: Diabetes');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Open evidence' })[0]);
+    fireEvent.click(await screen.findByText('Back to Analytics'));
+    await waitFor(() => expect(screen.getByLabelText('Clinical tag')).toHaveValue('Diabetes'));
+    await waitFor(() => expect(exportButton()).toBeEnabled());
+    fireEvent.click(exportButton());
+    await waitFor(() => expect(mocks.download).toHaveBeenCalled());
+    const [selected, description, url] = mocks.download.mock.calls[0];
+    expect(selected.map((item: {id: string}) => item.id)).toEqual([rows[1].id, rows[3].id]);
+    expect(description).toContain('Clinical tag: Diabetes');
+    expect(url).toContain('tag=Diabetes');
+    fireEvent.click(screen.getByRole('button', { name: 'Reset filters' }));
+    expect(scopeText()).toContain('4 attempts');
+  });
+
+  it('keeps a stale tag visible with zero matches rather than switching it to all', async () => {
+    mocks.fallback = { data: tagged, error: null };
+    renderAt('/admin/analytics?tag=Retired');
+    await waitFor(() => expect(scopeText()).toContain('0 attempts'));
+    expect(screen.getByLabelText('Clinical tag')).toHaveValue('Retired');
+    expect(exportButton()).toBeDisabled();
+  });
+
+  it('preserves existing unfiltered reporting before the tag migration', async () => {
+    mocks.responses.push(Promise.resolve({ data: null, error: missing }));
+    renderAt('/admin/analytics');
+    await waitFor(() => expect(scopeText()).toContain('4 attempts'));
+    expect(screen.getByText(/Clinical tags are unavailable/)).toBeVisible();
+    expect(exportButton()).toBeEnabled();
+  });
+
+  it('does not broaden a filtered report if tag support is missing', async () => {
+    mocks.responses.push(Promise.resolve({ data: null, error: missing }));
+    renderAt('/admin/analytics?tag=COPD');
+    await waitFor(() => expect(screen.getByText(/Clinical tags are unavailable/)).toBeVisible());
+    expect(exportButton()).toBeDisabled();
+    expect(screen.queryByText('Completed / assigned')).not.toBeInTheDocument();
+  });
+
+  it('allows clearing just an unavailable tag without widening dates or changing the learner', async () => {
+    mocks.responses.push(Promise.resolve({data: null, error: missing}));
+    const kept = new URLSearchParams({time:'custom', from:'2026-10-03', to:'2026-10-03', status:'completed', case:'2', learner:'synthetic-learner-1'});
+    renderAt('/admin/analytics?tag=Cardiology&' + kept);
+    const clear = await screen.findByRole('button', {name:'Clear clinical tag'});
+    expect(exportButton()).toBeDisabled();
+    expect(screen.getByRole('button', {name:'Print current view'})).toBeDisabled();
+    expect(scopeText()).not.toContain('0 attempts');
+    fireEvent.click(clear);
+    await waitFor(() => expect(scopeText()).toContain('1 attempt in scope'));
+    fireEvent.click(exportButton());
+    await waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(1));
+    const [selected,,path] = mocks.download.mock.calls[0];
+    expect(selected.map((item:{id:string}) => item.id)).toEqual([rows[1].id]);
+    expect(Object.fromEntries(new URL(path,'https://qa.invalid').searchParams)).toEqual(Object.fromEntries(kept));
+  });
+
+  it('retains the tag across both missing schema fields and recovery', async () => {
+    mocks.responses.push(
+      Promise.resolve({data: null, error: {code:'42703', message:'column student_room_assignments.case_started_at does not exist'}}),
+      Promise.resolve({data: null, error: missing}),
+      Promise.resolve({data: rows, error: null}),
+    );
+    mocks.fallback = {data: tagged, error: null};
+    renderAt('/admin/analytics?tag=Diabetes');
+    fireEvent.click(await screen.findByRole('button', {name:'Retry tags'}));
+    await waitFor(() => expect(scopeText()).toContain('2 attempts'));
+    expect(exportButton()).toBeEnabled();
+    expect(screen.getByLabelText('Clinical tag')).toHaveValue('Diabetes');
+    expect(screen.queryByText(/Clinical tags are unavailable/)).not.toBeInTheDocument();
+  });
+
+  it('does not treat permission failures as optional schema gaps', async () => {
+    mocks.responses.push(Promise.resolve({data:null, error: {code:'42501', message:'permission denied for room_clinical_tags'}}));
+    renderAt('/admin/analytics?tag=Diabetes');
+    expect(await screen.findByRole('alert')).toHaveTextContent('permission denied');
+    expect(exportButton()).toBeDisabled();
+    expect(screen.queryByText('Completed / assigned')).not.toBeInTheDocument();
+  });
+
+  it('deduplicates spelling variants and keeps a literal All tag distinct from clearing the filter', async () => {
+    mocks.fallback = {data: tagged.map((item,i) => ({
+      ...item, room: { ...item.room, room_clinical_tags: { labels: i % 2 ? ['ALL','all','  All  '] : ['COPD'] } },
+    })), error: null};
+    renderAt('/admin/analytics?tag=All');
+    await waitFor(() => expect(scopeText()).toContain('2 attempts'));
+    expect(within(screen.getByLabelText('Clinical tag')).getAllByRole('option')).toHaveLength(3);
+    expect(screen.getByLabelText('Clinical tag')).toHaveValue('All');
+  });
+});
+
+describe('Tag scope with restricted school and test data', () => {
+  it('rejects a school admin with no assigned school before querying the catalog or attempts', async () => {
+    mocks.auth.profile.school_id = null;
+    renderAt('/admin/analytics?school=all&tag=COPD');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/school must be attached/i);
+    expect(mocks.signals).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: /Download Excel/ })).toBeNull();
+    expect(screen.queryByText('Completed / assigned')).toBeNull();
+  });
+
+  it('prevents an excluded test account from appearing among case, tag and learner choices', async () => {
+    const synthetic = rawAnalyticsRecord(analyticsFixture(9, {
+      studentName: 'Simulation only', studentRole: 'test_user', roomNumber: 'QA-TEST', roomId: 900,
+    }));
+    mocks.fallback = { data: [
+      { ...rows[0], room: { ...rows[0].room, room_clinical_tags: { labels: ['Endocrine'] } } },
+      { ...synthetic, room: { ...synthetic.room, room_clinical_tags: { labels: ['Synthetic tag'] } } },
+    ], error: null };
+    renderAt('/admin/analytics');
+    await waitFor(() => expect(scopeText()).toContain('1 attempt in scope'));
+    expect(screen.queryByRole('option', {name:'Synthetic tag'})).toBeNull();
+    expect(screen.queryByRole('option', {name:/Simulation only/})).toBeNull();
+    expect(screen.queryByRole('option', {name:/QA-TEST/})).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox'));
+    await waitFor(() => expect(scopeText()).toContain('2 attempts in scope'));
+    expect(screen.getByRole('option', {name:/Simulation only/})).toBeVisible();
+    expect(screen.getByRole('option', {name:/QA-TEST/})).toBeVisible();
+    expect(screen.getByRole('option', {name:'Synthetic tag'})).toBeVisible();
+  });
+
+  it('returns from feedback to the exact tag, time, case, learner and status and exports that one attempt', async () => {
+    const tag = 'OB & GYN / Stage B';
+    mocks.fallback = { data: rows.map(row => ({...row, room: {...row.room, room_clinical_tags: {labels:[tag]}}})), error:null };
+    const filters = new URLSearchParams({tag, time:'custom', from:'2026-10-03', to:'2026-10-03', status:'completed', case:'2', learner:'synthetic-learner-1'});
+    renderAt('/admin/analytics?' + filters);
+    await waitFor(() => expect(scopeText()).toContain('1 attempt in scope'));
+    fireEvent.click(screen.getAllByRole('button', {name:'Open saved feedback'})[0]);
+    expect(await screen.findByText('Reviewing synthetic-attempt-1 (feedback)')).toBeVisible();
+    fireEvent.click(screen.getByText('Back to Analytics'));
+    await waitFor(() => expect(exportButton()).toBeEnabled());
+    fireEvent.click(exportButton());
+    await waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(1));
+    const [selected,,path] = mocks.download.mock.calls[0];
+    expect(selected.map((item:{id:string}) => item.id)).toEqual([rows[1].id]);
+    expect(Object.fromEntries(new URL(path,'https://qa.invalid').searchParams)).toEqual(Object.fromEntries(filters));
+  });
+});
+
+it('names each score separately and keeps a scored zero distinct from an absent score in the review list', async () => {
+  mocks.fallback = { data: [
+    {...rows[0],communication_score:0,mdm_score:4},
+    {...rows[1],communication_score:null,mdm_score:null,feedback_status:'failed'},
+  ],error:null };
+  renderAt('/admin/analytics');
+  fireEvent.click(await screen.findByRole('button',{name:'Learner attempts and evidence (2)'}));
+  const attempts = within(screen.getByRole('table',{name:'Learner attempts'}));
+  expect(attempts.getByRole('columnheader',{name:'Communication'})).toBeVisible();
+  expect(attempts.getByRole('columnheader',{name:'Clinical reasoning'})).toBeVisible();
+  const scored = within(attempts.getByRole('row',{name:/Synthetic Learner 1/}));
+  expect(scored.getByText('0/5')).toBeVisible();
+  expect(scored.getByText('4/5')).toBeVisible();
+  expect(scored.getByRole('button',{name:'Open saved feedback'})).toBeVisible();
+  const missing = within(attempts.getByRole('row',{name:/Synthetic Learner 2/}));
+  expect(missing.getAllByText('—')).toHaveLength(2);
+  expect(missing.queryByRole('button',{name:'Open saved feedback'})).toBeNull();
+  expect(missing.getByRole('button',{name:'Open evidence'})).toBeVisible();
 });
 
 it('keeps excluded test accounts out of report filters until inclusion is enabled', async () => {

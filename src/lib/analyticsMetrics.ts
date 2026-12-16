@@ -49,6 +49,7 @@ export type AnalyticsRow = AnalyticsAssignment & {
   roomNumber: string;
   specialty: string;
   specialties?: string[];
+  clinicalTags?: string[];
   createdAt: string | null;
   scoringStartAt?: string | null;
   /** Case Start: when the learner first opened the case (assignment moved to in_progress). Null for attempts that pre-date start tracking. */

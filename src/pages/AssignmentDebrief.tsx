@@ -1,3 +1,5 @@
+import { ClinicalTags } from '../components/ClinicalTags';
+import { withTimeout } from '../lib/asyncTimeout';
 import { useEffect, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Printer, ShieldAlert } from 'lucide-react';
@@ -101,6 +103,7 @@ type SheetProps = {
   goals: string[];
   comments: Comments;
   caseLabel: string;
+  tags: string[];
   diagnosis: string;
 };
 
@@ -112,7 +115,7 @@ function CompletionTime({ at }: { at?: string | null }) {
   return <time dateTime={at} className="mt-1 block text-sm text-gray-600 print:text-xs">Completed {formatted}</time>;
 }
 
-function PrintSheet({ ungraded, orderPriority, assignment, comm, mdm, growthAreas, goals, comments, caseLabel, diagnosis }: SheetProps) {
+function PrintSheet({ tags, ungraded, orderPriority, assignment, comm, mdm, growthAreas, goals, comments, caseLabel, diagnosis }: SheetProps) {
   const growth = growthAreas[0];
   // The ungraded explanation must survive print: the on-screen alert sits in a print:hidden block, so the sheet carries its own copy.
   if (ungraded) return <article id="feedback-print-sheet" className="print-sheet">
@@ -122,7 +125,7 @@ function PrintSheet({ ungraded, orderPriority, assignment, comm, mdm, growthArea
     </section>
   </article>;
   return <article id="feedback-print-sheet" className="print-sheet">
-    <header className="print-sheet-header"><p className="print-kicker">Formative feedback · attempt-specific debrief</p><h1>{caseLabel || 'Formative feedback'}</h1><CompletionTime at={assignment.completed_at} />{diagnosis && <p><b>Target diagnosis:</b> {diagnosis}</p>}</header>
+    <header className="print-sheet-header"><p className="print-kicker">Formative feedback · attempt-specific debrief</p><h1>{caseLabel || 'Formative feedback'}</h1><CompletionTime at={assignment.completed_at} />{diagnosis && <p><b>Target diagnosis:</b> {diagnosis}</p>}<ClinicalTags labels={tags} className="mt-2" /></header>
     <OrderPriority text={orderPriority} />
     <section className="print-goals"><h2>Case goals</h2>{goals.length > 0 ? <ul>{goals.slice(0, 4).map((goal: string) => <li key={goal}>{goal}</li>)}</ul> : <p>No case-specific goals recorded.</p>}</section>
     <div className="print-score-grid"><div className="print-score"><h2>Communication <strong>{typeof assignment.communication_score === 'number' ? `${assignment.communication_score}/5` : 'Not scored'}</strong></h2><p><b>Focused information gathering (0–2):</b> {comm.focused_information_gathering?.score ?? 'Not scored'} — {firstText(comm.focused_information_gathering?.not_scored_reason, comm.focused_information_gathering?.feedback, 'Insufficient evidence.')}</p><p><b>Closed-loop team communication (0–3):</b> {comm.closed_loop_team_communication?.score ?? 'Not scored'} — {firstText(comm.closed_loop_team_communication?.not_scored_reason, comm.closed_loop_team_communication?.feedback, 'Insufficient evidence.')}</p><p><b>Efficiency deduction (−2–0):</b> {comm.efficiency_deduction?.score ?? 'Not scored'} — {firstText(comm.efficiency_deduction?.not_scored_reason, comm.efficiency_deduction?.feedback, 'Not assessed.')}</p></div><div className="print-score"><h2>Clinical Reasoning <strong>{typeof (assignment.clinical_reasoning_score ?? assignment.mdm_score) === 'number' ? `${assignment.clinical_reasoning_score ?? assignment.mdm_score}/5` : 'Not scored'}</strong></h2><p><b>Orders/monitoring quality (0–3):</b> {mdm.orders_monitoring_quality?.score ?? 'Not scored'} — {firstText(mdm.orders_monitoring_quality?.not_scored_reason, mdm.orders_monitoring_quality?.feedback, 'Insufficient evidence.')}</p><p><b>Clinical reasoning/documentation (0–2):</b> {mdm.clinical_reasoning_documentation?.score ?? 'Not scored'} — {firstText(mdm.clinical_reasoning_documentation?.not_scored_reason, mdm.clinical_reasoning_documentation?.feedback, 'Insufficient evidence.')}</p><p><b>Safety deduction (0, −1, −2):</b> {mdm.safety_deduction?.score ?? 'Not scored'} — {firstText(mdm.safety_deduction?.not_scored_reason, mdm.safety_deduction?.feedback, 'Safety review not assessed.')}</p></div></div>
@@ -140,6 +143,31 @@ export default function AssignmentDebrief() {
   const [readError, setReadError] = useState(false);
   const [reload, setReload] = useState(0);
   const ownerId = user?.id;
+  const [topicResult, setTopicResult] = useState<{ review: SavedReview; labels: string[] } | null>(null);
+  // Tie optional labels to the exact loaded review. Never share them across a route or account change.
+  const state = assignment ? savedFeedbackState(assignment) : null;
+  const tagReview = assignment && assignmentId === assignment.id && ownerId === assignment.student_id
+    && state?.review && !state.ungraded ? assignment : null;
+  const tagsPending = !!tagReview && topicResult?.review !== tagReview;
+  const tags = topicResult && topicResult.review === tagReview ? topicResult.labels : [];
+  useEffect(() => {
+    if (!tagReview) return;
+    let current = true;
+    const loadTags = async () => {
+      let labels: string[] = [];
+      try {
+        const { data, error } = await withTimeout(supabase.rpc('get_completed_assignment_clinical_tags', {
+          p_assignment_id: tagReview.id,
+        }), 'Clinical tags', 5000);
+        if (!error && Array.isArray(data) && data.every(label => typeof label === 'string')) labels = data;
+      } catch {
+        // A missing or delayed optional service must never hide a saved grade or block printing.
+      }
+      if (current) setTopicResult({ review: tagReview, labels });
+    };
+    void loadTags();
+    return () => { current = false; };
+  }, [tagReview]);
   useEffect(() => {
     if (!ownerId || !assignmentId) return;
     let current = true;
@@ -213,16 +241,16 @@ export default function AssignmentDebrief() {
 
   const handlePrint = () => { const previousTitle = document.title; document.title = 'Formative feedback'; setPrintStatus('Print dialog requested. If it does not appear, use Open print-ready view.'); window.requestAnimationFrame(() => { window.print(); window.setTimeout(() => { document.title = previousTitle; }, 1000); }); };
   const openPrintReadyView = () => navigate({ search: '?print=1' });
-  if (printMode) return <div className="print-mode min-h-screen bg-white"><main id="feedback-print-root" className="mx-auto max-w-5xl p-4"><div className="print-toolbar mb-3 flex items-center gap-3"><button type="button" onClick={() => window.print()} className="rounded border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-800">Print / Save as PDF</button><a href={`/assignment/${assignmentId}/feedback`} className="text-sm text-gray-600">Back to feedback</a></div><PrintSheet ungraded={ungraded} orderPriority={orderPriority} assignment={assignment} comm={comm} mdm={mdm} growthAreas={growthAreas} goals={goals} comments={comments} caseLabel={caseLabel} diagnosis={diagnosis} /></main><style>{printStyles}</style></div>;
+  if (printMode) return <div className="print-mode min-h-screen bg-white"><main id="feedback-print-root" className="mx-auto max-w-5xl p-4"><div className="print-toolbar mb-3 flex items-center gap-3"><button type="button" disabled={tagsPending} onClick={() => window.print()} className="rounded border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-800">Print / Save as PDF</button><a href={`/assignment/${assignmentId}/feedback`} className="text-sm text-gray-600">Back to feedback</a></div>{tagsPending && <p role="status">Loading clinical tags…</p>}<PrintSheet tags={tags} ungraded={ungraded} orderPriority={orderPriority} assignment={assignment} comm={comm} mdm={mdm} growthAreas={growthAreas} goals={goals} comments={comments} caseLabel={caseLabel} diagnosis={diagnosis} /></main><style>{printStyles}</style></div>;
   return <div className="min-h-screen bg-gray-50"><Navbar /><main id="feedback-print-root" className="mx-auto max-w-5xl space-y-6 p-6 print:p-0">
-    <div className="print-toolbar flex items-center justify-between print:hidden"><button onClick={() => navigate(`/assignment/${assignmentId}`)} className="inline-flex items-center text-sm text-gray-600"><ArrowLeft className="mr-2 h-4 w-4" />Back to completed case</button><div className="flex items-center gap-2"><button type="button" aria-label="Print feedback" onClick={handlePrint} className="inline-flex items-center rounded border bg-white px-3 py-2 text-sm"><Printer className="mr-2 h-4 w-4" />Print feedback</button><button type="button" onClick={openPrintReadyView} className="rounded border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-800">Open print-ready view</button></div></div>
-
+    <div className="print-toolbar flex items-center justify-between print:hidden"><button onClick={() => navigate(`/assignment/${assignmentId}`)} className="inline-flex items-center text-sm text-gray-600"><ArrowLeft className="mr-2 h-4 w-4" />Back to completed case</button><div className="flex items-center gap-2"><button type="button" aria-label="Print feedback" disabled={tagsPending} onClick={handlePrint} className="inline-flex items-center rounded border bg-white px-3 py-2 text-sm"><Printer className="mr-2 h-4 w-4" />Print feedback</button><button type="button" onClick={openPrintReadyView} className="rounded border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-800">Open print-ready view</button></div></div>
+    {tagsPending && <p role="status" className="print:hidden">Loading clinical tags…</p>}
     {printStatus && <p role="status" aria-live="polite" className="print:hidden rounded border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900">{printStatus}</p>}
-    <div className="print:hidden"><header><p className="text-sm font-medium text-blue-700">Formative debrief</p><h1 className="mt-1 text-3xl font-bold text-gray-900">{caseLabel}</h1><CompletionTime at={assignment.completed_at} />{diagnosis && <p className="mt-1 text-lg text-gray-700"><b>Target diagnosis:</b> {diagnosis}</p>}</header>
+    <div className="print:hidden"><header><p className="text-sm font-medium text-blue-700">Formative debrief</p><h1 className="mt-1 text-3xl font-bold text-gray-900">{caseLabel}</h1><CompletionTime at={assignment.completed_at} />{diagnosis && <p className="mt-1 text-lg text-gray-700"><b>Target diagnosis:</b> {diagnosis}</p>}<ClinicalTags labels={tags} className="mt-2" /></header>
     <OrderPriority text={orderPriority} />
     {ungraded ? <div role="alert" data-feedback-state="ungraded" className="mt-6 rounded-lg border border-amber-300 bg-amber-50 p-4 text-amber-900"><p className="font-semibold">{UNGRADED_TITLE}</p><p className="mt-1">{ungraded}</p></div> : <>
     <section className="mt-6 rounded-lg border bg-white p-5 shadow-sm"><h2 className="font-semibold">Case goals</h2>{goals.length > 0 && <ul className="mt-2 list-disc pl-5 text-sm text-gray-700">{goals.map((goal) => <li key={goal}>{goal}</li>)}</ul>}{assignment.scoring_start_at && <p className="mt-3 text-xs text-gray-500">Scoring begins with the first nurse page at {new Date(assignment.scoring_start_at).toLocaleString()}.</p>}</section><div className="mt-6 grid gap-6 md:grid-cols-2">{scoreCard('Communication', assignment.communication_score, [{ label: 'Focused Information Gathering (0–2)', value: comm.focused_information_gathering?.score, feedback: firstText(comm.focused_information_gathering?.not_scored_reason, comm.focused_information_gathering?.feedback) }, { label: 'Closed-Loop Team Communication (0–3)', value: comm.closed_loop_team_communication?.score, feedback: firstText(comm.closed_loop_team_communication?.not_scored_reason, comm.closed_loop_team_communication?.feedback) }, { label: 'Efficiency Deduction (−2–0)', value: comm.efficiency_deduction?.score, feedback: firstText(comm.efficiency_deduction?.not_scored_reason, comm.efficiency_deduction?.feedback) }])}{scoreCard('Clinical Reasoning', assignment.clinical_reasoning_score ?? assignment.mdm_score, [{ label: 'Orders/Monitoring Quality (0–3)', value: mdm.orders_monitoring_quality?.score, feedback: firstText(mdm.orders_monitoring_quality?.not_scored_reason, mdm.orders_monitoring_quality?.feedback) }, { label: 'Clinical Reasoning/Documentation (0–2)', value: mdm.clinical_reasoning_documentation?.score, feedback: firstText(mdm.clinical_reasoning_documentation?.not_scored_reason, mdm.clinical_reasoning_documentation?.feedback) }, { label: 'Safety Deduction (0, −1, −2)', value: mdm.safety_deduction?.score, feedback: firstText(mdm.safety_deduction?.not_scored_reason, mdm.safety_deduction?.feedback) }])}</div>{assignment.safety_result?.level && assignment.safety_result.level !== 'none' && <section className="mt-6 rounded-lg border bg-white p-5 shadow-sm"><h2 className="flex items-center font-semibold"><ShieldAlert className="mr-2 h-5 w-5 text-amber-600" />Separate safety result</h2><p className="mt-2 text-sm font-medium">{assignment.safety_result.level}</p><p className="mt-1 text-sm text-gray-700">{assignment.safety_result.rationale || assignment.safety_result.action}</p></section>}<SavedComments comments={comments} />{growthAreas.length > 0 && <section className="mt-6 rounded-lg border border-amber-200 bg-amber-50 p-5 shadow-sm"><h2 className="font-semibold text-amber-950">Priority growth target</h2>{(() => { const area = growthAreas[0]; return <div className="mt-3 text-sm text-amber-950"><p className="font-medium">{firstText(area.title, 'Case-specific practice focus')}</p>{area.case_goal && <p className="mt-1"><b>Case goal:</b> {area.case_goal}</p>}<p className="mt-1"><b>Try next time:</b> {firstText(area.practice_example, area.example)}</p>{asArray<Evidence>(area.evidence).length > 0 && <details className="mt-2"><summary className="cursor-pointer text-xs font-medium">Show observed evidence</summary><ul className="mt-1 list-disc pl-5 text-xs">{asArray<Evidence>(area.evidence).slice(0, 3).map((item) => <li key={item.event_id || formatEvidence(item)}>{formatEvidence(item)}</li>)}</ul></details>}</div>; })()}</section>}</>}</div>
-    <PrintSheet ungraded={ungraded} orderPriority={orderPriority} assignment={assignment} comm={comm} mdm={mdm} growthAreas={growthAreas} goals={goals} comments={comments} caseLabel={caseLabel} diagnosis={diagnosis} />
+    <PrintSheet tags={tags} ungraded={ungraded} orderPriority={orderPriority} assignment={assignment} comm={comm} mdm={mdm} growthAreas={growthAreas} goals={goals} comments={comments} caseLabel={caseLabel} diagnosis={diagnosis} />
   </main></div>;
 }
 

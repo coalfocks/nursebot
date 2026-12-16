@@ -13,8 +13,13 @@ import { getRoomDisplayName, fetchSpecialtiesForRoom } from '../lib/roomHelpers'
 import { getLearnerProgramLabel, type LearnerProgram } from '../lib/programTracks';
 import { withTimeout } from '../lib/asyncTimeout';
 import { describeCodeStatusConflict, resolveNewPatientCodeStatus, roomCaseTexts } from '../features/emr/lib/codeStatus';
+import { clinicalTagKey, clinicalTagOptions, hasClinicalTag, roomClinicalTags, type ClinicalRoomTagRelation } from '../lib/clinicalRoomTags';
+import { ClinicalTags } from '../components/ClinicalTags';
+import ClinicalTopicFilter from '../components/admin/ClinicalTopicFilter';
+import RoomClinicalTagsEditor from '../components/admin/RoomClinicalTagsEditor';
 
-type Room = Database['public']['Tables']['rooms']['Row'] & {
+type Room = Database['public']['Tables']['rooms']['Row'] & ClinicalRoomTagRelation & {
+  learner_program?: LearnerProgram | null;
   patients?: Database['public']['Tables']['patients']['Row'][] | null;
   patient?: Database['public']['Tables']['patients']['Row'] | null;
   specialties?: Database['public']['Tables']['specialties']['Row'][];
@@ -72,6 +77,23 @@ const archiveConfirmation = (roomLabel: string, openAssignments: number | null) 
 
 export default function RoomManagement() {
   const { user, profile, activeSchoolId } = useAuthStore();
+  if (profile?.role === 'school_admin' && !profile.school_id) {
+    return (
+      <AdminLayout>
+        <p role="alert" className="m-6 rounded-lg bg-red-50 p-4 text-red-800">
+          Your account needs a school before you can view rooms.
+        </p>
+      </AdminLayout>
+    );
+  }
+
+  // A change of school or viewer must discard the prior room list and editor.
+  const scope = isSuperAdmin(profile) ? activeSchoolId : profile?.school_id;
+  return <RoomDirectory key={JSON.stringify([user?.id, profile?.role, scope])} />;
+}
+
+function RoomDirectory() {
+  const { user, profile, activeSchoolId } = useAuthStore();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -82,6 +104,8 @@ export default function RoomManagement() {
   const [selectedPatientId, setSelectedPatientId] = useState('');
   const [patientOptions, setPatientOptions] = useState<Database['public']['Tables']['patients']['Row'][]>([]);
   const [selectedProgram, setSelectedProgram] = useState<LearnerProgram>('medical');
+  const [tagsAvailable, setTagsAvailable] = useState(false);
+  const [selectedClinicalTag, setSelectedClinicalTag] = useState('');
   const fetchRequestId = useRef(0);
   const lifecycleInFlight = useRef(false);
   const [isChangingLifecycle, setIsChangingLifecycle] = useState(false);
@@ -96,27 +120,28 @@ export default function RoomManagement() {
     setLoading(true);
     setLoadError(null);
     setRooms([]);
+    setTagsAvailable(false);
     try {
-      let query = supabase
-        .from('rooms')
-        .select(`
-          *,
-          patients:patients!patients_room_id_fkey (*),
-          patient:patient_id (*)
-        `)
-        .order('room_number');
-
-      if (schoolId) {
-        // Filter to show rooms where:
-        // 1. school_id matches scoped school, OR
-        // 2. available_school_ids contains scoped school, OR
-        // 3. available_school_ids is empty array (all schools)
-        query = query.or(`school_id.eq.${schoolId},available_school_ids.cs.{${schoolId}},available_school_ids.cs.{}`);
-      }
-
-      const { data, error } = await withTimeout(query, 'rooms data load', 30000);
-
+      const loadDirectory = (includeTags: boolean) => {
+        const directory = supabase.from('rooms');
+        const builder = includeTags
+          ? directory.select('*, patients:patients!patients_room_id_fkey (*), patient:patient_id (*), room_clinical_tags (labels)')
+          : directory.select('*, patients:patients!patients_room_id_fkey (*), patient:patient_id (*)');
+        let query = builder.order('room_number');
+        if (schoolId) {
+          query = query.or(`school_id.eq.${schoolId},available_school_ids.cs.{${schoolId}},available_school_ids.eq.{}`);
+        }
+        return withTimeout(query, 'rooms data load', 30000);
+      };
+      const initial = await loadDirectory(true);
+      if (requestId !== fetchRequestId.current) return;
+      // Optional metadata may not be deployed yet. Keep the *same* scope when falling back.
+      const unavailable = !!initial.error && ['PGRST200', 'PGRST205', '42P01'].includes(initial.error.code)
+        && initial.error.message.includes('room_clinical_tags');
+      const { data, error } = unavailable ? await loadDirectory(false) : initial;
+      if (requestId !== fetchRequestId.current) return;
       if (error) throw error;
+      setTagsAvailable(!unavailable);
 
       // Fetch specialties for each room
       const roomsWithSpecialties = await withTimeout(Promise.all(
@@ -143,8 +168,11 @@ export default function RoomManagement() {
       return;
     }
 
+    setSelectedRoom(undefined);
+    setIsEditing(false);
+    setSelectedClinicalTag('');
     void fetchRooms(scopedSchoolId);
-  }, [user, hasAdmin, navigate, scopedSchoolId, fetchRooms]);
+  }, [user, hasAdmin, navigate, scopedSchoolId, canEdit, fetchRooms]);
 
   const handleEditRoom = (room: Room) => {
     if (!canEdit) return;
@@ -159,7 +187,28 @@ export default function RoomManagement() {
   };
 
   const resolveRoomPatient = (room: Room) => room.patient ?? room.patients?.[0] ?? null;
-  const visibleRooms = rooms.filter((room) => (room.learner_program === 'nursing' ? 'nursing' : 'medical') === selectedProgram);
+  const programRooms = rooms.filter((room) => (room.learner_program === 'nursing' ? 'nursing' : 'medical') === selectedProgram);
+  const clinicalTags = clinicalTagOptions(programRooms);
+  const activeClinicalTag = tagsAvailable && clinicalTags.some((label) => clinicalTagKey(label) === selectedClinicalTag) ? selectedClinicalTag : '';
+  const visibleRooms = programRooms.filter((room) => hasClinicalTag(room, activeClinicalTag));
+
+  const saveClinicalTags = async (roomId: number, labels: string[], previous: string[]) => {
+    if (!isSuperAdmin(profile)) throw new Error('Only Super Admin can change clinical tags.');
+    const { data, error } = await withTimeout(supabase.rpc('save_room_clinical_tags', {
+      p_room_id: roomId,
+      p_labels: labels,
+      p_expected_labels: previous,
+    }), 'Saving clinical tags', 15000).catch(() => {
+      throw new Error('Could not confirm the save. Your draft is here. Retry or reopen the room to check.');
+    });
+    if (error) throw new Error(error.message);
+    if (!Array.isArray(data) || data.length !== labels.length || data.some((label, index) => label !== labels[index])) throw new Error('Could not verify the saved clinical tags. Reopen the room to check them.');
+    const saved = data;
+    setRooms((current) => current.map((room) => room.id === roomId
+      ? { ...room, room_clinical_tags: { labels: saved } }
+      : room));
+    return saved;
+  };
 
   const handleSave = () => {
     setIsEditing(false);
@@ -339,6 +388,14 @@ export default function RoomManagement() {
               {selectedRoom ? 'Edit Room' : 'Create New Room'}
             </h2>
           </div>
+          {selectedRoom && tagsAvailable && isSuperAdmin(profile) && (
+            <RoomClinicalTagsEditor
+              key={selectedRoom.id}
+              labels={roomClinicalTags(selectedRoom)}
+              suggestions={clinicalTagOptions(rooms)}
+              onSave={(labels, previous) => saveClinicalTags(selectedRoom.id, labels, previous)}
+            />
+          )}
           <div className="bg-white shadow rounded-lg p-6">
             <RoomEditor
               room={selectedRoom}
@@ -414,6 +471,13 @@ export default function RoomManagement() {
               );
             })}
           </div>
+          {(!tagsAvailable || clinicalTags.length > 0) && (
+            <div className="mb-4 w-full max-w-xs px-4 sm:px-0">
+              {tagsAvailable ? (
+                <ClinicalTopicFilter options={clinicalTags} value={activeClinicalTag} onChange={setSelectedClinicalTag} />
+              ) : <p className="text-sm text-slate-600">Clinical tags are unavailable. Reload to check again.</p>}
+            </div>
+          )}
           <div className="-my-2 -mx-4 overflow-x-auto sm:-mx-6 lg:-mx-8">
             <div className="inline-block min-w-full py-2 align-middle md:px-6 lg:px-8">
               <div className="overflow-hidden shadow ring-1 ring-black ring-opacity-5 md:rounded-lg">
@@ -467,6 +531,7 @@ export default function RoomManagement() {
                         </span>
                       )}
                                 </div>
+                                {tagsAvailable && <ClinicalTags labels={roomClinicalTags(room)} className="mt-2" />}
                               </div>
                             </div>
                             <div className="flex items-center gap-2">
