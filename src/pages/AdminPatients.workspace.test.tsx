@@ -1,23 +1,31 @@
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter } from 'react-router-dom';
 import type { ReactNode } from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import AdminPatients from './AdminPatients';
 
 const env = vi.hoisted(() => ({
   auth: {user:{id:'staff'},profile:{id:'staff',role:'super_admin',school_id:'school-a'},activeSchoolId:'school-a' as string|null},
-  call:vi.fn(), write:vi.fn(), check:vi.fn(),
+  schools:vi.fn(), call:vi.fn(), write:vi.fn(), check:vi.fn(),
 }));
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => env.auth }));
-vi.mock('../lib/supabase', () => ({supabase:{rpc:env.call, from:env.write}}));
+vi.mock('../lib/supabase', () => ({supabase:{rpc:env.call, from:(table: string) => {
+  if (table !== 'schools') return env.write(table);
+  const query = { select: () => query, order: () => query, range: env.schools };
+  return query;
+}}}));
 vi.mock('../components/admin/AdminLayout', () => ({default:({children}:{children:ReactNode})=><main>{children}</main>}));
-vi.mock('../components/admin/SchoolScopeSelector', () => ({default:()=>null}));
+const campuses = ['a', 'b'].map(key => ({
+  id: 'school-' + key, name: 'Campus ' + key, display_name: 'College', slug: 'campus-' + key,
+}));
+const directory = { data: campuses, count: campuses.length, error: null };
 const row = {id:'chart-31',mrn:'SIM-31',first_name:'Ada',last_name:'Demo',room_labels:['210'],access:'owned',editable:true,school_id:'school-a'};
 const proposal = {...row,result:'eligible',confirmation:'b'.repeat(32),room_count:2};
 const page = <MemoryRouter><AdminPatients/></MemoryRouter>;
 const rpcName='delete_simulation_patient';
 beforeEach(()=>{
+  env.schools.mockReset().mockResolvedValue(directory);
   env.auth={user:{id:'staff'},profile:{id:'staff',role:'super_admin',school_id:'school-a'},activeSchoolId:'school-a'};
   env.call.mockReset().mockImplementation(async (name,args) => {
     if (name===rpcName) return env.check(args);
@@ -135,4 +143,58 @@ it('requires a creation school before accepting a draft and keeps the directory 
   await screen.findByText(row.mrn);
   expect(screen.getByLabelText('First name')).toBeEnabled();
   expect(env.write).not.toHaveBeenCalled();
+});
+
+it('waits for school verification, keeping chart search available during failure and retry', async () => {
+  let fail!: () => void;
+  env.schools.mockImplementationOnce(() => new Promise(resolve => {
+    fail = () => resolve({ data: null, count: null, error: new Error('offline') });
+  }));
+  render(page);
+  await screen.findByText(row.mrn);
+  expect(screen.getByLabelText('First name')).toBeDisabled();
+  expect(screen.getByRole('searchbox')).toBeEnabled();
+  await act(async () => fail());
+  expect(screen.getByRole('button', { name: 'Create patient' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry schools' }));
+  await waitFor(() => expect(screen.getByLabelText('First name')).toBeEnabled());
+  expect(screen.getByRole('combobox', { name: 'School scope' })).toHaveDisplayValue('College (campus-a)');
+  expect(env.schools).toHaveBeenCalledTimes(2);
+  expect(env.write).not.toHaveBeenCalled();
+});
+
+it('rejects a stale saved campus without substituting another school', async () => {
+  env.schools.mockResolvedValue({ data: [campuses[1]], count: 1, error: null });
+  render(page);
+  await screen.findByText('Selected school unavailable');
+  await screen.findByText(row.mrn);
+  expect(screen.getByLabelText('First name')).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Create patient' })).toBeDisabled();
+  expect(env.write).not.toHaveBeenCalled();
+});
+
+it('matches the campus shown in the picker and filters by that label without another read', async () => {
+  env.auth.activeSchoolId = null;
+  render(page);
+  const patient = await screen.findByTestId('admin-patient-row');
+  expect(within(patient).getByText('College (campus-a)')).toBeVisible();
+  const search = screen.getByRole('searchbox');
+  fireEvent.change(search, { target: { value: 'campus-b' } });
+  expect(screen.queryByText(row.mrn)).toBeNull();
+  fireEvent.change(search, { target: { value: 'Campus-A' } });
+  expect(screen.getByText(row.mrn)).toBeVisible();
+  expect(env.schools).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a shared chart’s outside campus out of school admin search', async () => {
+  env.auth.profile.role = 'school_admin';
+  env.auth.activeSchoolId = 'school-b';
+  env.call.mockResolvedValueOnce({ data: [{ ...row, school_id: 'school-b', access: 'shared', editable: false }], error: null });
+  render(page);
+  const patient = await screen.findByTestId('admin-patient-row');
+  expect(patient).toHaveTextContent('Shared');
+  expect(patient).not.toHaveTextContent('campus-b');
+  expect(screen.getByLabelText('First name')).toBeEnabled();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'campus-b' } });
+  expect(screen.queryByText(row.mrn)).toBeNull();
 });

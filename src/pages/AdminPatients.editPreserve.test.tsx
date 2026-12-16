@@ -26,7 +26,13 @@ const demo = vi.hoisted(() => ({
 
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => ({ ...demo.auth, profile: { id: demo.auth.user.id, ...demo.auth.profile } }) }));
 vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
-vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => null }));
+vi.mock('../hooks/useSchools', () => ({
+  useSchools: () => ({
+    schools: ['a', 'b', 'c'].map(key => ({ id: 'school-' + key, name: 'School ' + key, slug: key })),
+    loading: false, error: null, retry: vi.fn(),
+  }),
+  getSchoolDisplayName: (school: { name: string }) => school.name,
+}));
 vi.mock('../lib/supabase', () => ({
   supabase: {
     rpc: (fn: string) => {
@@ -321,7 +327,7 @@ it('identifies a confirmed new chart by MRN and clears the receipt on the next s
   fireEvent.change(screen.getByLabelText('MRN'), {target:{value:'SIM-402-B'}});
   fireEvent.change(field('Date of birth'), {target:{value:'2000-02-29'}});
   await act(async () => { fireEvent.click(screen.getByRole('button', {name:'Create patient'})); });
-  expect(screen.getByRole('status')).toHaveTextContent(/created.*SIM-402-B/i);
+  expect(screen.getByRole('status')).toHaveTextContent(/created.*SIM-402-B at School a/i);
   expect(screen.getByRole('searchbox')).toHaveValue('SIM-402-B');
   fireEvent.change(screen.getByRole('searchbox'), {target:{value:'other'}});
   expect(screen.queryByRole('status')).toBeNull();

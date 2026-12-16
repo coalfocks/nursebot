@@ -8,7 +8,9 @@ import { Link } from 'react-router-dom';
 import EmrWorkspaceNavigation from '../components/admin/EmrWorkspaceNavigation';
 import { readDeletionDecision, deletionMessage } from '../lib/patientDeletion';
 import { isSchoolAdmin, isSuperAdmin } from '../lib/roles';
-import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
+import { useSchools } from '../hooks/useSchools';
+import { schoolChoice } from '../lib/schoolChoice';
+import { SchoolScopeField } from '../components/admin/SchoolScopeSelector';
 import { Trash2, Edit, Lock } from 'lucide-react';
 import {
   buildPatientCreatePayload,
@@ -72,7 +74,27 @@ function ScopedPatients() {
     const request = sequencer.current;
     return () => { active.current = false; request.invalidate(); };
   }, []);
-  const schoolIdForCreate = scopedSchoolId;
+  const directory = useSchools();
+  const { schools, loading: schoolsLoading, error: schoolError } = directory;
+  const labels = useMemo(() => {
+    const names = new Map<string, string>();
+    if (!schoolsLoading && !schoolError) {
+      for (const school of schools) names.set(school.id, schoolChoice(school, schools).label);
+    }
+    return names;
+  }, [schools, schoolsLoading, schoolError]);
+  const creationCampus = scopedSchoolId ? labels.get(scopedSchoolId) : undefined;
+  const schoolIdForCreate = creationCampus ? scopedSchoolId : null;
+  const schoolLabel = useCallback((patient: AdminPatientRow) => {
+    if (!patient.school_id) return 'Unassigned';
+    if (!isSuperAdmin(profile) && patient.school_id !== scopedSchoolId) return 'Shared';
+    return labels.get(patient.school_id) ?? (schoolsLoading ? 'Loading…' : 'School unavailable');
+  }, [labels, profile, scopedSchoolId, schoolsLoading]);
+
+  const schoolInstruction = schoolsLoading ? 'Checking school…'
+    : schoolError ? 'Retry loading schools above to start a new chart.'
+    : isSchoolAdmin(profile) ? 'Your school is unavailable. Contact a Super Admin to check your assignment.'
+    : 'Choose a school above to start a new chart. You can still search the patient list.';
 
   // Server-side scope: the RPC derives the caller's allowed school(s) from their profile.
   // Only the latest request may update the list (stale responses after a school switch are dropped).
@@ -174,7 +196,9 @@ function ScopedPatients() {
           : unconfirmed);
         setFilter(original?.mrn ?? form.mrn.trim());
       } else {
-        setNotice(`${original ? 'Updated' : 'Created'} patient chart for MRN ${form.mrn.trim()}.`);
+        setNotice(original
+          ? `Updated patient chart for MRN ${form.mrn.trim()}.`
+          : `Created patient chart for MRN ${form.mrn.trim()} at ${creationCampus}.`);
         setForm(emptyForm());
         setOriginal(null);
         setFilter(form.mrn.trim());
@@ -212,8 +236,8 @@ function ScopedPatients() {
     const query = filter.trim().toLowerCase();
     if (!query) return patients;
     return patients.filter(p => [p.first_name + ' ' + p.last_name, p.last_name + ', ' + p.first_name,
-      p.mrn, ...p.room_labels].some(value => value.toLowerCase().includes(query)));
-  }, [patients, filter]);
+      p.mrn, schoolLabel(p), ...p.room_labels].some(value => value.toLowerCase().includes(query)));
+  }, [patients, filter, schoolLabel]);
 
   const handleDelete = async (patient: AdminPatientRow) => {
     if (busy.current || !isSuperAdmin(profile) || !canEditAdminPatient(patient, profile)
@@ -270,7 +294,7 @@ function ScopedPatients() {
             </p>
           </div>
           {(isSuperAdmin(profile) || isSchoolAdmin(profile)) && (
-            <SchoolScopeSelector className="w-full sm:w-96 sm:max-w-full" label="School scope" />
+            <SchoolScopeField directory={directory} className="w-full sm:w-96 sm:max-w-full" label="School scope" />
           )}
         </div>
 
@@ -293,7 +317,7 @@ function ScopedPatients() {
                   </button>
                 )}
               </div>
-              {!editingId && !schoolIdForCreate && <p className="rounded-md bg-amber-50 p-3 text-sm text-amber-900">Choose a school above to start a new chart. You can still search all patients.</p>}
+              {!editingId && !schoolIdForCreate && <p className="rounded-md bg-amber-50 p-3 text-sm text-amber-900">{schoolInstruction}</p>}
               {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -392,7 +416,7 @@ function ScopedPatients() {
                   setNotice('');
                 }} disabled={!!deleting}
                 className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal"
-                placeholder="Name, MRN or room" />
+                placeholder="Name, MRN, room or school" />
             </label>
             {deletionError && <p role="alert" className="mb-3 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">{deletionError}</p>}
             {notice && <p role="status" className="mb-3 text-sm text-emerald-800">{notice}</p>}
@@ -486,8 +510,7 @@ function ScopedPatients() {
                           </td>
                           <td className="px-3 py-2 text-slate-600">{rooms.length ? rooms.join(', ') : '—'}</td>
                           <td className="max-w-36 break-words px-3 py-2 text-slate-600">
-                            {!p.school_id ? 'Unassigned' : p.school_id === scopedSchoolId ? 'Selected school'
-                              : p.access === 'shared' ? 'Shared' : <details><summary className="cursor-pointer">School ID</summary>{p.school_id}</details>}
+                            {schoolLabel(p)}
                           </td>
                           {isSuperAdmin(profile) && (
                             <td className="px-3 py-2 text-slate-600 space-x-2">

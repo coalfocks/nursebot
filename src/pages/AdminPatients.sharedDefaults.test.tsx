@@ -17,7 +17,13 @@ const demo = vi.hoisted(() => ({
 
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => ({ ...demo.auth, profile: { id: demo.auth.user.id, ...demo.auth.profile } }) }));
 vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
-vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => null }));
+vi.mock('../hooks/useSchools', () => ({
+  useSchools: () => ({
+    schools: ['a', 'b', 'c'].map(key => ({ id: 'school-' + key, name: 'School ' + key, slug: key })),
+    loading: false, error: null, retry: vi.fn(),
+  }),
+  getSchoolDisplayName: (school: { name: string }) => school.name,
+}));
 vi.mock('../lib/supabase', () => ({
   supabase: {
     rpc: (_fn: string, args: Record<string, unknown>) =>

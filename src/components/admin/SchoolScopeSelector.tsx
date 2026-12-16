@@ -9,9 +9,17 @@ interface SchoolScopeSelectorProps {
   label?: string;
 }
 
-export default function SchoolScopeSelector({ className = '', label = 'School' }: SchoolScopeSelectorProps) {
+export default function SchoolScopeSelector(props: SchoolScopeSelectorProps) {
+  const directory = useSchools();
+  return <SchoolScopeField {...props} directory={directory} />;
+}
+
+// Forms that validate a school must use the same directory snapshot as the picker.
+export function SchoolScopeField({
+  className = '', label = 'School', directory,
+}: SchoolScopeSelectorProps & { directory: ReturnType<typeof useSchools> }) {
   const { profile, activeSchoolId, setActiveSchoolId } = useAuthStore();
-  const { schools, loading, error, retry } = useSchools();
+  const { schools, loading, error, retry } = directory;
   const selectId = useId();
   const adminAccess = hasAdminAccess(profile);
   const isTest = isTestUser(profile);
