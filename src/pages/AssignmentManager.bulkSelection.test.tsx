@@ -109,7 +109,7 @@ vi.mock('../lib/supabase', () => {
             data.rows.push(...rows);
             data.writeSizes.push(rows.length);
             data.afterWrite?.();
-            if (data.interruptAfter === data.writeSizes.length) return {error:new Error('Response interrupted')};
+            if (data.interruptAfter === data.writeSizes.length) return { error: data.cap === 37 ? { message: 'No acknowledgement' } : new Error('Response interrupted') };
             return { error: null };
           },
           then: (resolve: (result: unknown) => void) => {
@@ -440,7 +440,8 @@ it('selects ten cases per specialty and all 60 without duplicates, preserving th
   expect(data.rows).toHaveLength(0);
 },12000);
 
-it('resumes a partially confirmed cohort without duplicate assignments or resetting release dates', async () => {
+it.each([Infinity, 37])('resumes a partially confirmed cohort without duplicates or changed dates with a page cap of %s', async cap => {
+  data.cap = cap;
   data.largeCohort = true;
   data.interruptAfter = 2;
   const { dialog } = await openAssignmentDialog();
@@ -452,6 +453,10 @@ it('resumes a partially confirmed cohort without duplicate assignments or resett
   fireEvent.click(dialog.getByRole('button', { name: 'Create 1001 assignments for 1001 students' }));
   const retry = await screen.findByRole('button', { name: 'Retry original assignment request' });
   await waitFor(() => expect(retry).toBeEnabled());
+  if (cap === 37) {
+    expect(dialog.getByText(/Could not confirm the assignments/)).toBeVisible();
+    expect(dialog.queryByText(/Assignment creation failed/i)).toBeNull();
+  }
   expect(data.rows.length).toBe(200);
   const initial = data.rows.map(row => ({ ...row }));
   fireEvent.click(retry);
