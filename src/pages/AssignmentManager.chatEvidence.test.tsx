@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   roomsError: null as unknown,
   chatError: null as unknown,
   chatRows: [] as Array<{ assignment_id: string }>,
+  invoke: vi.fn(),
   chatCalls: 0,
   assignmentCalls: 0,
   // When set, the assignment list for that school waits for an explicit release (stale-response tests).
@@ -30,7 +31,7 @@ vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => null 
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => mocks.auth }));
 vi.mock('../lib/supabase', () => ({ supabase: {
   rpc: () => Promise.resolve({ data: null, error: null }),
-  functions: { invoke: vi.fn() },
+  functions: { invoke: mocks.invoke },
   from: (table: string) => {
     let selected = '';
     let school: string | null = null;
@@ -91,6 +92,37 @@ beforeEach(() => {
   mocks.deferred = {};
   mocks.deferSchools = new Set();
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
+});
+
+describe('Assessment rerun outcomes', () => {
+  it.each([
+    [{ success: true, assignments_queued: 0, assignments_kept: 1 }, 'Existing feedback was kept. No new review was created.'],
+    [{ success: true, assignments_queued: 0, assignments_reused: 1 }, 'Saved scores were reused. No new assessment was generated.'],
+    [{ success: true, assignments_queued: 1, assignments_unscored: 1 }, 'Review saved without a score. Open the feedback for details.'],
+    [{ success: true, assignments_queued: 0 }, 'No completed assignment was available to review.'],
+    [{ success: true, assignments_queued: 1 }, 'Assessment updated.'],
+    [{ success: false, errors: ['internal details'] }, 'The assessment could not be confirmed. Check the saved feedback before trying again.'],
+    [{ success: false, refusal_codes: { 'asg-a': 'saved_scores_no_activity' } }, 'No learner activity was recorded. The saved scores were kept.'],
+    [{ success: false, refusal_codes: { 'asg-a': 'missing_nurse_page' } }, 'No first nurse page was recorded. Existing feedback and grades are unchanged.'],
+  ] as const)('reports the actual outcome for %s', async (data, expected) => {
+    mocks.assignmentsBySchool['syn-school-a'] = [{
+      ...row('asg-a', '210', 'Synthetic Student A', 'syn-school-a'), status: 'completed',
+    }];
+    const confirm = vi.fn<(message: string) => boolean>().mockReturnValue(true);
+    vi.stubGlobal('confirm', confirm);
+    const alert = vi.fn();
+    vi.stubGlobal('alert', alert);
+    mocks.invoke.mockResolvedValueOnce({ data, error: null });
+    try {
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Rerun Assessment' }));
+      await waitFor(() => expect(alert).toHaveBeenCalledWith(expected));
+      expect(confirm.mock.calls[0][0]).not.toContain('will regenerate');
+      expect(mocks.invoke).toHaveBeenCalledWith('rerun-assessments', { body: { assignment_ids: ['asg-a'] } });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('Saved feedback in the assignment list', () => {

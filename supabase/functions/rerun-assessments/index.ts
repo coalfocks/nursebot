@@ -11,8 +11,13 @@ interface RerunResponse {
   success: boolean;
   message: string;
   assignments_queued: number;
+  assignments_kept: number;
+  kept_assignment_ids: string[];
+  assignments_reused: number;
+  assignments_unscored: number;
   assignment_ids: string[];
   errors?: string[];
+  refusal_codes?: Record<string, string>;
   run_ids?: string[];
   prompt_versions?: string[];
 }
@@ -99,6 +104,10 @@ Deno.serve(async (req) => {
           success: true,
           message: 'No eligible assignments found for rerun',
           assignments_queued: 0,
+          assignments_kept: 0,
+          kept_assignment_ids: [],
+          assignments_reused: 0,
+          assignments_unscored: 0,
           assignment_ids: []
         }),
         { 
@@ -116,9 +125,12 @@ Deno.serve(async (req) => {
 
     const assignmentIds = assignments.map(a => a.id);
     const errors: string[] = [];
+    const refusals: Record<string, string> = {};
     const runIds: string[] = [];
     const promptVersions: string[] = [];
-    let successCount = 0;
+    const keptIds: string[] = [];
+    let reusedCount = 0;
+    let unscoredCount = 0;
 
     // This function directly owns these runs. Publishing them as pending also
     // lets browser pending-feedback workers launch duplicate full evaluations,
@@ -141,8 +153,11 @@ Deno.serve(async (req) => {
           // over the generic "non-2xx" wrapper text.
           let specificMessage = '';
           try {
-            const body = await (generateError as { context?: Response }).context?.json() as { error?: string } | undefined;
+            const body = await (generateError as { context?: Response }).context?.json() as { error?: string; code?: string } | undefined;
             specificMessage = body?.error ?? '';
+            if (body?.code === 'missing_nurse_page' || body?.code === 'saved_scores_no_activity') {
+              refusals[assignment.id] = body.code;
+            }
           } catch { /* body unavailable; fall back to generic message */ }
           const failureMessage = specificMessage || generateError.message || 'Unknown error';
           errors.push(`Assignment ${assignment.id}: ${failureMessage}`);
@@ -152,11 +167,19 @@ Deno.serve(async (req) => {
             // Guarded: a row that already holds a saved result is never marked failed.
             await supabaseClient.rpc('commit_feedback_result', { p_assignment_id: assignment.id, p_mode: 'failed', p_run: null, p_patch: { feedback_error: failureMessage }, p_overwrite: false });
           }
+        } else if (data?.success !== true || data.assignmentId !== assignment.id) {
+          errors.push(`Assignment ${assignment.id}: The service did not confirm this review.`);
+        } else if (data.kept === true) {
+          // An idempotent retry may include an old run ID. It is not a new assessment.
+          keptIds.push(assignment.id);
+        } else if (data.reused === true) {
+          reusedCount++;
+        } else if (typeof data.runId === 'string' && data.runId) {
+          runIds.push(data.runId);
+          if (data.promptVersion) promptVersions.push(data.promptVersion);
+          if (data.noLearnerActivity || data.technicalIncomplete) unscoredCount++;
         } else {
-          if (data?.runId) runIds.push(data.runId);
-          if (data?.promptVersion) promptVersions.push(data.promptVersion);
-          console.log(`Successfully queued feedback generation for assignment ${assignment.id}`);
-          successCount++;
+          errors.push(`Assignment ${assignment.id}: No new review was confirmed.`);
         }
       } catch (error) {
         console.error(`Unexpected error for assignment ${assignment.id}:`, error);
@@ -172,13 +195,26 @@ Deno.serve(async (req) => {
       }
     }
 
+    const message = [
+      comments_only ? `Comments updated for ${runIds.length} of ${assignments.length}.`
+        : `New reviews saved for ${runIds.length} of ${assignments.length}.`,
+      unscoredCount && `Unscored reviews (${unscoredCount}).`,
+      keptIds.length && `Existing reviews kept (${keptIds.length}).`,
+      reusedCount && `Saved scores reused (${reusedCount}).`,
+      errors.length && `Unsuccessful requests (${errors.length}).`,
+    ].filter(Boolean).join(' ');
     const response: RerunResponse = {
-      success: errors.length === 0 && successCount === assignments.length,
-      message: `${comments_only ? 'Successfully regenerated comments for' : 'Successfully reran'} ${successCount} of ${assignments.length} assignments`,
-      assignments_queued: successCount,
+      success: errors.length === 0 && runIds.length + keptIds.length + reusedCount === assignments.length,
+      message,
+      assignments_queued: runIds.length,
+      assignments_kept: keptIds.length,
+      kept_assignment_ids: keptIds,
+      assignments_reused: reusedCount,
+      assignments_unscored: unscoredCount,
       assignment_ids: assignmentIds,
       run_ids: runIds,
       prompt_versions: promptVersions,
+      ...(Object.keys(refusals).length > 0 && { refusal_codes: refusals }),
       ...(errors.length > 0 && { errors })
     };
 

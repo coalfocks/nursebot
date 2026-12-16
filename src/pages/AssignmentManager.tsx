@@ -1113,40 +1113,44 @@ export default function AssignmentManager() {
   };
 
   const handleRerunAssessment = async (assignmentId: string) => {
-    if (!window.confirm('Are you sure you want to rerun the assessment for this submission? This will regenerate the feedback and scores.')) {
+    if (!window.confirm('Rerun this assessment? Existing feedback and scores may change. Identical work can reuse the saved assessment.')) {
       return;
     }
 
     setRerunningAssessments(prev => new Set(prev).add(assignmentId));
 
     try {
-      console.log('Rerunning assessment for assignment:', assignmentId);
-      
       const { data, error } = await supabase.functions.invoke('rerun-assessments', {
-        body: { 
-          assignment_ids: [assignmentId]
-        }
+        body: { assignment_ids: [assignmentId] },
       });
+      if (error) throw error;
 
-      if (error) {
-        console.error('Error rerunning assessment:', error);
-        throw error;
-      }
-
-      console.log('Assessment rerun response:', data);
-
-      if (data?.success) {
-        // Show success message
-        alert(`Assessment rerun completed successfully. ${data.message}`);
-        
-        // Refresh assignments to show updated status
-        await fetchAssignments();
+      if (!data?.success) {
+        const reason = data?.refusal_codes?.[assignmentId];
+        // Only show known, user-facing explanations. Keep internal service errors out of alerts.
+        if (reason === 'missing_nurse_page') {
+          alert('No first nurse page was recorded. Existing feedback and grades are unchanged.');
+        } else if (reason === 'saved_scores_no_activity') {
+          alert('No learner activity was recorded. The saved scores were kept.');
+        } else {
+          alert('The assessment could not be confirmed. Check the saved feedback before trying again.');
+        }
+      } else if (data.assignments_kept === 1) {
+        alert('Existing feedback was kept. No new review was created.');
+      } else if (data.assignments_reused === 1) {
+        alert('Saved scores were reused. No new assessment was generated.');
+      } else if (data.assignments_unscored === 1) {
+        alert('Review saved without a score. Open the feedback for details.');
+      } else if (data.assignments_queued === 0) {
+        alert('No completed assignment was available to review.');
+      } else if (data.assignments_queued === 1) {
+        alert('Assessment updated.');
       } else {
-        throw new Error(data?.error || 'Failed to rerun assessment');
+        alert('The service did not confirm a new review. Check the saved feedback.');
       }
-    } catch (error) {
-      console.error('Error rerunning assessment:', error);
-      alert(`Error rerunning assessment: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      await fetchAssignments();
+    } catch {
+      alert('Could not confirm the assessment. Refresh to check for saved feedback.');
     } finally {
       setRerunningAssessments(prev => {
         const newSet = new Set(prev);

@@ -167,14 +167,14 @@ Deno.serve(async (req) => {
       if (!start) {
         // Missing baseline evidence cannot support comments or replace a prior review.
         if (commentsOnly || hasSavedResult(assignment)) {
-          return { refusal: 'No first nurse page was recorded. Existing feedback and grades are unchanged.' };
+          return { refusalCode: 'missing_nurse_page', refusal: 'No first nurse page was recorded. Existing feedback and grades are unchanged.' };
         }
         const result = { technical_incomplete: true, summary: 'This attempt is technically incomplete because no first nurse page was recorded. No learner score was assigned.', formative_notice: formativeNotice };
         const incompleteOutcome = await commitFeedback(client, assignmentId, 'incomplete',
           { ...provenance, technical_incomplete: true, result },
           { feedback_status: 'completed', feedback_error: null, scoring_start_at: null, rubric_version: FEEDBACK_RUBRIC_VERSION, assessment_case_key_version: key.version || CASE_KEY_VERSION, assessment_version: ASSESSMENT_VERSION, source_event_ids: [], technical_incomplete: true, safety_result: null, feedback_debrief: result, nurse_feedback: result, communication_score: null, mdm_score: null, grade: null, feedback_generated_at: new Date().toISOString() });
         if (!incompleteOutcome.committed) return declinedCommit(incompleteOutcome);
-        return { runId: incompleteOutcome.run_id, promptVersion: null };
+        return { runId: incompleteOutcome.run_id, promptVersion: null, technicalIncomplete: true };
       }
       if (!hasMeaningfulEvidence(sourceEventIds)) throw new Error('Evidence-bearing attempt produced an empty post-page source event manifest');
       // The manifest RPC succeeded, so every source was read. Zero rows here is an
@@ -194,12 +194,12 @@ Deno.serve(async (req) => {
       if (!hasLearnerActivity(packet, assignment.student_progress_note, trustedLearnerNoteIds)) {
         // Refusals return without any write so a saved row (scores, status, error) is never touched.
         if (commentsOnly) return { refusal: `${NO_LEARNER_ACTIVITY_SUMMARY} Comments were not generated; the prior saved result was kept.` };
-        if (hasSavedScores(assignment)) return { refusal: 'No learner activity was found in the timeline but saved scores exist; the prior saved result was kept.' };
+        if (hasSavedScores(assignment)) return { refusalCode: 'saved_scores_no_activity', refusal: 'No learner activity was found in the timeline but saved scores exist; the prior saved result was kept.' };
         const noActivity = { technical_incomplete: true, reason: NO_LEARNER_ACTIVITY_REASON, summary: NO_LEARNER_ACTIVITY_SUMMARY, formative_notice: formativeNotice };
         const noActivityOutcome = await commitFeedback(client, assignmentId, 'incomplete',
           { ...provenance, source_event_ids: [], technical_incomplete: true, result: noActivity },
           { feedback_status: 'completed', feedback_error: null, scoring_start_at: start.scoring_start_at, rubric_version: FEEDBACK_RUBRIC_VERSION, assessment_case_key_version: key.version || CASE_KEY_VERSION, assessment_version: ASSESSMENT_VERSION, source_event_ids: [], technical_incomplete: true, safety_result: null, feedback_debrief: noActivity, nurse_feedback: noActivity, communication_score: null, mdm_score: null, grade: null, feedback_generated_at: new Date().toISOString() });
-        if (noActivityOutcome.reason === 'already_recorded') return { runId: noActivityOutcome.run_id, promptVersion: null, noLearnerActivity: true };
+        if (noActivityOutcome.reason === 'already_recorded') return { ...declinedCommit(noActivityOutcome), noLearnerActivity: true };
         if (!noActivityOutcome.committed) return declinedCommit(noActivityOutcome);
         return { runId: noActivityOutcome.run_id, promptVersion: null, noLearnerActivity: true };
       }
@@ -448,9 +448,9 @@ Deno.serve(async (req) => {
       if (!scoredOutcome.committed) return declinedCommit(scoredOutcome);
       return { runId: scoredOutcome.run_id, promptVersion: commentPromptVersion, commentError };
     })();
-    const result = await Promise.race([work, timeout(90000)]) as { runId?: string | null; promptVersion?: string | null; refusal?: string; forbidden?: string; kept?: boolean; reason?: string | null };
+    const result = await Promise.race([work, timeout(90000)]) as { runId?: string | null; promptVersion?: string | null; refusal?: string; refusalCode?: string; forbidden?: string; kept?: boolean; reason?: string | null };
     if (result.forbidden) return new Response(JSON.stringify({ error: result.forbidden }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
-    if (result.refusal) return new Response(JSON.stringify({ error: result.refusal }), { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    if (result.refusal) return new Response(JSON.stringify({ error: result.refusal, code: result.refusalCode }), { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     return new Response(JSON.stringify({ success: true, assignmentId, ...result }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   } catch (error) {
     const message = error instanceof Error ? error.message : (error && typeof error === 'object' && 'message' in error ? String(error.message) : JSON.stringify(error));
