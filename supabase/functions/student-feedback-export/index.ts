@@ -12,6 +12,8 @@ type FeedbackSectionKey =
 type AssignmentRow = {
   id: string;
   completed_at: string | null;
+  saved_number: string | null;
+  technical_incomplete: boolean | null;
   status: string | null;
   feedback_status: string | null;
   communication_score: number | null;
@@ -53,11 +55,7 @@ const formatDate = (value: string | null) => {
   if (!value) return '--';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '--';
-  return date.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
+  return date.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 };
 
 const parseObject = (value: unknown): Record<string, unknown> | null => {
@@ -273,7 +271,7 @@ const buildHtml = (
     <div class="wrap">
       <section class="hero">
         <h1>Aggregate Student Feedback</h1>
-        <p>${escapeHtml(studentName)} · Completed Cases: ${completedCaseCount}</p>
+        <p>${escapeHtml(studentName)} · Cases with completed feedback: ${completedCaseCount}</p>
       </section>
 
       <section class="card">
@@ -296,7 +294,7 @@ const buildHtml = (
         <table>
           <thead>
             <tr>
-              <th>Date</th>
+              <th>Completed</th>
               <th>Room</th>
               <th>Comm</th>
               <th>MDM</th>
@@ -311,6 +309,12 @@ const buildHtml = (
           <tbody>
             ${assignments
               .map((assignment) => {
+                const room = assignment.saved_number?.trim() || assignment.room?.room_number || '--';
+                const identity = `<td>${escapeHtml(formatDate(assignment.completed_at))}</td>
+                  <td>${escapeHtml(room)}</td>`;
+                if (assignment.technical_incomplete) {
+                  return `<tr>${identity}<td colspan="8">Not scored</td></tr>`;
+                }
                 const info = getNestedScore(assignment.communication_breakdown, 'focused_information_gathering', 'information_sharing');
                 const responsive = getNestedScore(assignment.communication_breakdown, 'closed_loop_team_communication', 'responsive_communication');
                 const efficiency = getNestedScore(assignment.communication_breakdown, 'efficiency_deduction');
@@ -319,8 +323,7 @@ const buildHtml = (
                 const safety = getNestedScore(assignment.mdm_breakdown, 'safety_deduction');
 
                 return `<tr>
-                  <td>${escapeHtml(formatDate(assignment.completed_at))}</td>
-                  <td>${escapeHtml(assignment.room?.room_number ?? '--')}</td>
+                  ${identity}
                   <td>${scoreText(assignment.communication_score)}</td>
                   <td>${scoreText(assignment.mdm_score)}</td>
                   <td>${scoreText(info)}</td>
@@ -334,7 +337,7 @@ const buildHtml = (
               .join('')}
           </tbody>
         </table>
-        <p class="muted">Only explicitly completed assignments with completed feedback are included.</p>
+        <p class="muted">Includes released classroom cases with completed feedback. Unscored attempts are excluded from averages.</p>
       </section>
     </div>
   </body>
@@ -405,30 +408,39 @@ Deno.serve(async (req) => {
       });
     }
 
-    const { data: assignmentRows, error: assignmentsError } = await serviceClient
-      .from('student_room_assignments')
-      .select(`
-        id,
-        completed_at,
-        status,
-        feedback_status,
-        communication_score,
-        mdm_score,
-        communication_breakdown,
-        mdm_breakdown,
-        room:room_id ( room_number )
-      `)
-      .eq('student_id', user.id)
-      .eq('status', 'completed')
-      .eq('feedback_status', 'completed')
-      .order('completed_at', { ascending: false });
+    const assignments: AssignmentRow[] = [];
+    const seen = new Set<string>();
+    const now = new Date().toISOString();
+    let total: number | undefined;
+    do {
+      const { data, count, error } = await serviceClient
+        .from('student_room_assignments')
+        .select(`
+          id, completed_at, status, feedback_status, technical_incomplete,
+          communication_score, mdm_score, communication_breakdown, mdm_breakdown,
+          saved_number:scenario_baseline->>room_number, room:room_id(room_number)
+        `, { count: 'exact' })
+        .eq('student_id', user.id)
+        .eq('status', 'completed')
+        .eq('feedback_status', 'completed')
+        .eq('is_sandbox', false)
+        .or('effective_date.is.null,effective_date.lte.' + now)
+        .order('completed_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(assignments.length, assignments.length + 249);
 
-    if (assignmentsError) {
-      throw assignmentsError;
-    }
-
-    const assignments = (assignmentRows ?? []) as unknown as AssignmentRow[];
-    const aggregates = buildAggregateMetrics(assignments);
+      if (error || !data || count == null) throw new Error('Feedback unavailable');
+      total ??= count;
+      if (count !== total || assignments.length + data.length > total || (!data.length && assignments.length < total)) {
+        throw new Error('Feedback list changed');
+      }
+      for (const row of data as unknown as AssignmentRow[]) {
+        if (seen.has(row.id)) throw new Error('Duplicate feedback row');
+        seen.add(row.id);
+        assignments.push(row);
+      }
+    } while (assignments.length < total);
+    const aggregates = buildAggregateMetrics(assignments.filter(row => !row.technical_incomplete));
     const studentName = profile.full_name?.trim() || user.email || 'Student';
 
     const html = buildHtml(studentName, assignments, aggregates);
@@ -442,13 +454,14 @@ Deno.serve(async (req) => {
       headers: {
         ...corsHeaders,
         'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'private, no-store',
         'Content-Disposition': `attachment; filename="${fileSafeName}-aggregate-feedback.html"`,
       },
     });
   } catch (error) {
     console.error('student-feedback-export error', error);
     return new Response(
-      JSON.stringify({ error: error instanceof Error ? error.message : 'Unknown error' }),
+      JSON.stringify({ error: 'Unable to export feedback. Please retry.' }),
       {
         status: 500,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },

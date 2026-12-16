@@ -6,12 +6,16 @@ import MyCases from './MyCases';
 import StudentDashboard from './StudentDashboard';
 
 const db = vi.hoisted(() => ({
-  user: 'owner', select: vi.fn(), eq: vi.fn(), status: vi.fn(), effective: vi.fn(), read: vi.fn(),
+  user: 'owner', invoke: vi.fn(), select: vi.fn(), eq: vi.fn(), status: vi.fn(), effective: vi.fn(), read: vi.fn(),
 }));
-vi.mock('../stores/authStore', () => ({ useAuthStore: () => ({ user: { id: db.user } }) }));
+vi.mock('../stores/authStore', () => {
+  const read = () => ({ user: { id: db.user } });
+  return { useAuthStore: Object.assign(read, { getState: read }) };
+});
 vi.mock('../components/Navbar', () => ({ default: () => null }));
 vi.mock('../lib/roomHelpers', () => ({ fetchSpecialtiesForRoom: async () => [{ name: 'Internal Medicine' }] }));
 vi.mock('../lib/supabase', () => ({ supabase: {
+  functions: { invoke: db.invoke },
   from: () => {
     const q = {
       select: db.select, eq: db.eq, in: db.status, or: db.effective, range: (offset: number, end: number) => ({abortSignal: () => db.read(offset, end)}), order: () => q,
@@ -153,4 +157,39 @@ it('does not report completion on empty or inconsistent results', async () => {
   expect(await screen.findByText(/No active cases/)).toBeVisible();
   expect(screen.queryByText(/released cases completed/)).toBeNull();
   expect(screen.queryByRole('progressbar')).toBeNull();
+});
+
+it('uses the authenticated GET endpoint and downloads the report returned as HTML', async () => {
+  db.read.mockResolvedValue({ data: [card('completed', '210')], count: 1 });
+  db.invoke.mockResolvedValue({ data: '<!doctype html><p>Room 210</p>', error: null });
+  const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:report');
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  try {
+    render(<MemoryRouter><MyCases /></MemoryRouter>);
+    const button = await screen.findByRole('button', { name: 'Download Feedback' });
+    await act(async () => { fireEvent.click(button); });
+    expect(db.invoke).toHaveBeenCalledWith('student-feedback-export', { method: 'GET' });
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(await (create.mock.calls[0][0] as Blob).text()).toContain('Room 210');
+  } finally {
+    click.mockRestore();
+    create.mockRestore();
+  }
+});
+
+it('drops a delayed download after the account changes', async () => {
+  db.read.mockResolvedValue({ data: [card('completed', '210')], count: 1 });
+  let finish!: (value: {data: string}) => void;
+  db.invoke.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  try {
+    render(<MemoryRouter><MyCases /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Download Feedback' }));
+    expect(screen.getByRole('button', { name: 'Downloading…' })).toBeDisabled();
+    db.user = 'second';
+    await act(async () => { finish({ data: '<p>First learner</p>' }); });
+    expect(click).not.toHaveBeenCalled();
+  } finally {
+    click.mockRestore();
+  }
 });
