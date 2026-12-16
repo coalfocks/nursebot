@@ -1,28 +1,31 @@
 import '@testing-library/jest-dom/vitest';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { buildAttemptReviewPath } from '../lib/analyticsScope';
 
 const mocks = vi.hoisted(() => ({
+  events: [] as Array<Record<string, unknown>>,
   listed: [] as Array<Record<string, unknown>>,
   byId: null as Record<string, unknown> | null,
   calls: [] as Array<[string, ...unknown[]]>,
   rpc: vi.fn(),
+  failRead: false,
+  manifestId: 'synthetic-attempt-7',
   auth: { user: { id: 'synthetic-admin' }, profile: { id: 'synthetic-admin', role: 'school_admin', school_id: 'synthetic-school' }, activeSchoolId: null, setActiveSchoolId: vi.fn() },
 }));
 vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => <span>Synthetic Training School</span> }));
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => mocks.auth }));
 vi.mock('../lib/supabase', () => ({ supabase: {
-  rpc: (...args: unknown[]) => { mocks.rpc(...args); return Promise.resolve({ data: { manifest_version: 1, assignment_id: 'synthetic-attempt-7', generated_at: '2026-10-03T10:30:00Z', events: [], gaps: [] }, error: null }); },
+  rpc: (...args: unknown[]) => { mocks.rpc(...args); if (args[0] === 'list_class_assignable_rooms') return Promise.resolve({ data: [], error: null }); return Promise.resolve({ data: { manifest_version: 1, assignment_id: mocks.manifestId, generated_at: '2026-10-03T10:30:00Z', events: mocks.events, gaps: [] }, error: null }); },
   functions: { invoke: vi.fn() },
   from: (table: string) => {
     const query: Record<string, unknown> = {};
     const chain = (name: string) => (...args: unknown[]) => { mocks.calls.push([`${table}.${name}`, ...args]); return query; };
     ['select', 'eq', 'order', 'or', 'in', 'range', 'neq', 'is', 'limit'].forEach((name) => { query[name] = chain(name); });
-    query.maybeSingle = () => { mocks.calls.push([`${table}.maybeSingle`]); return Promise.resolve({ data: mocks.byId, error: null }); };
+    query.maybeSingle = () => { mocks.calls.push([`${table}.maybeSingle`]); if (mocks.failRead) return Promise.reject(new Error('Synthetic read error')); return Promise.resolve({ data: mocks.byId, error: null }); };
     query.then = (resolve: (value: unknown) => unknown) => Promise.resolve({ data: table === 'student_room_assignments' ? mocks.listed : [], error: null }).then(resolve);
     return query;
   },
@@ -43,16 +46,41 @@ const renderAt = (entry: string) => render(<MemoryRouter initialEntries={[entry]
 </Routes><LocationProbe /></MemoryRouter>);
 const returnTo = '/admin/analytics?case=2&learner=synthetic-learner-7&time=6m';
 
-beforeEach(() => { mocks.listed = [attempt('synthetic-attempt-7'), attempt('synthetic-attempt-8')]; mocks.byId = null; mocks.calls = []; mocks.rpc.mockReset(); });
+const requests = (name: string) => mocks.rpc.mock.calls.filter(([rpc]) => rpc === name);
+
+beforeEach(() => { mocks.failRead = false; mocks.manifestId = 'synthetic-attempt-7'; mocks.events = []; mocks.listed = [attempt('synthetic-attempt-7'), attempt('synthetic-attempt-8')]; mocks.byId = null; mocks.calls = []; mocks.rpc.mockReset(); });
 
 describe('Analytics evidence deep link into the admin review flow', () => {
   it('opens the evidence timeline for the exact attempt and returns to Analytics with the same scope', async () => {
     renderAt(buildAttemptReviewPath('synthetic-attempt-7', 'evidence', returnTo));
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('get_assignment_event_manifest', { p_assignment_id: 'synthetic-attempt-7' }));
-    expect(await screen.findByRole('dialog', { name: /Assignment timeline — Synthetic Learner 8, Room 305/ })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('link', { name: '← Back to Analytics' }));
+    const evidence = await screen.findByRole('dialog', { name: /Assignment timeline — Synthetic Learner 8, Room 305/ });
+    fireEvent.click(within(evidence).getByRole('link', { name: 'Back to Analytics' }));
     expect(await screen.findByText('Analytics page')).toBeInTheDocument();
     expect(screen.getByLabelText('location')).toHaveTextContent(returnTo);
+  });
+
+  it('uses UTC dates in the timeline and retains both dates on return', async () => {
+    const scope = returnTo.replace('time=6m', 'time=custom&from=2026-11-16&to=2026-11-16');
+    mocks.events = [
+      { event_id:'first', event_type:'assignment_created', occurred_at:'2026-11-16T04:10:01.263204+00:00', timezone:'UTC' },
+      { event_id:'second', event_type:'nurse_message', occurred_at:'2026-11-15T21:10:05-07:00', timezone:'UTC' },
+    ];
+    renderAt(buildAttemptReviewPath('synthetic-attempt-7', 'evidence', scope));
+    const dialog = await screen.findByRole('dialog', { name: /Assignment timeline/ });
+    expect(await within(dialog).findByText('Assignment created')).toBeVisible();
+    expect(dialog).toHaveTextContent('2026-11-16 04:10:01 UTC');
+    expect(dialog).toHaveTextContent('2026-11-16 04:10:05 UTC');
+    expect(dialog).not.toHaveTextContent('Assignment started');
+    const back = within(dialog).queryByRole('link', { name: 'Back to Analytics' });
+    if (back) fireEvent.click(back);
+    else {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+      fireEvent.click(await screen.findByRole('link', { name: /Back to Analytics/ }));
+    }
+    expect(screen.getByLabelText('location')).toHaveTextContent(scope);
+    expect(requests('get_assignment_event_manifest')).toHaveLength(1);
+    expect(requests('list_class_assignable_rooms')).toHaveLength(1);
   });
 
   it('opens saved feedback review for the exact attempt', async () => {
@@ -62,6 +90,27 @@ describe('Analytics evidence deep link into the admin review flow', () => {
     expect(mocks.rpc).not.toHaveBeenCalledWith('get_assignment_event_manifest', expect.anything());
     fireEvent.click(screen.getAllByRole('link', { name: 'Back to Analytics' })[0]);
     expect(screen.getByLabelText('location')).toHaveTextContent(returnTo);
+  });
+
+  it('closes evidence from the previous school when the search scope changes', async () => {
+    const entry = buildAttemptReviewPath('synthetic-attempt-7', 'evidence', returnTo);
+    const routes = () => <MemoryRouter initialEntries={[entry]}><Routes>
+      <Route path="/admin/assignments" element={<AssignmentManager />} />
+    </Routes></MemoryRouter>;
+    const originalSchool = mocks.auth.profile.school_id;
+    const view = render(routes());
+    await screen.findByRole('dialog', { name: /Assignment timeline/ });
+    try {
+      mocks.auth.profile.school_id = 'different-synthetic-school';
+      mocks.listed = [];
+      view.rerender(routes());
+      expect(await screen.findByRole('alert')).toHaveTextContent('The linked attempt is not available');
+      expect(screen.queryByRole('dialog', { name: /Assignment timeline/ })).toBeNull();
+      expect(requests('get_assignment_event_manifest')).toHaveLength(1);
+      expect(requests('list_class_assignable_rooms')).toHaveLength(2);
+    } finally {
+      mocks.auth.profile.school_id = originalSchool;
+    }
   });
 
   it('reads an unlisted attempt by id within the same school scope, and reports it when not authorized', async () => {
@@ -79,5 +128,57 @@ describe('Analytics evidence deep link into the admin review flow', () => {
     renderAt('/admin/assignments?attempt=synthetic-attempt-7&panel=evidence&returnTo=https%3A%2F%2Fevil.example');
     await screen.findByRole('dialog', { name: /Assignment timeline/ });
     expect(screen.queryByRole('link', { name: /Back to Analytics/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('Matching the selected Analytics row', () => {
+  it.each(['attempt', 'school'])('does not open an off-list response for a different %s', async field => {
+    mocks.byId = field === 'attempt' ? attempt('other') : { ...attempt('archived'), school_id: 'other-school' };
+    renderAt(buildAttemptReviewPath('archived', 'feedback', returnTo));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The linked attempt is not available');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('opens an authorized off-list attempt', async () => {
+    mocks.byId = { ...attempt('archived'), is_sandbox: true };
+    renderAt(buildAttemptReviewPath('archived', 'feedback', returnTo));
+    expect(await screen.findByRole('dialog', { name: 'Review feedback' })).toBeVisible();
+  });
+
+  it('handles rejection of a linked assignment read', async () => {
+    mocks.failRead = true;
+    renderAt(buildAttemptReviewPath('archived', 'feedback', returnTo));
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('does not display or export a timeline from a different attempt', async () => {
+    mocks.manifestId = 'other';
+    renderAt(buildAttemptReviewPath('synthetic-attempt-7', 'evidence', returnTo));
+    const dialog = await screen.findByRole('dialog', { name: /Assignment timeline/ });
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('does not match');
+    expect(within(dialog).queryByText('Case activity')).toBeNull();
+  });
+
+  it('replaces the open review on a link change and removes it on history navigation', async () => {
+    function History() {
+      const go = useNavigate();
+      return <>
+        <button onClick={() => go(buildAttemptReviewPath('synthetic-attempt-8','feedback',returnTo))}>Other review</button>
+        <button onClick={() => go('/admin/assignments')}>List only</button>
+        <button onClick={() => go(-1)}>History back</button>
+      </>;
+    }
+    render(<MemoryRouter initialEntries={[buildAttemptReviewPath('synthetic-attempt-7','evidence',returnTo)]}>
+      <History /><AssignmentManager />
+    </MemoryRouter>);
+    await screen.findByRole('dialog', { name: /Assignment timeline/ });
+    fireEvent.click(screen.getByText('Other review'));
+    await screen.findByRole('dialog', { name: 'Review feedback' });
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    fireEvent.click(screen.getByText('List only'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByText('History back'));
+    expect(await screen.findByRole('dialog', { name: 'Review feedback' })).toBeVisible();
   });
 });
