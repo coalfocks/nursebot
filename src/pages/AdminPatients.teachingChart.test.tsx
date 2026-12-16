@@ -61,7 +61,7 @@ const row = (id: string, over: Row = {}): Row => ({
   date_of_birth: '1990-01-01',
   gender: 'Other',
   allergies: [],
-  school_id: 'school-a',
+  school_id: demo.auth.profile.school_id ?? 'school-a',
   access: 'owned',
   editable: false,
   default_all_schools: false,
@@ -113,6 +113,14 @@ describe.each([
   beforeEach(() => {
     as(role, school);
     demo.rows = ROWS(false);
+  });
+
+  it('withholds the list if an owned row belongs to another school', async () => {
+    demo.rows[0].school_id = 'school-z';
+    render(<AdminPatients />);
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByTestId('admin-patient-row')).not.toBeInTheDocument();
+    expect(demo.rpcCalls).not.toContain('patient_teaching_chart_ids');
   });
 
   it('owned linked chart and the archived-only link are labelled Teaching chart + Read-only; no Edit/Delete', async () => {

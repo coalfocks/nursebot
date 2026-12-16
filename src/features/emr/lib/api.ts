@@ -1,6 +1,7 @@
 import { releasedStageAttempts, type LearnerStageOptions } from './learnerStages';
 import { supabase } from '../../../lib/supabase';
 import { resolveAssignmentRoom } from '../../../lib/assignmentBaseline';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../../../lib/database.types';
 import { isMarPublishRefusal, MAR_PUBLISH_SUPER_ADMIN_ONLY_MESSAGE } from '../../../lib/roles';
 import type {
@@ -370,7 +371,8 @@ type ManualMarRpc = {
 };
 
 const manualMarRpc = (): ManualMarRpc => supabase as unknown as ManualMarRpc;
-const marSupabase = supabase as unknown as { from: (table: string) => any };
+// Some MAR tables are not in the generated Database yet. Keep the query builder typed.
+const marSupabase = supabase as unknown as Pick<SupabaseClient, 'from'>;
 
 /** numeric columns can arrive as strings from PostgREST; keep null/undefined as-is. */
 const toOptionalNumber = (value: number | string | null | undefined) => {
@@ -632,16 +634,18 @@ export const emrApi = {
     const ids = Array.from(new Set(rows.map((r) => r.id).filter(Boolean)));
     const byId = new Map<string, Patient>();
     for (let i = 0; i < ids.length; i += DIRECTORY_ID_CHUNK) {
-      const { data, error } = await supabase
+      const { data, error, count } = await supabase
         .from('patients')
-        .select('*, room:room_id(id, room_number)')
+        .select('*', { count: 'exact' })
         .in('id', ids.slice(i, i + DIRECTORY_ID_CHUNK))
         .is('deleted_at', null);
       if (error) throw new Error(error.message || 'Failed to load patients.');
-      for (const row of data ?? []) {
-        const patient = mapPatient(row);
-        const roomData = row.room as { id: number; room_number: string } | null;
-        if (roomData?.room_number) patient.room = roomData.room_number;
+      if (!Array.isArray(data) || (count != null && count !== data.length)) {
+        throw new Error('Incomplete patient list. Reload the directory.');
+      }
+      // The reverse link can be stale, even when no active room is authorized.
+      for (const row of data) {
+        const patient = mapPatient({ ...row, room_id: null });
         byId.set(patient.id, patient);
       }
     }
@@ -661,12 +665,14 @@ export const emrApi = {
       const byLabel = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
       for (let i = 0; i < toResolve.length; i += DIRECTORY_ID_CHUNK) {
         const chunk = toResolve.slice(i, i + DIRECTORY_ID_CHUNK);
-        const { data, error } = await supabase
+        const { data, error, count } = await supabase
           .from('rooms')
-          .select('id, room_number, patient_id, school_id, available_school_ids, is_active, school:school_id(name)')
+          .select('id, room_number, patient_id, school_id, available_school_ids, is_active, school:school_id(name)', { count: 'exact' })
           .in('patient_id', chunk);
         // Fail closed like the rest of the directory: a failed link lookup must not pass as "no room".
-        if (error || !Array.isArray(data)) throw new Error(error?.message || 'Failed to load room links.');
+        if (error || !Array.isArray(data) || (count != null && count !== data.length)) {
+          throw new Error(error?.message || 'Incomplete room links. Reload the directory.');
+        }
         const linked = new Map<string, Array<{ id: number; label: string }>>();
         for (const raw of data as unknown as Array<Omit<EmrRoomScope, 'school_name'> & { school?: { name?: string | null } | null }>) {
           const room: EmrRoomScope = {
@@ -698,12 +704,13 @@ export const emrApi = {
             if (found.length === 1) {
               patient.roomId = found[0].id;
               patient.room = found[0].label;
-            } else if (duplicated.length) {
-              patient.roomId = null;
-              patient.room = expectedSorted.join(' / ');
-              patient.roomStagesUnverified = `more than one room is labelled ${duplicated.join(', ')}`;
+            } else {
+              patient.roomStagesUnverified = duplicated.length
+                ? `more than one room is labelled ${duplicated[0]}`
+                : `room ${expectedSorted[0]} could not be found`;
+              if (duplicated.length || !patient.room) patient.room = expectedSorted[0];
             }
-            continue; // none found: unchanged (as before)
+            continue;
           }
           // Shared chart: patients.room_id (maybe just one stage) is never a default.
           patient.roomId = null;
@@ -1554,21 +1561,22 @@ export const emrApi = {
     const targetRooms = await getRoomLineage(roomId);
     let query = marSupabase
       .from('mar_administration_events')
-      .select('*')
+      .select('*', { count: 'exact' })
       .eq('patient_id', patientId)
       .is('deleted_at', null);
-    if (assignmentId) query = query.or(`assignment_id.eq.${assignmentId},assignment_id.is.null`);
+    if (assignmentId) query = query.eq('assignment_id', assignmentId);
     else query = query.is('assignment_id', null);
     if (caseVersion) query = query.eq('case_version', caseVersion);
-    const { data, error } = await query
+    if (targetRooms?.length) query = query.in('room_id', targetRooms);
+    const { data, error, count } = await query
       .order('relative_offset_hours', { ascending: true })
       .order('administered_at', { ascending: true });
-    if (error) {
-      console.error('Error fetching MAR history', error);
+    if (error || !Array.isArray(data) || count !== data.length) {
+      if (error) console.error('Error fetching MAR history', error);
       onError?.('Unable to load MAR history. Refresh the chart and try again.');
       return [];
     }
-    return (data ?? []).map((row: MarAdministrationEventRow) => mapMarEvent(row)).filter((event: MarAdministrationEvent) => {
+    return data.map((row: MarAdministrationEventRow) => mapMarEvent(row)).filter((event: MarAdministrationEvent) => {
       if (!roomId) return event.assignmentId === (assignmentId ?? null);
       return (targetRooms ?? [roomId]).includes(event.roomId) && event.assignmentId === (assignmentId ?? null);
     });
@@ -1756,11 +1764,11 @@ export const emrApi = {
       p_room_id: roomId,
       p_assignment_id: assignmentId,
     });
-    if (error) {
-      console.error('Error fetching MAR revision', error);
-      return 0;
+    const revision = Number(data ?? 0);
+    if (error || !Number.isSafeInteger(revision) || revision < 0) {
+      throw new Error('The saved MAR revision could not be verified.');
     }
-    return Number(data ?? 0);
+    return revision;
   },
 
   async addOrder(order: MedicalOrder, roomId?: number | null): Promise<MedicalOrder | null> {
