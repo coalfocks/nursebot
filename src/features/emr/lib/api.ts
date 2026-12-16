@@ -1,6 +1,7 @@
 import { releasedStageAttempts, type LearnerStageOptions } from './learnerStages';
 import { supabase } from '../../../lib/supabase';
 import { resolveAssignmentRoom } from '../../../lib/assignmentBaseline';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../../../lib/database.types';
 import { isMarPublishRefusal, MAR_PUBLISH_SUPER_ADMIN_ONLY_MESSAGE } from '../../../lib/roles';
 import type {
@@ -15,8 +16,8 @@ import type {
   RoomOrdersConfig,
   CustomOverviewSection,
   IntakeOutput,
-  type LabWriteResult,
-  type VersionedMutationResult,
+  LabWriteResult,
+  VersionedMutationResult,
 } from './types';
 
 import { resolveOverrideScope, scopeMatchesContext, type RoomLineage } from './scope';
@@ -25,6 +26,7 @@ import { isRoomLinkInDirectory, type EmrRoomScope } from './emrChartScope';
 import { normalizeTemperatureF } from './temperature';
 import { LabResultLookupError } from './labGenerationRecovery';
 import { OrdersLoadError } from './ordersLoad';
+import { normalizeCodeStatus } from './codeStatus';
 import { sortVitalsLatestFirst } from './vitalSelection';
 import { resolveFlowsheetVitals, type FlowsheetObservation, type FlowsheetValues } from './vitalFlowsheet';
 import { mapManualMarPacket, type ManualMarPacket, type ManualMarPacketResult, type ManualMarReadiness } from './manualMar';
@@ -252,7 +254,8 @@ const mapPatient = (
   admissionDate: row.admission_date ?? undefined,
   attendingPhysician: row.attending_physician ?? undefined,
   allergies: row.allergies ?? [],
-  codeStatus: (row.code_status as Patient['codeStatus']) ?? undefined,
+  // Canonical spelling only ("Full code" -> "Full Code"); blank stays undocumented. Never defaulted on read.
+  codeStatus: normalizeCodeStatus(row.code_status),
   deletedAt: row.deleted_at,
   customOverviewSections:
     (row.custom_overview_sections as { sections?: CustomOverviewSection[] } | null | undefined)?.sections ??
@@ -370,7 +373,8 @@ type ManualMarRpc = {
 };
 
 const manualMarRpc = (): ManualMarRpc => supabase as unknown as ManualMarRpc;
-const marSupabase = supabase as unknown as { from: (table: string) => any };
+// Some MAR tables are not in the generated Database yet. Keep the query builder typed.
+const marSupabase = supabase as unknown as Pick<SupabaseClient, 'from'>;
 
 /** numeric columns can arrive as strings from PostgREST; keep null/undefined as-is. */
 const toOptionalNumber = (value: number | string | null | undefined) => {

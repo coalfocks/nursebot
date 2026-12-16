@@ -115,6 +115,10 @@ function App() {
           path="/ehr" 
           element={user ? <EmrDashboard /> : <Navigate to="/login" replace />} 
         />
+        <Route
+          path="/ehr/patients"
+          element={user?.id && hasAdmin ? <AdminPatients /> : <Navigate to="/dashboard" replace />}
+        />
         <Route 
           path="/admin" 
           element={
@@ -189,15 +193,9 @@ function App() {
             )
           } 
         />
-        <Route 
-          path="/admin/patients" 
-          element={
-            user?.id && hasAdmin ? (
-              <AdminPatients />
-            ) : (
-              <Navigate to="/dashboard" replace />
-            )
-          } 
+        <Route
+          path="/admin/patients"
+          element={<Navigate to={user?.id && hasAdmin ? '/ehr/patients' : '/dashboard'} replace />}
         />
         <Route 
           path="/admin/assignments" 

@@ -118,3 +118,16 @@ describe('school viewing and own-student assignment routes stay open', () => {
     expect(screen.getByText('page:assignment-view')).toBeInTheDocument();
   });
 });
+
+describe('EMR patient management', () => {
+  it.each([roles.schoolAdminOwning, roles.superAdmin])('keeps the old bookmark and opens the EMR directory for $role', async (profile) => {
+    await visit('/admin/patients', profile);
+    expect(window.location.pathname).toBe('/ehr/patients');
+    expect(screen.getByText('page:admin-patients')).toBeInTheDocument();
+  });
+  it.each([roles.student, roles.testUser])('denies patient administration to $role even with a direct link', async (profile) => {
+    await visit('/ehr/patients', profile);
+    expect(screen.queryByText('page:admin-patients')).toBeNull();
+    expect(window.location.pathname).toBe('/dashboard');
+  });
+});

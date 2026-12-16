@@ -120,3 +120,9 @@ For isolated SQL tests, apply the fixture in supabase/tests/fixtures/school-life
 ## School roster imports
 
 The selected school and enabled program govern the upload. The Students workbook contains a campus ID and program check, school and program defaults and specialty choices. For overlapping school names the picker shows the campus slug and the template fills it in. CSV retains the original columns and fills in the school slug even in a single-school view. Resolve ambiguous names before upload. Account creation requires the matching server handler in bulk-create-users and its shared import module. Release that handler before enabling the new upload UI. The template, local validation and roster preview never create accounts.
+
+## EMR patient management
+
+Admins open Charts and Add Patient from the EMR. The legacy Patients URL still routes into the workspace. Creation defaults to Full Code for new simulated patients. Existing charts retain their recorded values. Weight reads use the same patient, room and attempt as Vitals.
+
+Migration `20261216001000_simulation_patient_deletion.sql` adds an eligibility check and an atomic soft deletion for Super Admins. A confirmation is bound to the patient, school and current links. Changed links require a new review. Protected histories cannot be deleted. A trigger prevents linking a room to an archived patient. Deploy the migration before enabling the new delete action. This migration does not populate blank values or change school access.

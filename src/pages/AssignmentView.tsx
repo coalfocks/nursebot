@@ -18,6 +18,7 @@ import { isAssignmentWindowOpen } from '../lib/assignmentWindow';
 import { CasePatientBanner } from '../components/CasePatientBanner';
 import { isCompactViewport, useVisualViewportHeight } from '../hooks/useVisualViewportHeight';
 import type { Patient } from '../features/emr/lib/types';
+import { useResolvedPatientWeight } from '../hooks/useResolvedPatientWeight';
 
 type Assignment = Database['public']['Tables']['student_room_assignments']['Row'] & {
   room: Database['public']['Tables']['rooms']['Row'];
@@ -60,6 +61,12 @@ function AttemptView({ assignmentId, ownerId }: { assignmentId: string; ownerId:
   const [retryingFeedback, setRetryingFeedback] = useState(false);
   const [casePatient, setCasePatient] = useState<Patient | null>(null);
   const compactViewport = isCompactViewport(useVisualViewportHeight());
+  // AttemptView remounts on either account or attempt change. Match the Vitals scope.
+  const { weight: casePatientWeight, retry: retryCasePatientWeight } = useResolvedPatientWeight(
+    assignment?.id === assignmentId ? casePatient : null,
+    assignment?.id,
+    assignment?.room?.id ?? null,
+  );
 
   const request = useRef(0);
   const [checking, setChecking] = useState(false);
@@ -278,6 +285,8 @@ function AttemptView({ assignmentId, ownerId }: { assignmentId: string; ownerId:
         statusBadge={getStatusBadge(assignment.status)}
         caseContext={reviewedRoom ? caseContext : undefined}
         patient={casePatient}
+        weight={casePatientWeight}
+        onRetryWeight={retryCasePatientWeight}
         compact={compactViewport}
         onBack={() => navigate('/assignments')}
       />
