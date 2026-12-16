@@ -97,13 +97,32 @@ function isStatementTimeout(error: unknown) {
 
 type PageBudget = { limit: number; retried: boolean };
 
-async function fetchOnce(client: AnalyticsFetchClient, { schoolId, includeTest, signal, onPage }: AnalyticsFetchOptions, withCaseStart: boolean, withTags: boolean, budget: PageBudget) {
-  const byId = new Map<string, RawAnalyticsRecord>();
+type CohortRow = Pick<RawAnalyticsRecord, 'id' | 'school_id' | 'is_sandbox' | 'created_at' | 'student_id' |
+  'status' | 'feedback_status' | 'communication_score' | 'mdm_score' | 'grade'> & {
+    student: { id: string; role: string | null } | null;
+  };
+type PageRow = CohortRow & Partial<Pick<RawAnalyticsRecord, 'room' | 'room_id' | 'school'>>;
+
+// Admin Home needs the same complete, authorized attempt set without retrieving
+// the full case, feedback text, clinical labels or student names on every visit.
+export async function fetchCohortAttempts(client: AnalyticsFetchClient, schoolId: string | null, signal: AbortSignal) {
+  const columns = 'id,school_id,is_sandbox,created_at,student_id,status,feedback_status,communication_score,mdm_score,grade,student:student_id(id,role)';
+  const budget = { limit: ANALYTICS_PAGE_SIZE, retried: false };
+  const options = { schoolId, includeTest: false, signal };
+  for (let pass = 1; ; pass++) {
+    const { rows, expected } = await fetchOnce<CohortRow>(client, options, false, false, budget, columns);
+    if (rows.length === expected) return rows.filter(row => row.student?.role !== 'test_user');
+    if (pass === 2) throw new AnalyticsIncompleteError(rows.length, expected);
+  }
+}
+
+async function fetchOnce<T extends PageRow = RawAnalyticsRecord>(client: AnalyticsFetchClient, { schoolId, includeTest, signal, onPage }: AnalyticsFetchOptions, withCaseStart: boolean, withTags: boolean, budget: PageBudget, columns = buildAnalyticsSelect(withCaseStart, withTags)) {
+  const byId = new Map<string, T>();
   let expected: number | null = null;
-  let cursor: RawAnalyticsRecord | null = null;
+  let cursor: T | null = null;
   while (true) {
     signal?.throwIfAborted();
-    let query = client.from('student_room_assignments').select(buildAnalyticsSelect(withCaseStart, withTags), cursor ? undefined : { count: 'exact' });
+    let query = client.from('student_room_assignments').select(columns, cursor ? undefined : { count: 'exact' });
     if (!includeTest) query = query.eq('is_sandbox', false);
     if (schoolId) query = query.eq('school_id', schoolId);
     if (cursor) query = query.or(keysetAfter(cursor));
@@ -128,7 +147,7 @@ async function fetchOnce(client: AnalyticsFetchClient, { schoolId, includeTest, 
       if (typeof result.count !== 'number') throw new AnalyticsIncompleteError(0, null);
       expected = result.count;
     }
-    const page = (result.data ?? []) as RawAnalyticsRecord[];
+    const page = (result.data ?? []) as T[];
     // Never calculate a report from a mixed or incorrectly joined response.
     // A shared room can have another owning school. Check the assignment's school instead.
     for (const row of page) {

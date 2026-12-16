@@ -1,37 +1,34 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Loader2, FileText, GraduationCap, School, TrendingUp, Users } from 'lucide-react';
 import AdminLayout from '../components/admin/AdminLayout';
 import { useAuthStore } from '../stores/authStore';
 import { supabase } from '../lib/supabase';
 import StudentDashboard from './StudentDashboard';
 import TestRooms from './TestRooms';
-import type { Database } from '../lib/database.types';
+import { fetchCohortAttempts, type AnalyticsFetchClient } from '../lib/analyticsFetch';
+import { ANALYTICS_PATH, DEFAULT_ANALYTICS_SCOPE, serializeAnalyticsScope } from '../lib/analyticsScope';
 import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
 import { hasAdminAccess, isSuperAdmin, isTestUser } from '../lib/roles';
-import { computeCohortMetrics, type AnalyticsAssignment, type CohortMetrics } from '../lib/analyticsMetrics';
-
-type AssignmentRow = Database['public']['Tables']['student_room_assignments']['Row'];
+import { computeCohortMetrics, isAssessed, type CohortMetrics } from '../lib/analyticsMetrics';
 
 type DashboardStats = {
   studentCount: number;
-  assignmentCount: number;
-  completedAssignments: number;
   activeRoomCount: number;
   adminCount: number;
   averageScore: number | null;
   cohortMetrics: CohortMetrics;
 };
 
-const initialStats: DashboardStats = {
-  studentCount: 0,
-  assignmentCount: 0,
-  completedAssignments: 0,
-  activeRoomCount: 0,
-  adminCount: 0,
-  averageScore: null,
-  cohortMetrics: computeCohortMetrics([], 0),
-};
+type DashboardResult = { key: string } & (
+  { stats: DashboardStats; error?: never } | { error: string; stats?: never }
+);
+
+function verifiedCount(result: { count: number | null; error: unknown }) {
+  if (result.error) throw result.error;
+  if (result.count == null) throw new Error('Dashboard totals could not be verified. Please retry.');
+  return result.count;
+}
 
 const formatDayPartGreeting = () => {
   const hour = new Date().getHours();
@@ -43,192 +40,74 @@ const formatDayPartGreeting = () => {
 export default function AdminDashboard() {
   const navigate = useNavigate();
   const { user, profile, activeSchoolId } = useAuthStore();
-  const [stats, setStats] = useState<DashboardStats>(initialStats);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const hasAdmin = hasAdminAccess(profile);
   const isTester = isTestUser(profile);
-  const scopedSchoolId = isSuperAdmin(profile) ? activeSchoolId : profile?.school_id ?? null;
+  const superAdmin = isSuperAdmin(profile);
+  const scopedSchoolId = superAdmin ? activeSchoolId : profile?.school_id ?? null;
+  const [revision, reload] = useState(0);
+  const [result, setResult] = useState<DashboardResult | null>(null);
+  const userId = user?.id;
+  const key = JSON.stringify([userId, profile?.role, scopedSchoolId, revision]);
+  const current = result?.key === key ? result : null;
+  const stats = current?.stats;
+  const error = current?.error;
 
   useEffect(() => {
-    if (!user || !hasAdmin) {
+    if (!userId || !hasAdmin) return;
+    if (!superAdmin && !scopedSchoolId) {
+      setResult({ key, error: 'Your account needs a school before you can view this dashboard.' });
       return;
     }
 
-    let isMounted = true;
-
+    const controller = new AbortController();
+    const { signal } = controller;
     const loadDashboard = async () => {
-      setLoading(true);
-      setError(null);
       try {
-        let studentQuery = supabase
-          .from('profiles')
-          .select('id', { count: 'exact', head: true })
-          .eq('role', 'student');
-        if (scopedSchoolId) {
-          studentQuery = studentQuery.eq('school_id', scopedSchoolId);
-        }
-
-        let adminQuery = supabase
-          .from('profiles')
-          .select('id', { count: 'exact', head: true })
-          .in('role', ['school_admin', 'super_admin']);
-        if (scopedSchoolId) {
-          adminQuery = adminQuery.eq('school_id', scopedSchoolId);
-        }
-
-        const loadAssignmentRows = async () => {
-          const rows: Array<Pick<AssignmentRow, 'status' | 'feedback_status' | 'student_id' | 'communication_score' | 'mdm_score' | 'grade' | 'nurse_feedback'>> = [];
-          const pageSize = 1000;
-          let from = 0;
-
-          while (true) {
-            let query = supabase
-              .from('student_room_assignments')
-              .select('status, feedback_status, student_id, communication_score, mdm_score, grade, nurse_feedback')
-              .eq('is_sandbox', false)
-              .range(from, from + pageSize - 1);
-            if (scopedSchoolId) {
-              query = query.eq('school_id', scopedSchoolId);
-            }
-
-            const { data, error: queryError } = await query;
-            if (queryError) throw queryError;
-            const page = (data ?? []) as typeof rows;
-            rows.push(...page);
-            if (page.length < pageSize) break;
-            from += pageSize;
-          }
-
-          return rows;
-        };
-
-        const buildAssignmentCountQuery = () => {
-          let query = supabase
-            .from('student_room_assignments')
-            .select('id', { count: 'exact', head: true })
-            .eq('is_sandbox', false)
-            .neq('status', 'cancelled');
+        const countProfiles = (roles: string[]) => {
+          let query = supabase.from('profiles').select('id', { count: 'exact', head: true }).in('role', roles);
           if (scopedSchoolId) query = query.eq('school_id', scopedSchoolId);
-          return query;
+          return query.abortSignal(signal);
         };
-
-        const buildCompletedCountQuery = () => {
-          let query = supabase
-            .from('student_room_assignments')
-            .select('id', { count: 'exact', head: true })
-            .eq('is_sandbox', false)
-            .eq('status', 'completed');
-          if (scopedSchoolId) query = query.eq('school_id', scopedSchoolId);
-          return query;
-        };
-
-        const buildAssessedCountQuery = () => {
-          let query = supabase
-            .from('student_room_assignments')
-            .select('id', { count: 'exact', head: true })
-            .eq('is_sandbox', false)
-            .eq('status', 'completed')
-            .eq('feedback_status', 'completed');
-          if (scopedSchoolId) query = query.eq('school_id', scopedSchoolId);
-          return query;
-        };
-
-        let roomsQuery = supabase
-          .from('rooms')
-          .select('id', { count: 'exact', head: true })
-          .eq('is_active', true);
+        let rooms = supabase.from('rooms').select('id', { count: 'exact', head: true }).eq('is_active', true);
         if (scopedSchoolId) {
-          // Include rooms available to all schools (empty array)
-          roomsQuery = roomsQuery.or(`school_id.eq.${scopedSchoolId},available_school_ids.cs.{${scopedSchoolId}},available_school_ids.cs.{}`);
+          rooms = rooms.or(`school_id.eq.${scopedSchoolId},available_school_ids.cs.{${scopedSchoolId}},available_school_ids.eq.{}`);
         }
-
-        const [
-          studentResult,
-          adminResult,
-          assignmentRows,
-          assignmentCountResult,
-          completedCountResult,
-          assessedCountResult,
-          roomsResult,
-        ] = await Promise.all([
-          studentQuery,
-          adminQuery,
-          loadAssignmentRows(),
-          buildAssignmentCountQuery(),
-          buildCompletedCountQuery(),
-          buildAssessedCountQuery(),
-          roomsQuery,
+        const [students, admins, roomCount, rows] = await Promise.all([
+          countProfiles(['student']),
+          countProfiles(['school_admin', 'super_admin']),
+          rooms.abortSignal(signal),
+          fetchCohortAttempts(supabase as unknown as AnalyticsFetchClient, scopedSchoolId, signal),
         ]);
+        if (signal.aborted) return;
 
-        if (!isMounted) return;
-
-        if (studentResult.error) throw studentResult.error;
-        if (adminResult.error) throw adminResult.error;
-        if (assignmentCountResult.error) throw assignmentCountResult.error;
-        if (completedCountResult.error) throw completedCountResult.error;
-        if (assessedCountResult.error) throw assessedCountResult.error;
-        if (roomsResult.error) throw roomsResult.error;
-
-        const cohortAssignments: AnalyticsAssignment[] = assignmentRows.map((row) => ({
-          status: row.status,
-          feedbackStatus: row.feedback_status,
-          studentId: row.student_id,
-          communicationScore: row.communication_score,
-          mdmScore: row.mdm_score,
-          overallScore: row.grade,
+        const assignments = rows.map(row => ({
+          id: row.id, status: row.status, feedbackStatus: row.feedback_status,
+          studentId: row.student_id, communicationScore: row.communication_score,
+          mdmScore: row.mdm_score, overallScore: row.grade,
         }));
-        const computedCohortMetrics = computeCohortMetrics(cohortAssignments, studentResult.count ?? 0);
-        const eligibleAssignments = assignmentCountResult.count ?? computedCohortMetrics.eligibleAssignments;
-        const completedAssignments = completedCountResult.count ?? computedCohortMetrics.completedAssignments;
-        const assessedAssignments = assessedCountResult.count ?? computedCohortMetrics.assessedAssignments;
-        const cohortMetrics = {
-          ...computedCohortMetrics,
-          eligibleAssignments,
-          completedAssignments,
-          assessedAssignments,
-          completionRate: eligibleAssignments > 0 ? Number(((completedAssignments / eligibleAssignments) * 100).toFixed(1)) : null,
-          assessmentCoverageRate: completedAssignments > 0 ? Number(((assessedAssignments / completedAssignments) * 100).toFixed(1)) : null,
-        };
-        const scoreValues = assignmentRows
-          .filter((row) => row.status === 'completed' && row.feedback_status === 'completed')
-          .flatMap((row) => [row.communication_score, row.mdm_score])
-          .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
-
-        const averageScore = scoreValues.length
-          ? Number((scoreValues.reduce((sum, value) => sum + value, 0) / scoreValues.length).toFixed(1))
+        const learners = new Set(assignments.map(row => row.studentId).filter(Boolean));
+        const cohortMetrics = computeCohortMetrics(assignments, learners.size);
+        const scores = assignments.filter(isAssessed)
+          .flatMap(row => [row.communicationScore, row.mdmScore])
+          .filter((value): value is number => Number.isFinite(value));
+        const averageScore = scores.length
+          ? Number((scores.reduce((sum, value) => sum + value, 0) / scores.length).toFixed(1))
           : null;
-
-        setStats({
-          studentCount: studentResult.count ?? 0,
-          adminCount: adminResult.count ?? 0,
-          assignmentCount: assignmentCountResult.count ?? 0,
-          completedAssignments: completedCountResult.count ?? 0,
-          activeRoomCount: roomsResult.count ?? 0,
+        setResult({ key, stats: {
+          studentCount: verifiedCount(students),
+          adminCount: verifiedCount(admins),
+          activeRoomCount: verifiedCount(roomCount),
           averageScore,
           cohortMetrics,
-        });
-
+        } });
       } catch (err) {
-        console.error('Failed to load admin dashboard', err);
-        if (err instanceof Error) {
-          setError(err.message);
-        } else {
-          setError('Unable to load dashboard data.');
-        }
-      } finally {
-        if (isMounted) {
-          setLoading(false);
-        }
+        if (signal.aborted) return;
+        setResult({ key, error: err instanceof Error && err.message ? err.message : 'Unable to load dashboard data.' });
       }
     };
-
     void loadDashboard();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [user, hasAdmin, scopedSchoolId]);
+    return () => controller.abort();
+  }, [userId, hasAdmin, superAdmin, scopedSchoolId, key]);
 
   const firstName = useMemo(() => {
     if (!profile?.full_name) return 'there';
@@ -236,10 +115,10 @@ export default function AdminDashboard() {
     return first || 'there';
   }, [profile?.full_name]);
 
-  const outstandingAssignments = useMemo(() => {
-    const { assignmentCount, completedAssignments } = stats;
-    return Math.max(assignmentCount - completedAssignments, 0);
-  }, [stats]);
+  const params = serializeAnalyticsScope(
+    { ...DEFAULT_ANALYTICS_SCOPE, focus: 'waiting' }, superAdmin ? scopedSchoolId ?? 'all' : null,
+  );
+  const metrics = stats?.cohortMetrics;
 
   if (!hasAdmin) {
     return isTester ? <TestRooms /> : <StudentDashboard />;
@@ -256,27 +135,29 @@ export default function AdminDashboard() {
               {formatDayPartGreeting()}, {firstName}.
             </h2>
               <p className="mt-2 max-w-2xl text-sm text-slate-600">
-                Keep tabs on student assignments, review automated feedback, and ensure every simulated room stays ready for practice.
+                All dates · Test and sandbox attempts excluded
               </p>
-              <div className="mt-4 flex flex-wrap items-center gap-4 text-sm text-slate-600">
-                <div>Active assignments requiring review: <span className="font-semibold text-slate-900">{outstandingAssignments}</span></div>
-                <div className="hidden sm:inline-block h-4 w-px bg-slate-200" aria-hidden="true" />
-                <div>Total active rooms: <span className="font-semibold text-slate-900">{stats.activeRoomCount}</span></div>
-              </div>
+              {metrics && (
+                <div className="mt-4 flex flex-wrap items-center gap-4 text-sm">
+                  <span>Unfinished assignments <strong>{metrics.eligibleAssignments - metrics.completedAssignments}</strong></span>
+                  <Link className="font-semibold text-blue-700 underline" to={`${ANALYTICS_PATH}?${params}`}>
+                    Review outstanding feedback ({metrics.completedAssignments - metrics.assessedAssignments})
+                  </Link>
+                </div>
+              )}
             </section>
           </div>
           <SchoolScopeSelector className="w-full sm:w-60" label="Viewing" />
         </div>
 
-            {error && (
-              <div className="mt-6 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-                {error}
+            {error ? (
+              <div role="alert" className="mt-6 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                <p>{error}</p>
+                <button type="button" onClick={() => reload(value => value + 1)} className="mt-2 font-semibold underline">Retry dashboard</button>
               </div>
-            )}
-
-            {loading ? (
-              <div className="flex h-[50vh] items-center justify-center">
-                <Loader2 className="h-8 w-8 animate-spin text-blue-600" />
+            ) : !stats ? (
+              <div role="status" className="flex h-[50vh] items-center justify-center gap-2">
+                <Loader2 aria-hidden="true" className="h-6 w-6 animate-spin text-blue-600" /> Loading dashboard…
               </div>
             ) : (
               <div className="mt-6 space-y-6">
@@ -284,13 +165,13 @@ export default function AdminDashboard() {
                   {[{
                     title: 'Total Students',
                     value: stats.studentCount,
-                    description: 'Non-admin profiles',
+                    description: 'Students on the roster',
                     icon: GraduationCap,
                     accent: 'bg-blue-100 text-blue-600',
                   }, {
                     title: 'Case Assignments',
-                    value: stats.assignmentCount,
-                    description: `${stats.completedAssignments} completed`,
+                    value: stats.cohortMetrics.eligibleAssignments,
+                    description: `${stats.cohortMetrics.completedAssignments} completed`,
                     icon: FileText,
                     accent: 'bg-emerald-100 text-emerald-600',
                   }, {
@@ -302,7 +183,7 @@ export default function AdminDashboard() {
                   }, {
                     title: 'Active Rooms',
                     value: stats.activeRoomCount,
-                    description: 'Rooms available to assign',
+                    description: 'Active rooms in this scope',
                     icon: School,
                     accent: 'bg-amber-100 text-amber-600',
                   }, {
@@ -332,10 +213,10 @@ export default function AdminDashboard() {
                     <div>
                       <h3 className="text-lg font-semibold text-slate-900">Cohort analytics</h3>
                       <p className="text-sm text-slate-500">
-                        Scoped to the selected school. Counts use metric contract {stats.cohortMetrics.metricVersion}.
+                        Participation counts learners who started a case among those with attempts in this scope.
                       </p>
                     </div>
-                    <p className="text-xs text-slate-500">Score source: recorded assignment feedback</p>
+                    <p className="text-xs text-slate-500">Scores from saved feedback</p>
                   </div>
                   <div className="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                     {[
@@ -355,9 +236,9 @@ export default function AdminDashboard() {
                         detail: `${stats.cohortMetrics.participatingLearners}/${stats.cohortMetrics.eligibleLearners} learners`,
                       },
                       {
-                        label: 'Pending reviews',
-                        value: stats.cohortMetrics.pendingReviews,
-                        detail: 'Completed opportunities awaiting feedback review',
+                        label: 'Feedback outstanding',
+                        value: stats.cohortMetrics.completedAssignments - stats.cohortMetrics.assessedAssignments,
+                        detail: 'Completed attempts without saved feedback',
                         raw: true,
                       },
                     ].map((metric) => (
@@ -382,8 +263,8 @@ export default function AdminDashboard() {
                         description: 'Distribute scenarios to students or cohorts',
                         action: () => navigate('/admin/assignments'),
                       }, {
-                        title: 'Manage rooms',
-                        description: 'Update case details and upload new PDFs',
+                        title: superAdmin ? 'Manage rooms' : 'View rooms',
+                        description: superAdmin ? 'Edit teaching cases and room availability' : 'Browse cases available to your school',
                         action: () => navigate('/admin/rooms'),
                       }, {
                         title: 'Update profile',
