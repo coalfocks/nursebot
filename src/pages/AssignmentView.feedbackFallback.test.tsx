@@ -63,7 +63,7 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
     ownRow = { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: '2026-12-12T10:00:20Z' }; // saved, but realtime stays silent
     await advance(6000 + 12000);
     expect(screen.queryByText('Processing feedback...')).toBeNull();
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
   });
   it('also handles "Generating feedback…" (pending) and a failed result as terminal', async () => {
     ownRow = { ...base(), feedback_status: 'pending' };
@@ -84,7 +84,7 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
     await mount(); await advance(3000);
     const before = calls.filter((c) => c.op === 'maybeSingle').length;
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), feedback_status: 'completed', communication_score: 5, mdm_score: 5, updated_at: '2026-12-12T10:00:05Z' } })));
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
     await advance(5 * 60 * 1000); expect(calls.filter((c) => c.op === 'maybeSingle').length).toBe(before);
   });
   it('does not poll for a case that is not completed or whose feedback is already done', async () => {
@@ -97,34 +97,34 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
     act(() => setVisibility('hidden')); ownRow = { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 4, updated_at: '2026-12-12T10:01:00Z' };
     await advance(10 * 60 * 1000); expect(n()).toBe(1); expect(screen.getByText('Processing feedback...')).toBeTruthy();
     act(() => setVisibility('visible')); await advance(0);
-    expect(n()).toBe(2); expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(n()).toBe(2); expect(screen.getByText('Feedback ready')).toBeTruthy();
   });
   it('a delayed realtime "processing" event older than the saved result does not bring the spinner back', async () => {
     await mount();
     ownRow = { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: '2026-12-12T13:00:20Z' };
     await advance(3000);                                           // the fallback read shows the result
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), feedback_status: 'processing', communication_score: null, mdm_score: null, updated_at: '2026-12-12T13:00:10Z' } })));
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy(); expect(screen.queryByText('Processing feedback...')).toBeNull();
+    expect(screen.getByText('Feedback ready')).toBeTruthy(); expect(screen.queryByText('Processing feedback...')).toBeNull();
   });
   it('ignores realtime events for another attempt or another owner, and one without a timestamp, once a result shows', async () => {
     await mount();
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: '2026-12-12T10:05:00Z' } })));
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), id: 'as-OTHER', feedback_status: 'processing', updated_at: '2026-12-12T10:09:00Z' } })));
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), student_id: 'u2', feedback_status: 'processing', updated_at: '2026-12-12T10:09:00Z' } })));
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), feedback_status: 'processing', updated_at: null } })));
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy(); expect(screen.queryByText('Processing feedback...')).toBeNull();
+    expect(screen.getByText('Feedback ready')).toBeTruthy(); expect(screen.queryByText('Processing feedback...')).toBeNull();
   });
   it('still shows a genuinely newer retry that arrives after a saved result', async () => {
     await mount();
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: '2026-12-12T13:00:20Z' } })));
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), feedback_status: 'processing', communication_score: null, mdm_score: null, updated_at: '2026-12-12T13:05:00Z' } })));
     expect(screen.getByText('Processing feedback...')).toBeTruthy();          // retry in progress: the spinner is right
     ownRow = { ...base(), feedback_status: 'completed', communication_score: 5, mdm_score: 4, updated_at: '2026-12-12T13:05:40Z' };
     await advance(3000 + 6000 + 12000);                                        // and the fallback then picks up the retry's result
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
   });
   it('a read that returns the same attempt marked in progress changes nothing: the badge stays Completed and the feedback panel stays', async () => {
     await mount();
@@ -134,7 +134,7 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
     expect(screen.getByTestId('status-badge').textContent).toMatch(/Completed/); expect(screen.getByTestId('status-badge').textContent).not.toMatch(/In Progress/);
     expect(screen.getByText('Processing feedback...')).toBeTruthy();         // the sidebar is still there
     ownRow = { ...base(), status: 'completed', feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: '2026-12-12T10:31:00Z' };
-    await advance(12000); expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();   // and a proper result still gets through
+    await advance(12000); expect(screen.getByText('Feedback ready')).toBeTruthy();   // and a proper result still gets through
   });
   it('a read row with no owner id is dropped', async () => {
     await mount();
@@ -152,7 +152,7 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
     const n = () => calls.filter((c) => c.op === 'maybeSingle').length; expect(n()).toBe(1);
     ownRow = { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 3, updated_at: '2026-12-12T10:01:00Z' };
     await advance(2000); act(() => { window.dispatchEvent(new Event('online')); }); await advance(0);
-    expect(n()).toBe(2); expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(n()).toBe(2); expect(screen.getByText('Feedback ready')).toBeTruthy();
   });
   it('a read that returns a row for another owner is dropped before it reaches the page', async () => {
     await mount();
@@ -163,9 +163,9 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
   it('ignores a stale read that arrives after the result is already showing', async () => {
     await mount();
     act(() => channelHandlers.forEach((h) => h({ new: { ...base(), feedback_status: 'completed', communication_score: 5, mdm_score: 5, updated_at: '2026-12-12T10:05:00Z' } })));
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
     ownRow = { ...base(), feedback_status: 'processing', updated_at: '2026-12-12T10:04:00Z' }; // an older snapshot
     await advance(10 * 60 * 1000);
-    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy(); expect(screen.queryByText('Processing feedback...')).toBeNull();
+    expect(screen.getByText('Feedback ready')).toBeTruthy(); expect(screen.queryByText('Processing feedback...')).toBeNull();
   });
 });

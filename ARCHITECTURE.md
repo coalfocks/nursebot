@@ -89,3 +89,9 @@
 - Front-end env: `.env.local` (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, etc.).
 - Edge Functions: `OPENAI_API_KEY` required; set via `supabase secrets set`.
 - Service scripts: `SUPABASE_SERVICE_ROLE_KEY` as needed.
+
+### Clinical tags
+
+Migration `20261216004000_room_clinical_tags.sql` adds optional, room-level metadata. It starts empty. Only Super Admin can save or clear tags through `save_room_clinical_tags`. The function checks the previous labels to prevent a stale edit. School admins can read and filter tags for the rooms available to their school, including shared rooms. The directory keeps its existing school filter if the optional relation is unavailable.
+
+Learners can retrieve tags only for their own completed assignments through `get_completed_assignment_clinical_tags`. The review and print views display current room labels when graded feedback is available. A tag change does not rewrite saved feedback, scores, or prompts. Active and bedside sessions do not show tags.

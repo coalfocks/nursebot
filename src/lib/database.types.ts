@@ -1862,6 +1862,20 @@ export type Database = {
           },
         ]
       }
+      room_clinical_tags: {
+        Row: { room_id: number; labels: string[] }
+        Insert: { room_id: number; labels: string[] }
+        Update: { room_id?: number; labels?: string[] }
+        Relationships: [
+          {
+            foreignKeyName: "room_clinical_tags_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: true
+            referencedRelation: "rooms"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       rooms: {
         Row: {
           available_school_ids: string[] | null
@@ -2305,6 +2319,11 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      get_completed_assignment_clinical_tags: { Args: { p_assignment_id: string }; Returns: string[] }
+      save_room_clinical_tags: {
+        Args: { p_room_id: number; p_labels: string[]; p_expected_labels: string[] }
+        Returns: string[]
+      }
       auto_complete_assignments: { Args: never; Returns: undefined }
     }
     Enums: {

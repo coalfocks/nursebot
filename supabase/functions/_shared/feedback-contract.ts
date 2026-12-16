@@ -1,5 +1,6 @@
 export const FEEDBACK_RUBRIC_VERSION = 'feedback-v6-althea-2026-11-13';
 export const CASE_KEY_VERSION = 'case-key-v2';
+export const FOCUSED_CASE_KEY_VERSION = 'case-key-v3-focused-goals';
 export const ASSESSMENT_VERSION = 'assessment-v5-althea-2026-11-13';
 
 export type SafetyLevel = 'none' | 'concern' | 'critical';

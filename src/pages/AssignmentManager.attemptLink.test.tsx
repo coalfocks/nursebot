@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   byId: null as Record<string, unknown> | null,
   calls: [] as Array<[string, ...unknown[]]>,
   rpc: vi.fn(),
+  returnGaps: [] as unknown,
   failRead: false,
   manifestId: 'synthetic-attempt-7',
   auth: { user: { id: 'synthetic-admin' }, profile: { id: 'synthetic-admin', role: 'school_admin', school_id: 'synthetic-school' }, activeSchoolId: null, setActiveSchoolId: vi.fn() },
@@ -19,14 +20,14 @@ vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { ch
 vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => <span>Synthetic Training School</span> }));
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => mocks.auth }));
 vi.mock('../lib/supabase', () => ({ supabase: {
-  rpc: (...args: unknown[]) => { mocks.rpc(...args); if (args[0] === 'list_class_assignable_rooms') return Promise.resolve({ data: [], error: null }); return Promise.resolve({ data: { manifest_version: 1, assignment_id: mocks.manifestId, generated_at: '2026-10-03T10:30:00Z', events: mocks.events, gaps: [] }, error: null }); },
+  rpc: (...args: unknown[]) => { mocks.rpc(...args); if (args[0] === 'list_class_assignable_rooms') return Promise.resolve({ data: [], error: null }); return Promise.resolve({ data: { manifest_version: 1, assignment_id: mocks.manifestId, generated_at: '2026-10-03T10:30:00Z', events: mocks.events, gaps: mocks.returnGaps }, error: null }); },
   functions: { invoke: vi.fn() },
   from: (table: string) => {
     const query: Record<string, unknown> = {};
     const chain = (name: string) => (...args: unknown[]) => { mocks.calls.push([`${table}.${name}`, ...args]); return query; };
     ['select', 'eq', 'order', 'or', 'in', 'range', 'neq', 'is', 'limit'].forEach((name) => { query[name] = chain(name); });
     query.maybeSingle = () => { mocks.calls.push([`${table}.maybeSingle`]); if (mocks.failRead) return Promise.reject(new Error('Synthetic read error')); return Promise.resolve({ data: mocks.byId, error: null }); };
-    query.then = (resolve: (value: unknown) => unknown) => Promise.resolve({ data: table === 'student_room_assignments' ? mocks.listed : [], error: null }).then(resolve);
+    query.then = (resolve: (value: unknown) => unknown) => Promise.resolve({ data: table === 'student_room_assignments' ? mocks.listed : [], count: table === 'student_room_assignments' ? mocks.listed.length : 0, error: null }).then(resolve);
     return query;
   },
 } }));
@@ -48,7 +49,7 @@ const returnTo = '/admin/analytics?case=2&learner=synthetic-learner-7&time=6m';
 
 const requests = (name: string) => mocks.rpc.mock.calls.filter(([rpc]) => rpc === name);
 
-beforeEach(() => { mocks.failRead = false; mocks.manifestId = 'synthetic-attempt-7'; mocks.events = []; mocks.listed = [attempt('synthetic-attempt-7'), attempt('synthetic-attempt-8')]; mocks.byId = null; mocks.calls = []; mocks.rpc.mockReset(); });
+beforeEach(() => { mocks.returnGaps = []; mocks.failRead = false; mocks.manifestId = 'synthetic-attempt-7'; mocks.events = []; mocks.listed = [attempt('synthetic-attempt-7'), attempt('synthetic-attempt-8')]; mocks.byId = null; mocks.calls = []; mocks.rpc.mockReset(); });
 
 describe('Analytics evidence deep link into the admin review flow', () => {
   it('opens the evidence timeline for the exact attempt and returns to Analytics with the same scope', async () => {
@@ -182,3 +183,30 @@ describe('Matching the selected Analytics row', () => {
     expect(await screen.findByRole('dialog', { name: 'Review feedback' })).toBeVisible();
   });
 });
+
+describe('Shared teaching cases and linked review integrity',()=>{
+ it.each(['learner','room'])('rejects a joined %s that cannot belong to the linked attempt',async mismatch=>{
+  const row=attempt('archived')
+  if(mismatch==='room')row.room.id=104
+  else row.student.id='another-learner'
+  mocks.byId=row
+  renderAt(buildAttemptReviewPath('archived','feedback',returnTo))
+  await waitFor(()=>expect(screen.queryByRole('dialog') || screen.queryByRole('alert')).not.toBeNull())
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.getByRole('alert')).toHaveTextContent(/not available/)
+ })
+ it('permits an authorized assignment to a shared teaching case owned by another school',async()=>{
+  const row=attempt('shared')
+  row.room.school_id='shared-teaching-owner'
+  mocks.byId=row
+  renderAt(buildAttemptReviewPath('shared','feedback',returnTo))
+  expect(await screen.findByRole('dialog',{name:'Review feedback'})).toBeVisible()
+ })
+ it('incomplete capture metadata does not allow exporting a misleading timeline',async()=>{
+  mocks.returnGaps=[42]
+  renderAt(buildAttemptReviewPath('synthetic-attempt-7','evidence',returnTo))
+  const modal=await screen.findByRole('dialog',{name:/Assignment timeline/})
+  expect(await within(modal).findByRole('alert')).toHaveTextContent(/incomplete/)
+  expect(within(modal).queryByText('Export timeline')).toBeNull()
+ })
+})

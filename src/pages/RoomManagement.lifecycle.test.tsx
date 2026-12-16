@@ -10,6 +10,7 @@ const fixture = vi.hoisted(() => ({
     profile: { role: 'super_admin', school_id: null as string | null },
     activeSchoolId: null,
   },
+  tagsUnavailable: false,
   rpc: vi.fn(),
   writes: vi.fn(),
   openAssignments: { count: 0 as number | null, error: null as unknown },
@@ -27,24 +28,30 @@ vi.mock('../lib/roomHelpers', () => ({
 
 vi.mock('../lib/supabase', () => {
   const rooms = [
-    { id: 40, room_number: 'QA-UNUSED', is_active: true, patients: [] },
+    { id: 40, room_number: 'QA-UNUSED', school_id: 'own-school', room_clinical_tags: { labels: ['Pulmonary'] }, is_active: true, patients: [] },
     { id: 41, room_number: 'QA-HISTORY', is_active: true, patient: { first_name: 'Synthetic', last_name: 'Patient' } },
     { id: 42, room_number: 'QA-PRACTICE', is_active: true, patients: [] },
   ];
   return {
     supabase: {
       from: (table: string) => {
+        let withTags = false;
         const record = (...call: unknown[]) => {
           if (table === 'student_room_assignments') fixture.assignmentQueries.push(call);
           return query;
         };
         const query = {
-          select: (...args: unknown[]) => record('select', ...args),
+          select: (...args: unknown[]) => {
+            withTags = String(args[0]).includes('room_clinical_tags');
+            return record('select', ...args);
+          },
           eq: (...args: unknown[]) => record('eq', ...args),
           is: () => query,
           order: () => query,
           or: (...args: unknown[]) => record('or', ...args),
-          then: (resolve: (result: unknown) => void) => resolve(table === 'student_room_assignments'
+          then: (resolve: (result: unknown) => void) => resolve(withTags && fixture.tagsUnavailable
+            ? { data: null, error: { code: 'PGRST200', message: 'room_clinical_tags is missing' } }
+            : table === 'student_room_assignments'
             ? { data: null, count: fixture.openAssignments.count, error: fixture.openAssignments.error }
             : { data: table === 'rooms' ? rooms : [], error: null }),
           delete: () => ({ eq: async () => { fixture.writes(table, 'delete'); return { error: null }; } }),
@@ -71,12 +78,51 @@ describe('admin room removal', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     fixture.auth.profile = { role: 'super_admin', school_id: null };
+    fixture.tagsUnavailable = false;
     fixture.rpc.mockReset();
     fixture.writes.mockReset();
     fixture.openAssignments = { count: 0, error: null };
     fixture.assignmentQueries = [];
     vi.stubGlobal('confirm', vi.fn(() => true));
     vi.stubGlobal('alert', vi.fn());
+  });
+
+  it('keeps school-scoped rooms usable when tag storage is missing, with no blank editor', async () => {
+    fixture.tagsUnavailable = true;
+    await openRooms();
+    expect(screen.getByText(/Clinical tags are unavailable/)).toBeVisible();
+    expect(screen.queryByRole('combobox', { name: 'Filter by clinical tag' })).toBeNull();
+    fireEvent.click(screen.getAllByTitle('Edit room')[0]);
+    expect(screen.queryByLabelText('Clinical tag')).toBeNull();
+    expect(fixture.rpc).not.toHaveBeenCalled();
+  });
+
+  it('filters the room list and saves tags without touching room prompts', async () => {
+    fixture.rpc.mockResolvedValueOnce({ data: ['Pulmonary', 'COPD'], error: null });
+    await openRooms();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Filter by clinical tag' }), { target: { value: 'pulmonary' } });
+    expect(screen.getByRole('heading', { name: 'Room QA-UNUSED' })).toBeVisible();
+    expect(screen.queryByRole('heading', { name: 'Room QA-HISTORY' })).toBeNull();
+    fireEvent.click(screen.getByTitle('Edit room'));
+    fireEvent.change(screen.getByLabelText('Clinical tag'), { target: { value: 'COPD' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add tag' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save tags' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Tags saved');
+    expect(fixture.rpc).toHaveBeenCalledExactlyOnceWith('save_room_clinical_tags', {
+      p_room_id: 40, p_labels: ['Pulmonary', 'COPD'], p_expected_labels: ['Pulmonary'],
+    });
+    expect(fixture.writes).not.toHaveBeenCalled();
+  });
+
+  it.each(['own-school', 'different-school'])('keeps the shared clinical tag read-only for school admin %s', async school => {
+    fixture.auth.profile = { role: 'school_admin', school_id: school };
+    await openRooms();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Filter by clinical tag' }), { target: { value: 'pulmonary' } });
+    expect(screen.getByRole('heading', { name: 'Room QA-UNUSED' })).toBeVisible();
+    expect(screen.queryByTitle('Edit room')).toBeNull();
+    expect(screen.queryByLabelText('Clinical tag')).toBeNull();
+    expect(fixture.rpc).not.toHaveBeenCalled();
+    expect(fixture.writes).not.toHaveBeenCalled();
   });
 
   it('permanently removes an unused room only through the room lifecycle command', async () => {

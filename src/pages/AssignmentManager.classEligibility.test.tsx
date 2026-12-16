@@ -53,7 +53,7 @@ vi.mock('../lib/supabase', () => ({ supabase: {
       if (table === 'rooms') data = mocks.rooms;
       if (table === 'schools') data = mocks.schools;
       if (table === 'student_room_assignments') data = selected === 'id' ? mocks.inserted.map((row) => ({ id: row.id })) : [];
-      return Promise.resolve({ data, error: null }).then(resolve);
+      return Promise.resolve({ data, count:Array.isArray(data)?data.length:0, error: null }).then(resolve);
     };
     return query;
   },
@@ -116,7 +116,7 @@ beforeEach(() => {
 const openAssign = async () => {
   render(<MemoryRouter><AssignmentManager /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: /Assign Cases/ }));
-  await screen.findByRole('heading', { name: 'Assign Case' });
+  await screen.findByRole('heading', { name: 'Assign Cases' });
 };
 const pickerRooms = () => screen.queryAllByRole('button', { name: /^Room / })
   .map((button) => (button.querySelector('.font-medium')?.textContent ?? '').replace(/^Room /, ''))
