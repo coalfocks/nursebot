@@ -58,6 +58,12 @@ begin
     raise exception 'commit_feedback_result: assignment % not found', p_assignment_id;
   end if;
 
+  -- A request may have started before an assignment was reopened. Check the
+  -- locked version before any progress, failure, history, or result write.
+  if cur.status is distinct from 'completed' then
+    return jsonb_build_object('committed', false, 'reason', 'not_completed', 'run_id', null);
+  end if;
+
   v_has_scores := cur.communication_score is not null or cur.mdm_score is not null or cur.grade is not null;
   v_has_saved := v_has_scores
     or cur.feedback_status = 'completed'

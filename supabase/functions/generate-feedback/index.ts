@@ -85,7 +85,10 @@ const commitFeedback = async (
   if (error) throw new Error(error.message);
   return data as CommitOutcome;
 };
-const keptResult = (outcome: CommitOutcome) => ({ runId: outcome.run_id, promptVersion: null, kept: true, reason: outcome.reason });
+const unfinished = () => ({ refusal: 'Feedback is available only after the assignment is complete.' });
+const declinedCommit = (outcome: CommitOutcome) => outcome.reason === 'not_completed'
+  ? unfinished()
+  : { runId: outcome.run_id, promptVersion: null, kept: true, reason: outcome.reason };
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
@@ -115,7 +118,7 @@ Deno.serve(async (req) => {
       callerAuthorized = true;
       const { data: assignment, error: assignmentError } = await client.from('student_room_assignments').select('*, room:room_id (*)').eq('id', assignmentId).single();
       if (assignmentError) throw assignmentError;
-      if (!isFeedbackEligibleStatus(assignment.status)) throw new Error('Cannot generate feedback for incomplete assignment');
+      if (!isFeedbackEligibleStatus(assignment.status)) return unfinished();
       if (wantsExplicit) {
         if (!(await mayRerunFor(caller, client, [{ student_id: assignment.student_id, school_id: assignment.school_id }]))) return { forbidden: 'Regrading or regenerating comments requires an authorized administrator.' };
         explicitRerun = true;
@@ -128,7 +131,10 @@ Deno.serve(async (req) => {
       }
       // The server owns the "run started" write, after caller authorization and never over a saved result
       // (the commit function re-checks under the row lock). The browser no longer writes pending or failed.
-      if (!commentsOnly && !hasSavedResult(assignment)) await commitFeedback(client, assignment.id, 'pending', null, {});
+      if (!commentsOnly && !hasSavedResult(assignment)) {
+        const started = await commitFeedback(client, assignment.id, 'pending', null, {});
+        if (!started.committed) return declinedCommit(started);
+      }
       const room = (assignment.room ?? {}) as Record<string, unknown>;
       const { data: canonicalManifest, error: manifestError } = await client.rpc('get_assignment_event_manifest', { p_assignment_id: assignmentId });
       if (manifestError) throw manifestError;
@@ -165,7 +171,7 @@ Deno.serve(async (req) => {
           { ...provenance, technical_incomplete: true, result },
           { feedback_status: 'completed', feedback_error: null, scoring_start_at: null, rubric_version: FEEDBACK_RUBRIC_VERSION, assessment_case_key_version: key.version || CASE_KEY_VERSION, assessment_version: ASSESSMENT_VERSION, source_event_ids: [], technical_incomplete: true, safety_result: null, feedback_debrief: result, nurse_feedback: result, communication_score: null, mdm_score: null, grade: null, feedback_generated_at: new Date().toISOString() },
           explicitRerun);
-        if (!incompleteOutcome.committed) return keptResult(incompleteOutcome);
+        if (!incompleteOutcome.committed) return declinedCommit(incompleteOutcome);
         return { runId: incompleteOutcome.run_id, promptVersion: null };
       }
       if (!hasMeaningfulEvidence(sourceEventIds)) throw new Error('Evidence-bearing attempt produced an empty post-page source event manifest');
@@ -192,7 +198,7 @@ Deno.serve(async (req) => {
           { ...provenance, source_event_ids: [], technical_incomplete: true, result: noActivity },
           { feedback_status: 'completed', feedback_error: null, scoring_start_at: start.scoring_start_at, rubric_version: FEEDBACK_RUBRIC_VERSION, assessment_case_key_version: key.version || CASE_KEY_VERSION, assessment_version: ASSESSMENT_VERSION, source_event_ids: [], technical_incomplete: true, safety_result: null, feedback_debrief: noActivity, nurse_feedback: noActivity, communication_score: null, mdm_score: null, grade: null, feedback_generated_at: new Date().toISOString() });
         if (noActivityOutcome.reason === 'already_recorded') return { runId: noActivityOutcome.run_id, promptVersion: null, noLearnerActivity: true };
-        if (!noActivityOutcome.committed) return keptResult(noActivityOutcome);
+        if (!noActivityOutcome.committed) return declinedCommit(noActivityOutcome);
         return { runId: noActivityOutcome.run_id, promptVersion: null, noLearnerActivity: true };
       }
       // Bedside and hint capture covers the whole attempt (activation through completion), so bedside-first
@@ -235,7 +241,7 @@ Deno.serve(async (req) => {
           const reuseOutcome = await commitFeedback(client, assignmentId, 'scored', null,
             scoredAssignmentUpdate(saved.evaluation, { ...saved.debrief, reused_from_run_id: reusable.id, input_fingerprint: inputFingerprint }, key, start.scoring_start_at, sourceEventIds),
             explicitRerun);
-          if (!reuseOutcome.committed) return keptResult(reuseOutcome);
+          if (!reuseOutcome.committed) return declinedCommit(reuseOutcome);
           return { runId: reusable.id, promptVersion: saved.comment_prompt_version ?? null, reused: true };
         }
       }
@@ -290,6 +296,7 @@ Deno.serve(async (req) => {
         const commentsOutcome = await commitFeedback(client, assignmentId, 'comments_only',
           { assignment_id: assignment.id, attempt_id: assignment.id, rubric_version: assignment.rubric_version, case_key_version: assignment.assessment_case_key_version ?? key.version ?? CASE_KEY_VERSION, assessment_version: assignment.assessment_version, scoring_start_at: assignment.scoring_start_at, source_event_ids: assignment.source_event_ids ?? sourceEventIds, technical_incomplete: Boolean(assignment.technical_incomplete), result: { mode: 'comments_only', debrief: debriefFields, comment_prompt_version: commentary.prompt_version } },
           { debrief_fields: debriefFields, feedback_generated_at: new Date().toISOString() });
+        if (!commentsOutcome.committed) return declinedCommit(commentsOutcome);
         return { runId: commentsOutcome.run_id, promptVersion: commentary.prompt_version };
       }
       const prompt = `SCORING VERSION: ${FEEDBACK_RUBRIC_VERSION} (${ALTHEA_SCORING_PROMPT_VERSION})\n\nFORMATIVE NOTICE: ${formativeNotice}\n\nCASE-SPECIFIC EVALUATION KEY (${key.version}; guide only, not evidence):\n${JSON.stringify(key, null, 2)}\n\nSCORING BOUNDARY: score only learner actions at or after ${start.scoring_start_at}. Baseline chart context and prior/setup events are excluded.\n\nSCORABLE POST-PAGE EVIDENCE IDS:\n${evidenceManifest}\n\nCURRENT ATTEMPT EVIDENCE (${sourceEventIds.length} timestamped events; actor_role/channel are structured fields):\n${renderTimelineEntriesForEvaluation(scoredEntries)}\n\nEVENTS WITH MISSING OR AMBIGUOUS ORDERING (preserve as uncertainty; do not use to infer in-window action, delay, or omission):\n${uncertainTimestampEvents.map((entry) => JSON.stringify({ id: entry.id, occurred_at: entry.timestamp, sequence: entry.sequence ?? null, ordering_ambiguous: true, kind: entry.kind, title: entry.title, actor_role: entry.actor_role, channel: entry.channel, excerpt: entry.body ?? null })).join('\\n') || 'None.'}\n\nSOURCE COVERAGE (explicit; available_empty = the source was read successfully and returned zero rows, which is a complete empty source; unavailable = could not be read, so dependent components must be not scored):\n${JSON.stringify(coverage, null, 2)}\n\nProgress note: ${assignment.student_progress_note || 'Not observed'}`;
@@ -436,7 +443,7 @@ Deno.serve(async (req) => {
         { ...provenance, technical_incomplete: false, input_fingerprint: inputFingerprint, result: { evaluation, debrief, comment_prompt_version: commentPromptVersion, comment_generation_status: commentStatus, comment_error: commentError } },
         scoredAssignmentUpdate(evaluation, debrief, key, start.scoring_start_at, sourceEventIds),
         explicitRerun);
-      if (!scoredOutcome.committed) return keptResult(scoredOutcome);
+      if (!scoredOutcome.committed) return declinedCommit(scoredOutcome);
       return { runId: scoredOutcome.run_id, promptVersion: commentPromptVersion, commentError };
     })();
     const result = await Promise.race([work, timeout(90000)]) as { runId?: string | null; promptVersion?: string | null; refusal?: string; forbidden?: string; kept?: boolean; reason?: string | null };
