@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { Patient, VitalSigns } from '../features/emr/lib/types';
 
-// Learner/sandbox chart: the Overview delivery note hides staff identity and Recent Vitals omits the Collected row.
-// Admin views are unchanged. Synthetic names only.
+// Learner/sandbox chart: the Notes delivery report hides staff identity and Recent Vitals omits the Collected row.
+// Admin readers mask staff but keep the collection date. Synthetic names only.
 const { api, auth, DELIVERY_NOTE } = vi.hoisted(() => ({
   DELIVERY_NOTE: [
     'Delivery Note: Maria Lopez delivered a viable female infant at 04:12, Apgars 8/9. EBL 300 mL.',
@@ -15,7 +15,7 @@ const { api, auth, DELIVERY_NOTE } = vi.hoisted(() => ({
     'Electronically signed by Morrow Vantly, MD on 12/14/2026 at 05:00',
   ].join('\n'),
   api: {
-    listPatients: vi.fn(),
+    listPatients: vi.fn(), listChartNotes: vi.fn(), listPatientDirectory: vi.fn(), getRoomScope: vi.fn(),
     listPatientsForStudent: vi.fn(),
     listOrders: vi.fn(),
     listVitals: vi.fn(),
@@ -55,7 +55,7 @@ vi.mock('../lib/roomHelpers', () => ({ fetchSpecialtiesForRoom: async () => [], 
 vi.mock('../features/emr/monitoring/useEmrMonitoring', () => ({ useEmrMonitoring: () => ({ status: 'disabled' }) }));
 vi.mock('../features/emr/monitoring/EmrMonitoringTab', () => ({ default: () => null }));
 vi.mock('../features/emr/monitoring/OpenMonitorAction', () => ({ OpenMonitorAction: () => null }));
-vi.mock('../features/emr/components/ClinicalNotes', () => ({ ClinicalNotes: () => null }));
+vi.mock('../lib/feedbackService', () => ({ generateFeedback: vi.fn() }));
 vi.mock('../features/emr/components/LabResults', () => ({ LabResults: () => null }));
 vi.mock('../features/emr/components/VitalSigns', () => ({ VitalSignsComponent: () => null }));
 vi.mock('../features/emr/components/OrdersManagement', () => ({ OrdersManagement: () => null }));
@@ -84,14 +84,21 @@ const renderAs = async (role: string) => {
       <EmrDashboard />
     </MemoryRouter>,
   );
-  await waitFor(() => expect(screen.getByTestId('overview-delivery-note')).toBeInTheDocument());
   await waitFor(() => expect(screen.getByTestId('overview-vitals-spo2').textContent).toBe('94%'));
-  return screen.getByTestId('overview-delivery-note').textContent ?? '';
+  expect(screen.queryByTestId('overview-delivery-note')).toBeNull();
+  expect(screen.queryByText(/Maria Lopez delivered/)).toBeNull();
+};
+const readDelivery = async () => {
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'Notes' }), { button: 0 });
+  return (await screen.findByRole('region', {name:'Note text'})).textContent ?? '';
 };
 
 beforeEach(() => {
   vi.resetAllMocks();
+  api.listChartNotes.mockResolvedValue([]);
   api.listPatients.mockResolvedValue([PA]);
+  api.listPatientDirectory.mockImplementation(async (schoolId: string) => schoolId === 'school-1' ? [PA] : []);
+  api.getRoomScope.mockResolvedValue({id:3102,patient_id:'pA',room_number:'3102',is_active:true,school_id:'school-1',available_school_ids:[]});
   api.listPatientsForStudent.mockResolvedValue([{ ...PA, assignmentId: 'asg-1' }]);
   // Learners and test users open the chart from an assignment link (the production route).
   api.getMarAssignmentContext.mockResolvedValue({ assignmentId: 'asg-1', patientId: 'pA', roomId: 3102, schoolId: 'school-1', status: 'in_progress', caseVersion: null });
@@ -103,7 +110,8 @@ beforeEach(() => {
 
 describe('Learner/sandbox Overview: staff identity and Recent Vitals', () => {
   it.each(['student', 'test_user'])('%s: delivery note hides staff names/emails, keeps prose, patient name and times', async (role) => {
-    const text = await renderAs(role);
+    await renderAs(role);
+    const text = await readDelivery();
     for (const name of STAFF) expect(text).not.toContain(name);
     expect(text).toContain('Maria Lopez delivered a viable female infant at 04:12, Apgars 8/9. EBL 300 mL.');
     expect(text).toContain('Delivering provider: [staff]');
@@ -118,10 +126,40 @@ describe('Learner/sandbox Overview: staff identity and Recent Vitals', () => {
     expect(screen.getByTestId('overview-vitals-hr').textContent).toBe('80 bpm');
   });
 
-  it.each(['super_admin', 'school_admin'])('%s: delivery note and Collected row are unchanged', async (role) => {
-    const text = await renderAs(role);
-    expect(text).toBe(DELIVERY_NOTE);
+  it.each(['super_admin', 'school_admin'])('%s: delivery in Notes is masked and the Collected row is intact', async (role) => {
+    await renderAs(role);
     expect(screen.getByTestId('overview-vitals-collected')).toHaveTextContent('Collected');
     expect(screen.getByTestId('overview-vitals-collected')).toHaveTextContent(new Date(reading.timestamp).toLocaleString());
+    const delivered = await readDelivery();
+    expect(delivered).toContain(DELIVERY_NOTE.split('\n')[0]);
+    for (const name of STAFF) expect(delivered).not.toContain(name);
+  });
+});
+
+describe('Notes deep links and teaching scope', () => {
+  it.each(['super_admin','school_admin','test_user','student'])('opens the correct note reader for %s', async role => {
+    auth.profile = { id: 'u-1', role, school_id:'school-1' };
+    auth.user = { id: 'u-1' };
+    const learner = role==='student'||role==='test_user';
+    const attempt = learner?'asg-1':undefined;
+    api.listChartNotes.mockResolvedValue([{
+      id:'report', patientId:'pA',roomId:3102,assignmentId:attempt,type:'Progress',title:'Initial assessment',
+      overrideScope: learner ? 'assignment' : 'room',
+      content:'Patient reports new discomfort.',author:'Quill Ashgrove, CNM',signed:false,recordVersion:2,
+    }]);
+    render(<MemoryRouter initialEntries={['/emr?roomId=3102&tab=notes'+(learner?'&assignmentId=asg-1':'')]}><EmrDashboard /></MemoryRouter>);
+    await screen.findByRole('tab',{name:'Progress (1)'});
+    expect(screen.getByRole('tab',{name:'Notes'})).toHaveAttribute('aria-selected','true');
+    expect(api.listChartNotes.mock.calls.every(([patient,id,room])=>patient==='pA'&&id===attempt&&room===3102)).toBe(true);
+    if(role==='super_admin'){
+      const control=screen.getByRole('button',{name:'Opening H&P'});
+      expect(control).toBeEnabled();
+      fireEvent.click(control);
+      expect(screen.getByRole('option',{name:'Initial assessment · 3102 · v2'})).toHaveValue('report');
+      expect(screen.getByRole('button',{name:'Publish opening H&P'})).toBeDisabled();
+    }else{
+      for(const name of ['Opening H&P','Opening nurse note','Generate AI Note','Edit','Sign'])
+        expect(screen.queryByRole('button',{name})).toBeNull();
+    }
   });
 });

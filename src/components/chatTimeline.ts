@@ -61,6 +61,8 @@ export const normalizeTimestamp = (timestamp?: string | null) => {
 };
 
 export const getLabTimelineTimestamp = (lab: LabResult) => {
+  // Authored opening sets appear in the chart under their own encounter timing.
+  if (lab.openingLab) return null;
   const primary = normalizeTimestamp(lab.resultTime ?? lab.collectionTime ?? lab.createdAt);
   if (primary?.startsWith(BASELINE_SENTINEL_PREFIX)) {
     return normalizeTimestamp(lab.createdAt) ?? primary;

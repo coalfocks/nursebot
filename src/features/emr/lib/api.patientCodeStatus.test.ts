@@ -61,3 +61,72 @@ describe('patient reads: code status is normalized, never defaulted, never writt
     expect((await emrApi.getPatientByRoomId(57))?.codeStatus).toBe('Comfort care');
   });
 });
+
+describe('room-to-chart selection', () => {
+  const active = patientRow({ room_id: 12, code_status: 'Full Code' });
+  const old = patientRow({ id: 'extra', room_id: 57, code_status: 'DNI' });
+  const direct = { id: 57, room_number: '509', patient_id: active.id, patient: active };
+  const legacy = { ...direct, patient_id: null, patient: null };
+  const result = (data: unknown, error: unknown = null) => {
+    const chain = {
+      select: () => chain, eq: () => chain, is: () => chain,
+      maybeSingle: async () => ({ data, error }),
+    };
+    return chain;
+  };
+  beforeEach(() => from.mockReset());
+
+  it.each([
+    ['failed read', null, { message: 'unavailable' }],
+    ['missing room', null, null],
+    ['incomplete result', { ...direct, patient_id: undefined, patient: null }, null],
+    ['unavailable linked chart', { ...direct, patient: null }, null],
+    ['wrong patient', { ...direct, patient: old }, null],
+    ['wrong room', { ...direct, id: 99 }, null],
+    ['archived chart', { ...direct, patient: { ...active, deleted_at: '2026-12-01' } }, null],
+    ['read error with stale data', direct, { message: 'unavailable' }],
+  ])('does not substitute an old reverse link on %s', async (_case, data, error) => {
+    from.mockReturnValueOnce(result(data, error)).mockReturnValueOnce(result(old));
+    expect(await emrApi.getPatientByRoomId(57)).toBeNull();
+    expect(from.mock.calls).toEqual([['rooms']]);
+  });
+
+  it('uses the current stage and chart even when the chart points back to a different stage', async () => {
+    from.mockReturnValueOnce(result(direct));
+    expect(await emrApi.getPatientByRoomId(57)).toMatchObject({ id: active.id, roomId: 57, room: '509', codeStatus: 'Full Code' });
+    expect(from.mock.calls).toEqual([['rooms']]);
+  });
+
+  it('retains a single confirmed legacy link when the room explicitly has no direct link', async () => {
+    from.mockReturnValueOnce(result(legacy)).mockReturnValueOnce(result(old));
+    expect(await emrApi.getPatientByRoomId(57)).toMatchObject({ id: old.id, roomId: 57, codeStatus: 'DNI' });
+  });
+
+  it('rejects a stale reverse result for another room', async () => {
+    from.mockReturnValueOnce(result(legacy)).mockReturnValueOnce(result(active));
+    expect(await emrApi.getPatientByRoomId(57)).toBeNull();
+  });
+
+  it('allows the legacy scope only when it belongs to the requested room', async () => {
+    from.mockReturnValueOnce(result(legacy)).mockReturnValueOnce(result(old));
+    expect(await emrApi.getRoomScope(57)).toMatchObject({ id: 57, patient_id: old.id });
+    from.mockReturnValueOnce(result(legacy)).mockReturnValueOnce(result(active));
+    expect(await emrApi.getRoomScope(57)).toBeNull();
+  });
+
+  it('never uses a partial legacy response or an ambiguous reverse link', async () => {
+    const ambiguous = result(old, { message: 'multiple rows' });
+    from.mockReturnValueOnce(result(legacy)).mockReturnValueOnce(ambiguous);
+    expect(await emrApi.getRoomScope(57)).toBeNull();
+    from.mockReturnValueOnce(result(legacy)).mockReturnValueOnce(ambiguous);
+    expect(await emrApi.getPatientByRoomId(57)).toBeNull();
+  });
+
+  it.each([{ ...direct, id: 99 }, { ...direct, patient_id: undefined }, { ...direct, patient_id: '' }])(
+    'does not authorize a chart from a partial or inconsistent room lookup', async row => {
+      from.mockReturnValueOnce(result(row)).mockReturnValueOnce(result(old));
+      expect(await emrApi.getRoomScope(57)).toBeNull();
+      expect(from.mock.calls).toEqual([['rooms']]);
+    },
+  );
+});

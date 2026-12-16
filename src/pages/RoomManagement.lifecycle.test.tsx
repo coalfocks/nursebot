@@ -29,7 +29,7 @@ vi.mock('../lib/roomHelpers', () => ({
 vi.mock('../lib/supabase', () => {
   const rooms = [
     { id: 40, room_number: 'QA-UNUSED', school_id: 'own-school', room_clinical_tags: { labels: ['Pulmonary'] }, is_active: true, patients: [] },
-    { id: 41, room_number: 'QA-HISTORY', is_active: true, patient: { first_name: 'Synthetic', last_name: 'Patient' } },
+    { id: 41, room_number: 'QA-HISTORY', is_active: true, patient_id: 'linked-patient', patient: { first_name: 'Synthetic', last_name: 'Patient' } },
     { id: 42, room_number: 'QA-PRACTICE', is_active: true, patients: [] },
   ];
   return {
@@ -144,6 +144,13 @@ describe('admin room removal', () => {
     expect(screen.queryByLabelText('Clinical tag')).toBeNull();
     expect(fixture.rpc).not.toHaveBeenCalled();
     expect(fixture.writes).not.toHaveBeenCalled();
+  });
+
+  it('links directly to the chart for the selected case stage', async () => {
+    await openRooms();
+    expect(screen.getByRole('link', { name: 'Open chart for room QA-HISTORY' }))
+      .toHaveAttribute('href', '/emr?roomId=41&tab=notes');
+    expect(screen.queryByRole('link', { name: 'Open chart for room QA-UNUSED' })).toBeNull();
   });
 
   it('permanently removes an unused room only through the room lifecycle command', async () => {
