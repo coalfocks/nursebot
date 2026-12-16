@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 const { writes, dbState, invoke } = vi.hoisted(() => ({
   writes: [] as Array<{ table: string; op: string }>,
   dbState: {
     status: 'in_progress',
+    empty: false,
+    noPatient: false,
     transcriptReads: 0,
     configReads: 0,
     failTranscript: false,
@@ -51,7 +53,7 @@ vi.mock('../lib/supabase', () => {
           return;
         }
       }
-      const value = fixtures[table];
+      const value = dbState.empty && table === 'chat_messages' ? [] : fixtures[table];
       const data = single && Array.isArray(value) ? value[0] ?? null : value ?? (single ? null : []);
       resolve({ data, error: null });
     };
@@ -76,7 +78,7 @@ vi.mock('../lib/supabase', () => {
 
 vi.mock('../features/emr/lib/api', () => ({
   emrApi: {
-    getPatientByRoomId: vi.fn(async () => ({
+    getPatientByRoomId: vi.fn(async () => dbState.noPatient ? null : ({
       id: 'pt-1', mrn: 'SIM-1', firstName: 'Dana', lastName: 'Synthetic', dateOfBirth: '1957-03-14', gender: 'Female', allergies: [],
     })),
     listOrders: vi.fn(async () => []),
@@ -100,6 +102,8 @@ const renderChat = (props: Partial<React.ComponentProps<typeof ChatInterface>> =
   );
 
 beforeEach(() => {
+  dbState.empty = false;
+  dbState.noPatient = false;
   dbState.transcriptReads = 0;
   dbState.configReads = 0;
   dbState.failTranscript = false;
@@ -112,6 +116,33 @@ beforeEach(() => {
 });
 
 describe('ChatInterface workspace layout', () => {
+  it.each(['completed', 'in_progress'])('opens an empty %s transcript without starting a completed encounter', async (status) => {
+    vi.useFakeTimers();
+    try {
+      dbState.empty = true;
+      dbState.status = status;
+      renderChat({ assignmentStatus: status });
+      await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+      expect(invoke).toHaveBeenCalledTimes(status === 'completed' ? 0 : 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never starts an opener if the timeline read reports completion during startup', async () => {
+    vi.useFakeTimers();
+    try {
+      dbState.empty = true;
+      dbState.status = 'completed';
+      renderChat();
+      await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+
   it('makes the transcript the only scroll region and keeps the composer outside it', async () => {
     renderChat();
     const transcript = screen.getByTestId('chat-transcript');
@@ -300,7 +331,7 @@ it('lets completed attempts read the caregiver transcript without reopening the 
   fireEvent.click(screen.getByRole('button', { name: 'Go to Bedside' }));
   expect(await screen.findByText('Earlier reply.')).toBeVisible();
   expect(writes.filter(write => write.table === 'student_room_assignments')).toHaveLength(0);
-  expect(screen.getByRole('textbox', { name: 'Ask the caregiver a question' })).toBeDisabled();
+  expect(screen.queryByRole('textbox', { name: 'Ask the caregiver a question' })).toBeNull();
   expect(invoke).not.toHaveBeenCalled();
 });
 
@@ -318,7 +349,8 @@ describe('Opening the bedside history', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Go to Bedside' }));
     const retry = await screen.findByRole('button', {name: 'Retry history'});
     expect(retry).toBeEnabled();
-    expect(screen.getByRole('button', {name: 'Send bedside question'})).toBeDisabled();
+    if (assignmentStatus === 'completed') expect(screen.queryByRole('button', {name: 'Send bedside question'})).toBeNull();
+    else expect(screen.getByRole('button', {name: 'Send bedside question'})).toBeDisabled();
     dbState.failTranscript = false;
     fireEvent.click(retry);
     expect(await screen.findByText('Earlier history.')).toBeVisible();
@@ -327,8 +359,8 @@ describe('Opening the bedside history', () => {
     expect(dbState.configReads).toBe(1);
     expect(writes.filter(w => w.table === 'patient_chat_messages')).toHaveLength(0);
     expect(invoke).not.toHaveBeenCalled();
-    const input = screen.getByLabelText('Ask the patient or caregiver a question');
-    if (assignmentStatus === 'completed') expect(input).toBeDisabled();
+    const input = screen.queryByLabelText('Ask the patient or caregiver a question');
+    if (assignmentStatus === 'completed') expect(input).toBeNull();
     else expect(input).toBeEnabled();
   });
 
@@ -346,4 +378,26 @@ describe('Opening the bedside history', () => {
     expect(input).toBeEnabled();
     expect(invoke).not.toHaveBeenCalled();
   });
+});
+
+it.each([true, false])('preserves both 402 speakers when an old chart is detached or conversation is disabled (enabled %s)', async enabled => {
+  dbState.noPatient = true;
+  dbState.empty = true;
+  dbState.status = 'completed';
+  dbState.bedside = [
+    {role:'caregiver', content:'Earlier caregiver reply'},
+    {role:'patient', content:'Earlier patient reply'},
+  ];
+  renderChat({roomNumber:'402', assignmentStatus:'completed', scenarioBaseline:{
+    patient_conversation_enabled: enabled, patient_conversation_prompt:'Fixture', patient_speaker_type:'patient',
+  }});
+  fireEvent.click(screen.getByRole('button', {name:'Go to Bedside'}));
+  const caregiver = await screen.findByText('Earlier caregiver reply');
+  expect(within(caregiver.parentElement!).getByText('Caregiver')).toBeVisible();
+  const patient = screen.getByText('Earlier patient reply');
+  expect(within(patient.parentElement!).getByText('Patient')).toBeVisible();
+  expect(screen.getByText('Completed case · bedside history only')).toBeVisible();
+  expect(screen.queryByRole('button', {name:'Send bedside question'})).toBeNull();
+  expect(writes).toEqual([]);
+  expect(invoke).not.toHaveBeenCalled();
 });

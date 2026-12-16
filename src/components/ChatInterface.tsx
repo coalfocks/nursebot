@@ -175,7 +175,11 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
     setIsLoading(false);
   }, [assignmentId]);
   const [isCompleting, setIsCompleting] = useState(false);
-  const [status, setStatus] = useState(assignmentStatus);
+  const [observedStatus, setStatus] = useState(assignmentStatus);
+  const status = assignmentStatus === 'completed' ? 'completed' : observedStatus;
+  const reviewing = status === 'completed';
+  const reviewingRef = useRef(reviewing);
+  reviewingRef.current = reviewing;
   const [isAssistantTyping, setIsAssistantTyping] = useState(false);
   const [patientLink, setPatientLink] = useState<{ patientId: string; roomId?: number } | null>(null);
   const [isLoadingPatient, setIsLoadingPatient] = useState(false);
@@ -205,7 +209,7 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
   const [bedsideError, setBedsideError] = useState<string | null>(null);
   const pendingQuestion = useRef<{ question: string; id: string } | null>(null);
   const sendingQuestion = useRef(false);
-  const bedsideReadOnly = status === 'completed' || assignmentStatus === 'completed';
+
   const [showQualtrics, setShowQualtrics] = useState(false);
   const [refreshAfterQualtrics, setRefreshAfterQualtrics] = useState(false);
   const [progressNoteDraft, setProgressNoteDraft] = useState('');
@@ -370,7 +374,8 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
 
         setAssignmentTimeline((assignmentResult.data ?? null) as AssignmentTimelineRow | null);
         setCompletionHintViews(parseCompletionHintViews(assignmentResult.data?.completion_hint_views ?? {}));
-        setStatus(assignmentResult.data?.status ?? assignmentStatus);
+        const nextStatus = assignmentResult.data?.status ?? assignmentStatus;
+        setStatus(previous => previous === 'completed' ? previous : nextStatus);
         setOrders(nextOrders);
         setLabs(nextLabs);
         setVitals(nextVitals);
@@ -443,26 +448,30 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
       if (!isActive) return;
       const pinnedRoom: BedsideRoom = resolveAssignmentRoom(asRecord(data) ?? {}, scenarioBaseline);
       const config = parseBedsideConfig(pinnedRoom);
-      if (error && !config.patientChatConfigured) throw error;
+      if (error && !config.patientChatConfigured && !reviewing) throw error;
       setBedsideHint(pinnedRoom.bedside_hint ?? null);
       setBedsideConfig(config);
       setCompletionHints(parseCompletionHints(pinnedRoom.completion_hint ?? null));
 
+      // Completed conversations belong to the assignment, even after a chart is detached.
+      if (reviewing) setHistorySource(config);
       const patient = await withTimeout(emrApi.getPatientByRoomId(roomId), 'Bedside chart');
       if (!isActive) return;
       setPatientLink(patient ? { patientId: patient.id, roomId } : null);
       onPatientLoadedRef.current?.(patient ?? null);
       setIsLoadingPatient(false);
-      if (patient && config.patientChatEnabled) setHistorySource(config);
+      if (reviewing) return;
+      if (config.patientChatEnabled) setHistorySource(config);
       else setHistoryState('ready');
     })().catch(() => {
       if (!isActive) return;
       setIsLoadingPatient(false);
-      setHistoryState('failed');
+      if (!reviewing) setHistoryState('failed');
+      else setHistorySource(current => current ?? parseBedsideConfig(resolveAssignmentRoom({}, scenarioBaseline)));
     });
 
     return () => { isActive = false; };
-  }, [assignmentId, roomId, scenarioBaseline, chartRetry]);
+  }, [assignmentId, roomId, scenarioBaseline, chartRetry, reviewing]);
 
   useEffect(() => {
     if (!historySource) return;
@@ -538,12 +547,16 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
 
   const initializeChat = useCallback(async () => {
     if (!assignmentId || initializingRef.current) return;
+    const scope = captureNurseScope();
+    const canStart = () => !reviewingRef.current && isNurseScopeCurrent(scope);
     initializingRef.current = true;
     
     try {
       console.log('Starting chat initialization');
       
       await fetchMessages();
+      // An empty saved transcript is still history. Never synthesize a page during review.
+      if (!canStart()) return;
       await new Promise(resolve => setTimeout(resolve, 500));
       
       if (messagesRef.current.length > 0) {
@@ -571,9 +584,22 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
         return;
       }
       
+      if (!canStart()) return;
+      const { data: current, error: statusError } = await supabase
+        .from('student_room_assignments')
+        .select('status')
+        .eq('id', assignmentId)
+        .maybeSingle();
+      if (statusError) throw statusError;
+      if (!canStart() || !current?.status) return;
+      if (current.status === 'completed') {
+        setStatus('completed');
+        return;
+      }
       console.log('No messages found, generating initial prompt');
       
       const systemPrompt = await generateInitialPrompt(roomNumber);
+      if (!canStart()) return;
       if (!systemPrompt) {
         throw new Error('Failed to generate initial prompt');
       }
@@ -613,7 +639,7 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
     } finally {
       initializingRef.current = false;
     }
-  }, [assignmentId, fetchMessages, queueMessageForDisplay, roomNumber]);
+  }, [assignmentId, captureNurseScope, fetchMessages, isNurseScopeCurrent, queueMessageForDisplay, roomNumber]);
 
   // Set up subscription when component mounts
   useEffect(() => {
@@ -734,7 +760,7 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
   };
 
   const completeAssignment = async () => {
-    if (!assignmentId || isCompleting || isSavingProgressNote) return;
+    if (reviewing || !assignmentId || isCompleting || isSavingProgressNote) return;
 
     const progressNote = progressNoteDraft.trim();
     if (!progressNote) return;
@@ -824,6 +850,7 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
   };
 
   const toggleCompletionHint = async (key: CompletionHintKey) => {
+    if (reviewing) return;
     const nextExpanded = !expandedCompletionHints[key];
     setExpandedCompletionHints((prev) => ({
       ...prev,
@@ -872,7 +899,7 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
   };
 
   const handleBedsideContinue = async () => {
-    if (!assignmentId || isCompleting || bedsideReadOnly || status === 'bedside') return;
+    if (!assignmentId || isCompleting || reviewing || status === 'bedside') return;
     setIsCompleting(true);
     try {
       const { error: updateError } = await supabase
@@ -883,6 +910,7 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
         .eq('id', assignmentId)
         .in('status', ['assigned', 'in_progress']);
       if (updateError) throw updateError;
+      if (reviewingRef.current) return;
       setStatus('bedside');
       setAssignmentTimeline((prev) =>
         prev
@@ -901,7 +929,7 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
   };
 
   const submitPatientQuestion = async (question: string) => {
-    if (historyState !== 'ready' || bedsideReadOnly || sendingQuestion.current || !question || !bedsideConfig.patientChatEnabled || !bedsideConfig.patientChatPrompt) return;
+    if (historyState !== 'ready' || reviewing || sendingQuestion.current || !question || !bedsideConfig.patientChatEnabled || !bedsideConfig.patientChatPrompt) return;
 
     const previous = pendingQuestion.current;
     const requestId = previous?.question === question ? previous.id : crypto.randomUUID();
@@ -1211,26 +1239,27 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
                 }}>Retry history</button>
               </div>
             )}
-            {historyState === 'ready' && !bedsideConfig.patientChatConfigured && !bedsideError && (
+            {reviewing && <p className="text-sm text-slate-600">Completed case · bedside history only</p>}
+            {!reviewing && historyState === 'ready' && !bedsideConfig.patientChatConfigured && !bedsideError && (
               <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
                 Patient conversation could not be loaded. Retry after the room configuration is available.
               </div>
             )}
-            {historyState === 'ready' && bedsideError && (
+            {!reviewing && historyState === 'ready' && bedsideError && (
               <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-                <div className="flex items-center justify-between gap-3"><span>{bedsideError}</span><button type="button" className="font-semibold underline" disabled={historyState !== 'ready' || bedsideReadOnly || isPatientReplying || !bedsideInput.trim()} onClick={() => { setBedsideError(null); void submitPatientQuestion(bedsideInput.trim()); }}>Retry</button></div>
+                <div className="flex items-center justify-between gap-3"><span>{bedsideError}</span><button type="button" className="font-semibold underline" disabled={historyState !== 'ready' || isPatientReplying || !bedsideInput.trim()} onClick={() => { setBedsideError(null); void submitPatientQuestion(bedsideInput.trim()); }}>Retry</button></div>
               </div>
             )}
-            {bedsideConfig.patientChatConfigured && !bedsideConfig.patientChatEnabled && !bedsideError && (
+            {!reviewing && bedsideConfig.patientChatConfigured && !bedsideConfig.patientChatEnabled && !bedsideError && (
               <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
                 {bedsideConfig.disableReason || 'This authored case does not allow the patient to participate in conversation.'}
               </div>
             )}
-            {bedsideConfig.patientChatEnabled && (
+            {(reviewing || bedsideConfig.patientChatEnabled) && (
               <div className="space-y-3">
                 <div className="max-h-80 space-y-2 overflow-y-auto rounded-md border border-slate-200 bg-slate-50 p-3">
                   {historyState !== 'ready' ? null : bedsideMessages.length === 0 ? (
-                    <p className="text-sm text-slate-500">Ask the {bedsideAddressee} a focused bedside question.</p>
+                    <p className="text-sm text-slate-500">{reviewing ? 'No bedside messages recorded.' : `Ask the ${bedsideAddressee} a focused bedside question.`}</p>
                   ) : (
                     bedsideMessages.map((message, index) => (
                       <div
@@ -1254,7 +1283,7 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
                     </div>
                   )}
                 </div>
-                <form onSubmit={handlePatientChatSubmit} className="flex flex-col gap-2">
+                {!reviewing && <form onSubmit={handlePatientChatSubmit} className="flex flex-col gap-2">
                   <label htmlFor="bedside-question" className="text-sm font-medium text-slate-700">Ask the {bedsideAddressee} a question</label>
                   <div className="flex gap-2">
                   <textarea
@@ -1265,18 +1294,18 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
                     rows={3}
                     className="min-h-20 flex-1 resize-y rounded-md border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                     placeholder={`Ask the ${bedsideAddressee}...`}
-                    disabled={historyState !== 'ready' || bedsideReadOnly || isPatientReplying}
+                    disabled={historyState !== 'ready' || isPatientReplying}
                   />
                   <button
                     type="submit"
                     aria-label="Send bedside question"
-                    disabled={historyState !== 'ready' || bedsideReadOnly || isPatientReplying || !bedsideInput.trim()}
+                    disabled={historyState !== 'ready' || isPatientReplying || !bedsideInput.trim()}
                     className="inline-flex items-center rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                   >
                     {isPatientReplying ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                   </button>
                   </div>
-                </form>
+                </form>}
               </div>
             )}
             <div className="space-y-2">
