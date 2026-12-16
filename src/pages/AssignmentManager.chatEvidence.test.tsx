@@ -56,7 +56,7 @@ vi.mock('../lib/supabase', () => ({ supabase: {
         mocks.chatCalls += 1;
         result = mocks.chatError ? { data: null, error: mocks.chatError } : { data: mocks.chatRows, error: null };
       }
-      return Promise.resolve(result).then(resolve, reject);
+      return Promise.resolve({...result,count:Array.isArray(result.data)?result.data.length:0}).then(resolve, reject);
     };
     return query;
   },
