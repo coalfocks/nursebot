@@ -1,3 +1,5 @@
+import { distinctClinicalTags } from './clinicalRoomTags';
+
 type AnyRecord = Record<string, unknown>;
 
 // Shared display labels. The preview (FeedbackSheet) and the downloaded/printed HTML
@@ -165,7 +167,7 @@ export function mapFeedbackSheet(assignment: FeedbackSheetAssignment): FeedbackS
     processingNotice: processingNotice(assignment.feedback_status),
     studentName: text(assignment.student_name, record(assignment.student).full_name) || FEEDBACK_SHEET_LABELS.studentFallback,
     roomNumber: text(assignment.room_number, assignment.room && assignment.room.room_number) || FEEDBACK_SHEET_LABELS.roomFallback,
-    clinicalTags: commentList(assignment.clinicalTags),
+    clinicalTags: distinctClinicalTags(commentList(assignment.clinicalTags)),
     generatedAt: text(assignment.feedback_generated_at) || null,
     version: text(assignment.feedback_version, assignment.feedback_schema_version, debrief.version, debrief.schema_version) || null,
     goals: cleanReaderList(debrief.case_goals, debrief.goals, assignment.goals, record(assignment.room).case_goals),

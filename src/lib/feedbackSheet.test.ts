@@ -3,7 +3,7 @@ import { mapFeedbackSheet, renderFeedbackSheetHtml } from './feedbackSheet';
 
 describe('feedback sheet nullable score mapping', () => {
   it('adds escaped clinical tags to the staff printout without replacing saved scores', () => {
-    const model = mapFeedbackSheet({ clinicalTags: ['Pulmonary', 'A & B <target>'], communication_score: 3, mdm_score: 4 });
+    const model = mapFeedbackSheet({ clinicalTags: ['Pulmonary', 'A  & B <target>', ' pulmonary ', ' '], communication_score: 3, mdm_score: 4 });
     expect(model.clinicalTags).toEqual(['Pulmonary', 'A & B <target>']);
     const html = renderFeedbackSheetHtml(model);
     expect(html).toContain('Clinical tags');
