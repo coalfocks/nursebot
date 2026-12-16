@@ -34,7 +34,7 @@ const deferred = () => { let resolve!: (value: Result) => void; const promise = 
 function ReviewStub() {
   const [params] = useSearchParams();
   const back = safeAnalyticsReturnPath(params.get('returnTo'));
-  return <div><p>Reviewing {params.get('attempt')} ({params.get('panel')})</p>{back && <Link to={back}>Back to Analytics</Link>}</div>;
+  return <div><p>Reviewing {params.get('attempt')} ({params.get('panel')})</p>{back && <Link to={back} state={{reviewedAttempt: params.get('attempt')}}>Back to Analytics</Link>}</div>;
 }
 function LocationProbe() { const location = useLocation(); return <output aria-label="location">{location.pathname}{location.search}</output>; }
 const renderAt = (entry: string) => render(<MemoryRouter initialEntries={[entry]}><Routes>
@@ -702,4 +702,42 @@ it('keeps excluded test accounts out of report filters until inclusion is enable
   fireEvent.click(exportButton());
   await waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(2));
   expect(mocks.download.mock.calls[1][0].map((x:{id:string}) => x.id).sort()).toEqual([rows[0].id, simulation.id].sort());
+});
+
+describe('Return to a reviewed learner attempt', () => {
+  const records = Array.from({length: 43}, (_, i) => rawAnalyticsRecord(analyticsFixture(i)));
+  it.each(['Open evidence', 'Open saved feedback'])('reopens the matching page and focuses the exact row after %s', async action => {
+    mocks.fallback = {data: records, error:null};
+    renderAt('/admin/analytics?status=completed');
+    fireEvent.click(await screen.findByRole('button', {name:'Learner attempts and evidence (43)'}));
+    fireEvent.click(screen.getByRole('button', {name:'Next learner attempts'}));
+    const table = within(screen.getByRole('table', {name:'Learner attempts'}));
+    const row = table.getByRole('row', {name:/Synthetic Learner 29/});
+    fireEvent.click(within(row).getByRole('button',{name:action}));
+    expect(await screen.findByText(/Reviewing synthetic-attempt-28/)).toBeVisible();
+    const movedToFirstPage = action === 'Open saved feedback';
+    mocks.fallback = {data: movedToFirstPage ? [...records].reverse() : [records[42], ...records.slice(0,42)], error: null};
+    fireEvent.click(screen.getByText('Back to Analytics'));
+    await waitFor(() => expect(scopeText()).toContain('43 attempts in scope'));
+    expect(document.getElementById('analytics-learner-attempts')).toHaveAttribute('open');
+    expect(within(document.getElementById('analytics-learner-attempts')!).getByText(movedToFirstPage ? '1–25 of 43' : '26–43 of 43')).toBeVisible();
+    const restored = within(screen.getByRole('table',{name:'Learner attempts'})).getByRole('row',{name:/Synthetic Learner 29/});
+    expect(restored).toHaveFocus();
+    expect(screen.getByLabelText('location')).toHaveTextContent('/admin/analytics?status=completed');
+    fireEvent.click(exportButton());
+    await waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(1));
+    expect(mocks.download.mock.calls[0][0]).toHaveLength(43);
+    expect(mocks.download.mock.calls[0][2]).toBe('/admin/analytics?status=completed');
+  });
+
+  it('does not reopen a withdrawn assignment or query outside the current scope', async () => {
+    renderAt('/admin/analytics?status=completed');
+    fireEvent.click(await screen.findByRole('button',{name:'Learner attempts and evidence (4)'}));
+    fireEvent.click(within(screen.getByRole('table',{name:'Learner attempts'})).getAllByRole('button',{name:'Open evidence'})[0]);
+    mocks.fallback = {data: rows.slice(1), error:null};
+    fireEvent.click(await screen.findByText('Back to Analytics'));
+    await waitFor(() => expect(scopeText()).toContain('3 attempts in scope'));
+    expect(document.getElementById('analytics-learner-attempts')).not.toHaveAttribute('open');
+    expect(mocks.signals).toHaveLength(2);
+  });
 });

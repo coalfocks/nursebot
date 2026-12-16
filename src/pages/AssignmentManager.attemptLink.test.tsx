@@ -40,7 +40,7 @@ const attempt = (id: string) => ({
   student: { id: 'synthetic-learner-7', full_name: 'Synthetic Learner 8', study_year: 1, email: 'learner8@example.invalid', school_id: 'synthetic-school', specialization_interest: null },
   room: { id: 2, room_number: '305', specialty_id: null, difficulty_level: 'intermediate', school_id: 'synthetic-school' },
 });
-function LocationProbe() { const location = useLocation(); return <output aria-label="location">{location.pathname}{location.search}</output>; }
+function LocationProbe() { const location = useLocation(); return <output aria-label="location" data-returned={location.state?.reviewedAttempt}>{location.pathname}{location.search}</output>; }
 const renderAt = (entry: string) => render(<MemoryRouter initialEntries={[entry]}><Routes>
   <Route path="/admin/assignments" element={<AssignmentManager />} />
   <Route path="/admin/analytics" element={<p>Analytics page</p>} />
@@ -58,6 +58,7 @@ describe('Analytics evidence deep link into the admin review flow', () => {
     const evidence = await screen.findByRole('dialog', { name: /Assignment timeline — Synthetic Learner 8, Room 305/ });
     fireEvent.click(within(evidence).getByRole('link', { name: 'Back to Analytics' }));
     expect(await screen.findByText('Analytics page')).toBeInTheDocument();
+    expect(screen.getByLabelText('location')).toHaveAttribute('data-returned','synthetic-attempt-7');
     expect(screen.getByLabelText('location')).toHaveTextContent(returnTo);
   });
 
@@ -106,7 +107,8 @@ describe('Analytics evidence deep link into the admin review flow', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Review feedback' });
     expect(dialog).toBeInTheDocument();
     expect(mocks.rpc).not.toHaveBeenCalledWith('get_assignment_event_manifest', expect.anything());
-    fireEvent.click(screen.getAllByRole('link', { name: 'Back to Analytics' })[0]);
+    fireEvent.click(within(dialog).getByRole('link', { name: 'Back to Analytics' }));
+    expect(screen.getByLabelText('location')).toHaveAttribute('data-returned','synthetic-attempt-8');
     expect(screen.getByLabelText('location')).toHaveTextContent(returnTo);
   });
 

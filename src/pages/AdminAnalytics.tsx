@@ -3,7 +3,7 @@ import { clinicalTagKey } from '../lib/clinicalRoomTags';
 import { outcomeKeys, reviewCounts, reviewKeys, reviewLabels, type ReviewFocus } from '../lib/analyticsReview';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Download, ExternalLink, FileText, Loader2, RefreshCw } from 'lucide-react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import AdminLayout from '../components/admin/AdminLayout';
 import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
 import { useAuthStore } from '../stores/authStore';
@@ -28,6 +28,7 @@ const EMPTY_ANALYTICS_ROWS: AnalyticsRow[] = [];
 export default function AdminAnalytics() {
   const { user, profile, activeSchoolId, setActiveSchoolId } = useAuthStore();
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const [snapshot, setSnapshot] = useState<{ key: string; load: LoadState }>({ key: '', load: { status: 'loading' } });
   const [reloadKey, setReloadKey] = useState(0);
@@ -160,6 +161,22 @@ export default function AdminAnalytics() {
     : scope.time === 'custom' && scope.from && scope.from > effectiveToDate(scope, asOf)
       ? 'Choose an end date on or after the start date.' : null;
   const filteredRows = useMemo(() => dateProblem || specialtyBlocked || topicBlocked ? EMPTY_ANALYTICS_ROWS : filterAnalyticsRows(rows, scope, asOf), [rows, scope, asOf, dateProblem, specialtyBlocked, topicBlocked]);
+  // Return to the reviewed row only when the current, authorized report still contains it.
+  // Router state keeps this one-time navigation hint out of filter URLs and Excel.
+  const reviewedAttempt = location.state?.reviewedAttempt;
+  const returnIndex = typeof reviewedAttempt === 'string' ? filteredRows.findIndex(row => row.id === reviewedAttempt) : -1;
+  const returnedRow = useRef<HTMLTableRowElement>(null);
+  const restoredLocation = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const row = returnedRow.current;
+    if (!row || returnIndex < 0 || restoredLocation.current === location.key) return;
+    const panel = row.closest('details');
+    if (panel) panel.open = true;
+    row.focus({ preventScroll: true });
+    row.scrollIntoView?.({ block: 'center' });
+    restoredLocation.current = location.key;
+  }, [location.key, returnIndex]);
+
   const selectedLearner = scope.learnerId === 'all' ? null : learners.find((item) => item.id === scope.learnerId) ?? null;
   const selectedCase = scope.caseId === 'all' ? null : cases.find((item) => String(item.id) === scope.caseId) ?? null;
   const schoolName = !scopedSchoolId ? (superAdmin ? 'All schools' : 'Your school')
@@ -393,7 +410,7 @@ export default function AdminAnalytics() {
             </Panel>
         <GroupedTable rows={filteredRows} groupBy="specialty" />
         {superAdmin && <GroupedTable rows={filteredRows} groupBy="school" />}</div></details>
-        <details id="analytics-learner-attempts" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5"><summary className="cursor-pointer font-semibold text-slate-900">Learner attempts and evidence links ({filteredRows.length})</summary><div className="mt-3"><p className="mb-4 text-xs text-slate-500">These are the same attempts the Download Excel button exports.</p><PagedRows rows={filteredRows} label="learner attempts" pageSize={25}>{(page) => <LearnerTable rows={page} onOpen={openAttempt} />}</PagedRows></div></details>
+        <details id="analytics-learner-attempts" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5"><summary className="cursor-pointer font-semibold text-slate-900">Learner attempts and evidence links ({filteredRows.length})</summary><div className="mt-3"><p className="mb-4 text-xs text-slate-500">These are the same attempts the Download Excel button exports.</p><PagedRows rows={filteredRows} label="learner attempts" pageSize={25} initialIndex={returnIndex}>{(page) => <LearnerTable rows={page} onOpen={openAttempt} returnedId={filteredRows[returnIndex]?.id} returnedRow={returnedRow} />}</PagedRows></div></details>
       </>}
       <p className="text-xs text-slate-600">These results describe simulation performance. They do not certify clinical competence. Completion and performance exclude cancelled assignments. Missing scores are excluded from averages.</p>
     </div>
@@ -430,7 +447,7 @@ function FeedbackLabel({ row }: { row: AnalyticsRow }) {
   const reason = unscoredFeedbackReason(row);
   return reason ? <span>Not scored · {reason}</span> : <>{row.feedbackStatus ?? 'missing'}</>;
 }
-function LearnerTable({ rows, onOpen }: { rows: AnalyticsRow[]; onOpen: (attemptId: string, panel?: AttemptReviewPanel) => void }) {
+function LearnerTable({ rows, onOpen, returnedId, returnedRow }: { returnedId?: string; returnedRow: React.Ref<HTMLTableRowElement>; rows: AnalyticsRow[]; onOpen: (attemptId: string, panel?: AttemptReviewPanel) => void }) {
   const headings = ['Learner', 'Case', 'Status', 'Feedback', 'Communication', 'Clinical reasoning', 'Review'];
   const score = (value: number | null) => value == null ? '—' : `${value}/5`;
   return <div className="analytics-attempts">
@@ -439,7 +456,9 @@ function LearnerTable({ rows, onOpen }: { rows: AnalyticsRow[]; onOpen: (attempt
         <tr role="row">{headings.map(title => <th key={title} scope="col" role="columnheader">{title}</th>)}</tr>
       </thead>
       <tbody role="rowgroup">
-        {rows.map(row => <tr role="row" key={row.id} className="border-b border-slate-200 last:border-0">
+        {rows.map(row => <tr role="row" key={row.id} ref={row.id === returnedId ? returnedRow : undefined}
+          tabIndex={row.id === returnedId ? -1 : undefined}
+          className="border-b border-slate-200 last:border-0 focus:bg-blue-50 focus:outline focus:outline-2 focus:outline-blue-600">
           <td role="cell" className="font-semibold">{row.studentName}</td>
           <td role="cell">Room {row.roomNumber}<span className="block text-xs text-slate-500">{row.specialty}</span>
             {!!row.clinicalTags?.length && <span className="block text-xs text-teal-800">{row.clinicalTags.join(' · ')}</span>}

@@ -2383,7 +2383,7 @@ export default function AssignmentManager() {
                 <FeedbackSheet model={getFeedbackSheetModel(reviewAssignment)} />
               </div>
               <div className="mt-5 flex justify-end gap-2">
-                {analyticsReturnPath && <Link to={analyticsReturnPath} className="rounded-md border border-blue-200 bg-white px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50">Back to Analytics</Link>}
+                {analyticsReturnPath && <Link to={analyticsReturnPath} state={{ reviewedAttempt: reviewAssignment.id }} className="rounded-md border border-blue-200 bg-white px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50">Back to Analytics</Link>}
                 <button type="button" onClick={() => { setReviewAssignment(null); clearAttemptLink(); }} className="rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">Close</button>
               </div>
             </div>
@@ -2448,7 +2448,7 @@ function EvidenceAuditModal({
             )}
           </div>
           <div className="mt-5 flex flex-wrap justify-end gap-2">
-            {analyticsReturnPath && <Link to={analyticsReturnPath} className="rounded-md border border-blue-200 bg-white px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50">Back to Analytics</Link>}
+            {analyticsReturnPath && <Link to={analyticsReturnPath} state={{ reviewedAttempt: assignment.id }} className="rounded-md border border-blue-200 bg-white px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50">Back to Analytics</Link>}
             {close}
           </div>
         </div>
