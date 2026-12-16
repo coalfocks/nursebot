@@ -1,5 +1,5 @@
 import { createSchoolViaAdminFunction, UNCONFIRMED_SCHOOL_MESSAGE } from '../lib/adminSchoolCreate';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, KeyRound, Loader2, Plus, Search, ShieldAlert, Trash2, UserX } from 'lucide-react';
 import AdminLayout from '../components/admin/AdminLayout';
 import { useAuthStore } from '../stores/authStore';
@@ -37,7 +37,14 @@ const invoke = async (body?: Record<string, unknown>) => {
 };
 
 export default function AdminUsers() {
-  const { profile, setActiveSchoolId } = useAuthStore();
+  const { user, profile } = useAuthStore();
+  if (!user?.id || user.id !== profile?.id || !isSuperAdmin(profile)) return <AdminLayout><div className="p-8"><ShieldAlert className="h-8 w-8 text-amber-600" /><h1 className="mt-3 text-xl font-semibold">Superadmin access required</h1></div></AdminLayout>;
+  return <AdminDirectory key={user.id} actorId={user.id} />;
+}
+
+function AdminDirectory({ actorId }: { actorId: string }) {
+  const { setActiveSchoolId } = useAuthStore();
+  const latestRead = useRef(0);
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [schools, setSchools] = useState<School[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
@@ -60,19 +67,36 @@ export default function AdminUsers() {
   const [scopeForm, setScopeForm] = useState({ role: 'school_admin', school_id: '' });
   const [form, setForm] = useState({ email: '', full_name: '', role: 'school_admin', school_id: '' });
 
-  const refresh = async () => {
-    setLoading(true); setError(null);
+  const refresh = useCallback(async () => {
+    const current = ++latestRead.current;
+    setLoading(true);
+    setError(null);
     try {
-      const data = await invoke(); setUsers(data.users); setSchools(data.schools); setAudit(data.audit);
-    } catch (err) { setError(err instanceof Error ? err.message : 'Unable to load admin users.'); }
-    finally { setLoading(false); }
-  };
-  const authorized = isSuperAdmin(profile);
+      const data = await invoke();
+      if (current !== latestRead.current) return;
+      setUsers(data.users);
+      setSchools(data.schools);
+      setAudit(data.audit);
+    } catch (err) {
+      if (current === latestRead.current) setError(err instanceof Error ? err.message : 'Unable to load admin users.');
+    } finally {
+      if (current === latestRead.current) setLoading(false);
+    }
+  }, []);
+  const linkedAccounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { profile } of users) {
+      const id = profile?.school_id;
+      if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    return counts;
+  }, [users]);
   const schoolInput = normalizeSchoolInput(schoolNameInput);
   const [schoolCreateError, setSchoolCreateError] = useState<string | null>(null);
   useEffect(() => {
-    if (authorized) void refresh();
-  }, [authorized, profile?.id]);
+    void refresh();
+    return () => { latestRead.current += 1; };
+  }, [refresh]);
 
   const schoolMap = useMemo(() => new Map(schools.map((school) => [school.id, school.name])), [schools]);
   const schoolName = useCallback((id: string | null) => schoolMap.get(id ?? '') ?? (id ? 'Unknown school' : 'All schools'), [schoolMap]);
@@ -91,7 +115,7 @@ export default function AdminUsers() {
   };
 
   const submitCreateSchool = async (inviteAdmin: boolean) => {
-    if (saving || !authorized || !schoolInput.ok) return;
+    if (saving || !schoolInput.ok) return;
     setSaving(true); setError(null); setNotice(null); setSchoolCreateError(null);
     try {
       const result = await createSchoolViaAdminFunction((name, options) => supabase.functions.invoke(name, options), schoolNameInput);
@@ -122,7 +146,7 @@ export default function AdminUsers() {
   };
 
   const submitDeleteSchool = async () => {
-    if (!schoolToDelete || saving || !authorized || schoolDeleteError) return;
+    if (!schoolToDelete || saving || schoolDeleteError) return;
     setSaving(true);
     setSchoolDeleteError(null);
     setNotice(null);
@@ -136,7 +160,9 @@ export default function AdminUsers() {
           !(result.deleted === true || (result.deleted === false && result.status === 'not_found'))) {
         throw new Error(DELETE_UNCONFIRMED);
       }
-      if (useAuthStore.getState().activeSchoolId === schoolToDelete.id) setActiveSchoolId(null);
+      const session = useAuthStore.getState();
+      if (session.user?.id !== actorId || session.profile?.id !== actorId || !isSuperAdmin(session.profile)) return;
+      if (session.activeSchoolId === schoolToDelete.id) setActiveSchoolId(null);
       setForm(current => current.school_id === schoolToDelete.id ? { ...current, school_id: '' } : current);
       setScopeForm(current => current.school_id === schoolToDelete.id ? { ...current, school_id: '' } : current);
       setSchools(current => current.filter(school => school.id !== schoolToDelete.id));
@@ -165,12 +191,12 @@ export default function AdminUsers() {
     finally { setSaving(false); }
   };
 
-  if (!isSuperAdmin(profile)) return <AdminLayout><div className="p-8"><ShieldAlert className="h-8 w-8 text-amber-600" /><h1 className="mt-3 text-xl font-semibold">Superadmin access required</h1></div></AdminLayout>;
+
 
   return <AdminLayout><div className="min-w-0 space-y-5 p-4 lg:p-6 [contain:inline-size]">
     <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
       <div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-wide text-blue-600">Superadmin only</p><h1 className="mt-2 text-2xl font-semibold text-slate-900">Admin Users</h1><p className="mt-2 max-w-3xl text-sm text-slate-600">Manage schools and educator access. Invitations use a one-time activation link.</p></div><div className="flex flex-wrap gap-2"><button disabled={saving} onClick={() => { setSchoolCreateError(null); setSchoolNameInput(''); setShowCreateSchool(true); }} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700"><Plus className="h-4 w-4" />Create school</button><button onClick={() => setShowInvite(true)} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white"><Plus className="h-4 w-4" />Invite user</button></div></div>
-      <div className="mt-5 flex items-center gap-3"><div className="relative min-w-0 max-w-xl flex-1"><Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" /><input aria-label="Search users" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search email, name, role, or school" className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm" /></div><button onClick={() => void refresh()} className="rounded-lg border border-slate-200 px-3 py-2 text-sm">Refresh</button></div>
+      <div className="mt-5 flex items-center gap-3"><div className="relative min-w-0 max-w-xl flex-1"><Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" /><input aria-label="Search users" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search email, name, role, or school" className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm" /></div><button onClick={() => void refresh()} disabled={saving || loading} className="rounded-lg border border-slate-200 px-3 py-2 text-sm">Refresh</button></div>
       {error && <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}{notice && <div role="status" className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</div>}
     </section>
 
@@ -196,17 +222,22 @@ export default function AdminUsers() {
               <div className="min-w-0">
                 <div className="break-words font-medium text-slate-900">{school.name}</div>
                 <div className="break-words text-xs text-slate-500">/{school.slug}</div>
+                {linkedAccounts.has(school.id) && (
+                  <span className="mt-1 inline-block text-xs text-slate-600">
+                    {linkedAccounts.get(school.id)} linked {linkedAccounts.get(school.id) === 1 ? 'account' : 'accounts'}
+                  </span>
+                )}
               </div>
               <button
                 type="button"
                 aria-label={`Delete ${school.name}`}
-                title="Delete school"
-                disabled={saving}
+                title={linkedAccounts.has(school.id) ? 'Schools with linked accounts are protected' : 'Delete school'}
+                disabled={saving || linkedAccounts.has(school.id)}
                 onClick={() => {
                   setSchoolDeleteError(null);
                   setSchoolToDelete(school);
                 }}
-                className="inline-flex min-h-9 min-w-9 shrink-0 items-center justify-center rounded-md text-red-700 hover:bg-red-50 focus-visible:ring-2 focus-visible:ring-red-600 disabled:opacity-50"
+                className="inline-flex min-h-9 min-w-9 shrink-0 disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-transparent items-center justify-center rounded-md text-red-700 hover:bg-red-50 focus-visible:ring-2 focus-visible:ring-red-600 disabled:opacity-50"
               >
                 <Trash2 aria-hidden="true" className="h-4 w-4" />
               </button>

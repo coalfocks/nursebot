@@ -6,6 +6,8 @@ import { beforeEach, expect, it, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => ({
   role: 'super_admin',
+  actor: 'actor',
+  profileId: 'actor',
   invoke: vi.fn(),
   setActiveSchoolId: vi.fn(),
   activeSchoolId: 'empty-school' as string | null,
@@ -14,7 +16,8 @@ const fixture = vi.hoisted(() => ({
 
 vi.mock('../stores/authStore', () => {
   const state = () => ({
-    profile: { id: 'actor', role: fixture.role },
+    user: { id: fixture.actor },
+    profile: { id: fixture.profileId, role: fixture.role },
     activeSchoolId: fixture.activeSchoolId,
     setActiveSchoolId: fixture.setActiveSchoolId,
   });
@@ -27,6 +30,7 @@ import AdminUsers from './AdminUsers';
 
 beforeEach(() => {
   fixture.role = 'super_admin';
+  fixture.actor = fixture.profileId = 'actor';
   fixture.setActiveSchoolId.mockReset();
   fixture.activeSchoolId = 'empty-school';
   fixture.schools = [
@@ -223,4 +227,35 @@ it('prevents blind retries when the deletion response was lost', async () => {
   await user.click(confirm);
   expect(fixture.invoke).toHaveBeenCalledTimes(2);
   expect(fixture.setActiveSchoolId).not.toHaveBeenCalled();
+});
+
+it('withholds the directory while a different account is waiting for its profile', () => {
+  fixture.actor = 'other';
+  render(<AdminUsers />);
+  expect(fixture.invoke).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Create school' })).toBeNull();
+});
+
+it('discards a pending delete confirmation when the signed-in administrator changes', async () => {
+  const view = render(<AdminUsers />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Delete Empty School' }));
+  expect(screen.getByRole('dialog')).toBeVisible();
+  fixture.actor = fixture.profileId = 'other';
+  view.rerender(<AdminUsers />);
+  await screen.findByText('/empty-school');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(fixture.invoke.mock.calls.map(([, options]) => options.body.action)).toEqual(['list', 'list']);
+});
+
+it('shows linked accounts before confirmation and leaves unused schools available for deletion', async () => {
+  fixture.invoke.mockResolvedValueOnce({ data: {
+    schools: fixture.schools, audit: [],
+    users: [{ auth: { id: 'learner', email: 'sample@example.test' },
+      profile: { id: 'learner', role: 'student', school_id: 'used-school', full_name: 'Sample' } }],
+  } });
+  render(<AdminUsers />);
+  const region = within(await screen.findByRole('region', { name: 'Schools' }));
+  expect(await region.findByText('1 linked account')).toBeVisible();
+  expect(region.getByRole('button', { name: 'Delete School With Cases' })).toBeDisabled();
+  expect(region.getByRole('button', { name: 'Delete Empty School' })).toBeEnabled();
 });
