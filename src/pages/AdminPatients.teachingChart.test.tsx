@@ -22,13 +22,19 @@ const demo = vi.hoisted(() => ({
   writeError: null as { message: string; code: string } | null,
 }));
 
-vi.mock('../stores/authStore', () => ({ useAuthStore: () => demo.auth }));
+vi.mock('../stores/authStore', () => ({ useAuthStore: () => ({ ...demo.auth, profile: { id: demo.auth.user.id, ...demo.auth.profile } }) }));
 vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => null }));
 vi.mock('../lib/supabase', () => ({
   supabase: {
-    rpc: (fn: string) => {
+    rpc: (fn: string, args: Record<string, unknown>) => {
       demo.rpcCalls.push(fn);
+      if (fn === 'delete_simulation_patient') {
+        const source = demo.rows.find(p => p.id === args.p_patient_id);
+        return Promise.resolve({ data: args.p_confirmation
+          ? {result:'deleted'}
+          : {...source, result:'eligible', room_count:1, confirmation:'a'.repeat(32)}, error:null });
+      }
       if (fn === 'patient_teaching_chart_ids') {
         return Promise.resolve(
           demo.linked ? { data: demo.linked, error: null } : { data: null, error: { message: 'function not found', code: 'PGRST202' } },
@@ -51,7 +57,11 @@ vi.mock('../lib/supabase', () => ({
   },
 }));
 
-import AdminPatients from './AdminPatients';
+import { MemoryRouter } from 'react-router-dom';
+import PatientDirectory from './AdminPatients';
+function AdminPatients() {
+  return <MemoryRouter><PatientDirectory /></MemoryRouter>;
+}
 
 const row = (id: string, over: Row = {}): Row => ({
   id,
@@ -178,12 +188,13 @@ describe('Super Admin: unchanged editing', () => {
     expect(within(rowFor('ld-shared')).queryByRole('button', { name: /edit/i })).not.toBeInTheDocument();
   });
 
-  it('delete of a teaching chart warns that every linked room is unlinked (capability unchanged)', async () => {
+  it('previews the exact chart and warns before the guarded unlink', async () => {
     await renderList();
     fireEvent.click(within(rowFor('owned-linked')).getByRole('button', { name: /delete/i }));
     await waitFor(() => expect(window.confirm).toHaveBeenCalled());
     expect(String((window.confirm as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0])).toMatch(/teaching chart.*every room/i);
-    await waitFor(() => expect(demo.updates.some((u) => 'deleted_at' in u)).toBe(true));
+    await waitFor(() => expect(demo.rpcCalls.filter(name => name === 'delete_simulation_patient')).toHaveLength(2));
+    expect(demo.updates).toEqual([]);
   });
 
   it('shows a clear message when the server refuses a teaching-chart write', async () => {

@@ -55,6 +55,7 @@ import { withTimeout } from '../features/emr/lib/labGenerationRecovery';
 import { Badge } from '../features/emr/components/ui/Badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../features/emr/components/ui/Tabs';
 import Navbar from '../components/Navbar';
+import EmrWorkspaceNavigation from '../components/admin/EmrWorkspaceNavigation';
 import AdminLayout from '../components/admin/AdminLayout';
 import { useAuthStore } from '../stores/authStore';
 import { canEditCaseContent, hasAdminAccess, isSuperAdmin, isTestUser } from '../lib/roles';
@@ -2121,7 +2122,10 @@ export default function EmrDashboard() {
 
   const adminShell = (
     <AdminLayout chartWorkspace>
-      <div className="flex-1">{content}</div>
+      <div className="admin-chart-workspace">
+        <EmrWorkspaceNavigation view="charts" />
+        {content}
+      </div>
       {vitalsEditor && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
           <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-md space-y-4" role="dialog" aria-label="Edit vitals" data-testid="overview-vitals-editor">

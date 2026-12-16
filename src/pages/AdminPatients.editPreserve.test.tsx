@@ -21,7 +21,7 @@ const demo = vi.hoisted(() => ({
   inserts: [] as Row[],
 }));
 
-vi.mock('../stores/authStore', () => ({ useAuthStore: () => demo.auth }));
+vi.mock('../stores/authStore', () => ({ useAuthStore: () => ({ ...demo.auth, profile: { id: demo.auth.user.id, ...demo.auth.profile } }) }));
 vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => null }));
 vi.mock('../lib/supabase', () => ({
@@ -55,7 +55,11 @@ vi.mock('../lib/supabase', () => ({
   },
 }));
 
-import AdminPatients from './AdminPatients';
+import { MemoryRouter } from 'react-router-dom';
+import PatientDirectory from './AdminPatients';
+function AdminPatients() {
+  return <MemoryRouter><PatientDirectory /></MemoryRouter>;
+}
 
 const listRow = (id: string, over: Row = {}): Row => ({
   id,
@@ -142,8 +146,10 @@ describe('Admin > Patients edit keeps non-form columns', () => {
     });
     expect(demo.updates).toHaveLength(0);
     expect(demo.inserts).toHaveLength(1);
+    expect(demo.inserts[0]).not.toHaveProperty('weight_kg');
     expect(demo.inserts[0]).toMatchObject({
       first_name: 'New',
+      code_status: 'Full Code',
       last_name: 'Synthetic',
       date_of_birth: '2000-02-29',
       gender: 'Other',
@@ -210,5 +216,34 @@ describe('Admin > Patients Read-only label on shared rows', () => {
     const owned = rowFor('Last-owned-a');
     if (profile.role === 'super_admin') expect(within(owned).queryByText('Read-only')).toBeNull();
     else expect(within(owned).getByTestId('teaching-chart-read-only')).toHaveTextContent('Read-only');
+  });
+});
+
+describe('New chart measurements', () => {
+  it('writes the entered kg once with the default status and never edits a previous weight', async () => {
+    await renderLoaded();
+    fireEvent.change(field('First name'), { target: { value: 'Sim' } });
+    fireEvent.change(field('Last name'), { target: { value: 'Practice' } });
+    fireEvent.change(field('Date of birth'), { target: { value: '2000-01-02' } });
+    fireEvent.change(screen.getByLabelText('Weight (kg)'), { target: { value: '79.2' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Create patient' })); });
+    expect(demo.inserts).toHaveLength(1);
+    expect(demo.inserts[0]).toMatchObject({weight_kg:79.2, code_status:'Full Code', school_id:'school-a'});
+    expect(screen.getByLabelText('Weight (kg)')).toHaveValue(null);
+    fireEvent.change(screen.getByRole('searchbox'), {target:{value:''}});
+    fireEvent.click(within(rowFor('Last-owned-a')).getByRole('button', { name: /Edit/ }));
+    expect(screen.queryByLabelText('Weight (kg)')).toBeNull();
+    expect(screen.queryByText('Full Code')).toBeNull();
+  });
+  it.each(['-1', '0', '401'])('rejects invalid kg %s before any mutation', async weight => {
+    await renderLoaded();
+    fireEvent.change(field('First name'), { target: { value: 'Sim' } });
+    fireEvent.change(field('Last name'), { target: { value: 'Practice' } });
+    fireEvent.change(field('Date of birth'), { target: { value: '2000-01-02' } });
+    const entry = screen.getByLabelText('Weight (kg)');
+    fireEvent.change(entry, {target:{value:weight}});
+    fireEvent.submit(entry.closest('form')!);
+    expect(demo.inserts).toHaveLength(0);
+    expect(screen.getByRole('alert')).toHaveTextContent(/weight/i);
   });
 });

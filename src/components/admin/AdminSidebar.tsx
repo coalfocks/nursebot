@@ -48,7 +48,6 @@ export default function AdminSidebar({ collapsed: collapsedProp, onToggle }: Adm
     { label: 'Analytics', to: '/admin/analytics', icon: BarChart3 },
     { label: 'Data Download', to: '/admin/data-download', icon: Download },
     { label: 'Walkthrough Videos', to: '/admin/walkthrough-videos', icon: Video },
-    { label: 'Patients', to: '/admin/patients', icon: UserPlus },
     { label: 'Rooms', to: '/admin/rooms', icon: School },
     ...(isSuperAdmin(profile) ? [{ label: 'Admin Users', to: '/superadmin/users', icon: UserPlus }] : []),
     { label: 'Profile Settings', to: '/profile', icon: Settings },

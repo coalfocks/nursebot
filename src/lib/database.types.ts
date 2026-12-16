@@ -2305,6 +2305,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      delete_simulation_patient: {
+        Args: { p_patient_id: string; p_expected_school_id: string | null; p_confirmation: string | null }
+        Returns: Json
+      }
       auto_complete_assignments: { Args: never; Returns: undefined }
     }
     Enums: {

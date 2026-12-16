@@ -122,3 +122,12 @@ describe('EMR patient record: read-only for non-Super-Admin (teaching chart)', (
     expect(screen.getByTestId('emr-patient-header')).toHaveTextContent('Lopez, Maria');
   });
 });
+
+it.each(['school_admin', 'super_admin'])('offers Add Patient at the top of the %s EMR', async role => {
+  await renderAs(role);
+  expect(screen.getByRole('link', { name: 'Add Patient' })).toHaveAttribute('href', '/ehr/patients');
+});
+it.each(['student', 'test_user'])('keeps patient management out of the %s chart', async role => {
+  await renderAs(role);
+  expect(screen.queryByRole('navigation', { name: 'EMR workspace' })).toBeNull();
+});

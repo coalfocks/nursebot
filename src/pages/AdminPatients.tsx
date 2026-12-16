@@ -1,8 +1,12 @@
+import { isPlausibleWeightKg } from '../features/emr/lib/patientWeight';
 import { resolveNewPatientCodeStatus } from '../features/emr/lib/codeStatus';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import AdminLayout from '../components/admin/AdminLayout';
 import { useAuthStore } from '../stores/authStore';
 import { supabase } from '../lib/supabase';
+import { Link } from 'react-router-dom';
+import EmrWorkspaceNavigation from '../components/admin/EmrWorkspaceNavigation';
+import { readDeletionDecision, deletionMessage } from '../lib/patientDeletion';
 import { isSchoolAdmin, isSuperAdmin } from '../lib/roles';
 import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
 import { Trash2, Edit, Lock } from 'lucide-react';
@@ -32,9 +36,19 @@ const emptyForm = () => ({
   dob: '',
   gender: 'Other',
   allergies: '',
+  weight: '',
 });
 
 export default function AdminPatients() {
+  const { profile, user, activeSchoolId } = useAuthStore();
+  const school = isSuperAdmin(profile) ? activeSchoolId : profile?.school_id;
+  if (!profile || !user?.id || profile.id !== user.id || (!isSuperAdmin(profile) && !(isSchoolAdmin(profile) && school))) {
+    return <main role="alert">Sign in with a verified administrator account to open patient management.</main>;
+  }
+  return <ScopedPatients key={JSON.stringify([profile.id, profile.role, school])} />;
+}
+
+function ScopedPatients() {
   const { profile, activeSchoolId } = useAuthStore();
   const scopedSchoolId = isSuperAdmin(profile) ? activeSchoolId : profile?.school_id ?? null;
   const [patients, setPatients] = useState<AdminPatientRow[]>([]);
@@ -46,7 +60,18 @@ export default function AdminPatients() {
   const [isSaving, setIsSaving] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
 
-  const schoolIdForCreate = useMemo(() => scopedSchoolId ?? null, [scopedSchoolId]);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [deletionError, setDeletionError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [filter, setFilter] = useState('');
+  const busy = useRef(false);
+  const active = useRef(true);
+  useLayoutEffect(() => {
+    active.current = true;
+    const request = sequencer.current;
+    return () => { active.current = false; request.invalidate(); };
+  }, []);
+  const schoolIdForCreate = scopedSchoolId;
 
   // Server-side scope: the RPC derives the caller's allowed school(s) from their profile.
   // Only the latest request may update the list (stale responses after a school switch are dropped).
@@ -93,8 +118,16 @@ export default function AdminPatients() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy.current || isSaving || loading || loadError || (!editingId && !schoolIdForCreate)) return;
+    setNotice('');
+    setDeletionError('');
     if (!form.firstName.trim() || !form.lastName.trim() || !form.mrn.trim() || !form.dob.trim()) {
       setError('Please fill all required fields.');
+      return;
+    }
+    const weight = !editingId && form.weight.trim() ? Number(form.weight) : null;
+    if (weight !== null && !isPlausibleWeightKg(weight)) {
+      setError('Enter a weight greater than zero and at most 400 kg, or leave it blank if unknown.');
       return;
     }
     const editingRow = editingId ? rowsById.get(editingId) : undefined;
@@ -103,6 +136,7 @@ export default function AdminPatients() {
       return;
     }
     setError('');
+    busy.current = true;
     setIsSaving(true);
     try {
       if (editingId) {
@@ -116,22 +150,31 @@ export default function AdminPatients() {
       } else {
         const { error: insertError } = await supabase
           .from('patients')
-          .insert([{ ...buildPatientCreatePayload(form, schoolIdForCreate), code_status: resolveNewPatientCodeStatus().codeStatus }]);
+          .insert([{
+            ...buildPatientCreatePayload(form, schoolIdForCreate),
+            code_status: resolveNewPatientCodeStatus().codeStatus,
+            ...(weight === null ? {} : { weight_kg: weight }),
+          }]);
         if (insertError) throw insertError;
       }
+      if (!active.current) return;
       setForm(emptyForm());
       setEditingId(null);
+      setFilter(form.mrn.trim());
       await latestFetch.current();
     } catch (err) {
       console.error('Failed to save patient', err);
       setError(patientWriteErrorMessage(err, 'Failed to save patient.'));
     } finally {
+      busy.current = false;
       setIsSaving(false);
     }
   };
 
   const startEdit = (patient: AdminPatientRow) => {
-    if (!canEditAdminPatient(patient, profile)) return;
+    if (busy.current || !canEditAdminPatient(patient, profile)) return;
+    setDeletionError('');
+    setNotice('');
     setEditingId(patient.id);
     setForm({
       firstName: patient.first_name ?? '',
@@ -139,41 +182,70 @@ export default function AdminPatients() {
       mrn: patient.mrn ?? '',
       dob: toDateInputValue(patient.date_of_birth),
       gender: patient.gender || 'Other',
+      weight: '',
       allergies: (patient.allergies ?? []).join(', '),
     });
   };
 
+  const visible = useMemo(() => {
+    const query = filter.trim().toLowerCase();
+    if (!query) return patients;
+    return patients.filter(p => [p.first_name + ' ' + p.last_name, p.last_name + ', ' + p.first_name,
+      p.mrn, ...p.room_labels].some(value => value.toLowerCase().includes(query)));
+  }, [patients, filter]);
+
   const handleDelete = async (patient: AdminPatientRow) => {
-    if (!canEditAdminPatient(patient, profile)) return;
-    const prompt = patient.teaching_chart
-      ? `Delete teaching chart ${patient.first_name} ${patient.last_name}? It is linked to a case room; deleting unlinks it from every room that uses it.`
-      : `Delete patient ${patient.first_name} ${patient.last_name}? This will unlink from rooms.`;
-    if (!window.confirm(prompt)) {
-      return;
-    }
+    if (busy.current || !isSuperAdmin(profile) || !canEditAdminPatient(patient, profile)
+      || !patient.id || (scopedSchoolId && patient.school_id !== scopedSchoolId)) return;
+    busy.current = true;
+    setDeleting(patient.id);
+    setNotice('');
+    setDeletionError('');
+    let sent = false;
     try {
-      const timestamp = new Date().toISOString();
-      await supabase.from('rooms').update({ patient_id: null }).eq('patient_id', patient.id);
-      const { error } = await supabase
-        .from('patients')
-        .update({ deleted_at: timestamp, room_id: null })
-        .eq('id', patient.id);
-      if (error) throw error;
-      await latestFetch.current();
-    } catch (err) {
-      console.error('Failed to delete patient', err);
-      alert(patientWriteErrorMessage(err, 'Failed to delete patient.'));
+      const check = await readDeletionDecision(patient, null);
+      if (!active.current) return;
+      if (check.result !== 'eligible') {
+        setDeletionError(deletionMessage(check.result));
+        if (check.result === 'stale' || check.result === 'already_deleted' || check.result === 'not_found') await latestFetch.current();
+        return;
+      }
+      const count = check.roomCount;
+      const kind = count ? 'teaching chart' : 'patient';
+      const effect = count ? ` This will unlink every room using the chart (${count} room${count === 1 ? '' : 's'}).` : '';
+      const name = `${patient.first_name} ${patient.last_name} (MRN ${patient.mrn})`;
+      if (!window.confirm(`Delete ${kind} ${name}?${effect} The chart will be archived.`) || !active.current) return;
+
+      sent = true;
+      const receipt = await readDeletionDecision(patient, check.confirmation);
+      if (!active.current) return;
+      if (receipt.result === 'deleted') setNotice(`Archived ${name}.`);
+      else setDeletionError(deletionMessage(receipt.result));
+    } catch {
+      if (active.current) setDeletionError(sent
+        ? 'Could not confirm deletion. Check the refreshed list before trying again.'
+        : 'Could not check deletion eligibility. No deletion was requested.');
+    } finally {
+      if (active.current) {
+        if (sent) {
+          if (editingId === patient.id) { setEditingId(null); setForm(emptyForm()); }
+          await latestFetch.current();
+        }
+        setDeleting(null);
+      }
+      busy.current = false;
     }
   };
 
   return (
     <AdminLayout>
-      <div className="max-w-6xl mx-auto py-8 px-4">
-        <div className="flex items-center justify-between mb-6">
+      <EmrWorkspaceNavigation view="patients" />
+      <div className="max-w-screen-2xl mx-auto py-5 px-4">
+        <div className="flex flex-wrap items-center gap-3 justify-between mb-4">
           <div>
             <h1 className="text-2xl font-bold text-slate-900">Patients</h1>
             <p className="text-sm text-slate-600">
-              Create and manage EMR patients independent of rooms. Link them to rooms later as needed.
+              Create a chart, then link it to a room in Rooms. Select a name to open the chart.
             </p>
           </div>
           {(isSuperAdmin(profile) || isSchoolAdmin(profile)) && (
@@ -181,102 +253,127 @@ export default function AdminPatients() {
           )}
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <form onSubmit={handleSubmit} className="bg-white shadow rounded-lg p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold text-slate-900">{editingId ? 'Edit Patient' : 'Create Patient'}</h2>
-              {editingId && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingId(null);
-                    setForm(emptyForm());
-                  }}
-                  className="text-xs text-blue-600 hover:text-blue-800"
-                >
-                  Cancel edit
-                </button>
-              )}
-            </div>
-            {error && <p className="text-sm text-red-600">{error}</p>}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-slate-700">First name</label>
-                <input
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-blue-500"
-                  value={form.firstName}
-                  onChange={(e) => setForm((prev) => ({ ...prev, firstName: e.target.value }))}
-                  required
-                />
+        <div className="grid grid-cols-1 gap-5 xl:grid-cols-[22rem_minmax(0,1fr)]">
+          <form onSubmit={handleSubmit} className="self-start bg-white shadow rounded-lg p-5 space-y-4">
+            <fieldset disabled={isSaving || !!deleting} className="min-w-0 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-semibold text-slate-900">{editingId ? 'Edit Patient' : 'Create Patient'}</h2>
+                {editingId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingId(null);
+                      setForm(emptyForm());
+                    }}
+                    className="text-xs text-blue-600 hover:text-blue-800"
+                  >
+                    Cancel edit
+                  </button>
+                )}
               </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700">Last name</label>
-                <input
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-blue-500"
-                  value={form.lastName}
-                  onChange={(e) => setForm((prev) => ({ ...prev, lastName: e.target.value }))}
-                  required
-                />
+              {!editingId && !schoolIdForCreate && <p className="text-sm text-amber-800">Choose a school to create a patient.</p>}
+              {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="chart-first" className="block text-sm font-medium text-slate-700">First name</label>
+                  <input id="chart-first"
+                    className="mt-1 min-w-0 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-blue-500"
+                    value={form.firstName}
+                    onChange={(e) => setForm((prev) => ({ ...prev, firstName: e.target.value }))}
+                    required
+                  />
+                </div>
+                <div>
+                  <label htmlFor="chart-last" className="block text-sm font-medium text-slate-700">Last name</label>
+                  <input id="chart-last"
+                    className="mt-1 min-w-0 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-blue-500"
+                    value={form.lastName}
+                    onChange={(e) => setForm((prev) => ({ ...prev, lastName: e.target.value }))}
+                    required
+                  />
+                </div>
               </div>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-slate-700">MRN</label>
-                <input
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-blue-500"
-                  value={form.mrn}
-                  onChange={(e) => setForm((prev) => ({ ...prev, mrn: e.target.value }))}
-                  required
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="sm:col-span-2">
+                  <label htmlFor="chart-mrn" className="block text-sm font-medium text-slate-700">MRN</label>
+                  <input id="chart-mrn"
+                    className="mt-1 min-w-0 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-blue-500"
+                    value={form.mrn}
+                    onChange={(e) => setForm((prev) => ({ ...prev, mrn: e.target.value }))}
+                    required
+                  />
+                </div>
+                <div>
+                  <label htmlFor="chart-dob" className="block text-sm font-medium text-slate-700">Date of birth</label>
+                  <input id="chart-dob"
+                    type="date"
+                    className="mt-1 min-w-0 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-blue-500"
+                    value={form.dob}
+                    onChange={(e) => setForm((prev) => ({ ...prev, dob: e.target.value }))}
+                    required
+                  />
+                </div>
+                <div>
+                  <label htmlFor="chart-gender" className="block text-sm font-medium text-slate-700">Gender</label>
+                  <select id="chart-gender"
+                    className="mt-1 min-w-0 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-blue-500"
+                    value={form.gender}
+                    onChange={(e) => setForm((prev) => ({ ...prev, gender: e.target.value }))}
+                  >
+                    <option value="Male">Male</option>
+                    <option value="Female">Female</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
+                {!editingId && <>
+                  <div>
+                    <label htmlFor="chart-weight" className="block text-sm font-medium text-slate-700">Weight (kg)</label>
+                    <input id="chart-weight" type="number" inputMode="decimal" min="0" max="400" step="any"
+                      className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                      placeholder="If known" value={form.weight}
+                      onChange={event => setForm(prev => ({ ...prev, weight: event.target.value }))} />
+                  </div>
+                  <div>
+                    <span className="block text-sm font-medium text-slate-700">Code status</span>
+                    <span className="mt-1 block rounded-md bg-slate-100 px-3 py-2 text-sm">{resolveNewPatientCodeStatus().codeStatus}</span>
+                  </div>
+                </>}
+                <div className="sm:col-span-2">
+                  <label htmlFor="chart-allergies" className="block text-sm font-medium text-slate-700">Allergies (comma separated)</label>
+                  <input id="chart-allergies"
+                    className="mt-1 min-w-0 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-blue-500"
+                    value={form.allergies}
+                    onChange={(e) => setForm((prev) => ({ ...prev, allergies: e.target.value }))}
+                    placeholder="e.g., penicillin, latex"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700">Date of birth</label>
-                <input
-                  type="date"
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-blue-500"
-                  value={form.dob}
-                  onChange={(e) => setForm((prev) => ({ ...prev, dob: e.target.value }))}
-                  required
-                />
-              </div>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-slate-700">Gender</label>
-                <select
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-blue-500"
-                  value={form.gender}
-                  onChange={(e) => setForm((prev) => ({ ...prev, gender: e.target.value }))}
-                >
-                  <option value="Male">Male</option>
-                  <option value="Female">Female</option>
-                  <option value="Other">Other</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700">Allergies (comma separated)</label>
-                <input
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-blue-500"
-                  value={form.allergies}
-                  onChange={(e) => setForm((prev) => ({ ...prev, allergies: e.target.value }))}
-                  placeholder="e.g., penicillin, latex"
-                />
-              </div>
-            </div>
-            <button
-              type="submit"
-              disabled={isSaving}
-              className="inline-flex items-center justify-center rounded-md bg-blue-600 text-white px-4 py-2 text-sm font-medium hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50"
-            >
-              {isSaving ? 'Saving...' : editingId ? 'Update patient' : 'Create patient'}
-            </button>
+              <button
+                type="submit"
+                disabled={isSaving || !!deleting || loading || !!loadError || (!editingId && !schoolIdForCreate)}
+                className="inline-flex items-center justify-center rounded-md bg-blue-600 text-white px-4 py-2 text-sm font-medium hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50"
+              >
+                {isSaving ? 'Saving...' : editingId ? 'Update patient' : 'Create patient'}
+              </button>
+            </fieldset>
           </form>
 
-          <div className="bg-white shadow rounded-lg p-5">
+          <div className="min-w-0 bg-white shadow rounded-lg p-5">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-lg font-semibold text-slate-900">Patients</h2>
-              <p className="text-sm text-slate-500">{patients.length} total</p>
+              <p className="text-sm text-slate-500">{filter ? `${visible.length} of ` : ''}{patients.length} total</p>
             </div>
+            <label className="mb-3 block text-sm font-medium text-slate-700">Search patients
+              <input type="search" value={filter} onChange={event => {
+                  setFilter(event.target.value);
+                  setDeletionError('');
+                  setNotice('');
+                }} disabled={!!deleting}
+                className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal"
+                placeholder="Name, MRN or room" />
+            </label>
+            {deletionError && <p role="alert" className="mb-3 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">{deletionError}</p>}
+            {notice && <p role="status" className="mb-3 text-sm text-emerald-800">{notice}</p>}
             {loadError ? (
               <div role="alert" className="text-sm text-red-600 space-y-2">
                 <p>{loadError}</p>
@@ -290,7 +387,7 @@ export default function AdminPatients() {
               </div>
             ) : loading ? (
               <p className="text-sm text-slate-500">Loading patients...</p>
-            ) : patients.length === 0 ? (
+            ) : visible.length === 0 ? (
               <p className="text-sm text-slate-500">No patients found.</p>
             ) : (
               <div className="overflow-x-auto">
@@ -308,7 +405,7 @@ export default function AdminPatients() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {patients.map((p) => {
+                    {visible.map((p) => {
                       const badge = sharingBadge(p);
                       const rooms = formatRoomLabels(p.room_labels);
                       const teachingLocked = isTeachingChartLocked(p, profile);
@@ -321,7 +418,8 @@ export default function AdminPatients() {
                         >
                           <td className="px-3 py-2 text-slate-900">
                             <div>
-                              {p.last_name}, {p.first_name}
+                              <Link to={`/ehr?patientId=${encodeURIComponent(p.id)}`} aria-label={`Open chart for ${p.first_name} ${p.last_name}, MRN ${p.mrn}`}
+                                className="font-semibold text-blue-700 hover:underline">{p.last_name}, {p.first_name}</Link>
                             </div>
                             {badge && (
                               <span
@@ -365,13 +463,17 @@ export default function AdminPatients() {
                             {formatCalendarDate(p.date_of_birth)}
                           </td>
                           <td className="px-3 py-2 text-slate-600">{rooms.length ? rooms.join(', ') : '—'}</td>
-                          <td className="px-3 py-2 text-slate-600">{p.school_id || '—'}</td>
+                          <td className="max-w-36 break-words px-3 py-2 text-slate-600">
+                            {!p.school_id ? 'Unassigned' : p.school_id === scopedSchoolId ? 'Selected school'
+                              : p.access === 'shared' ? 'Shared' : <details><summary className="cursor-pointer">School ID</summary>{p.school_id}</details>}
+                          </td>
                           {isSuperAdmin(profile) && (
                             <td className="px-3 py-2 text-slate-600 space-x-2">
                               {canEditAdminPatient(p, profile) ? (
                                 <>
                                   <button
                                     type="button"
+                                    disabled={isSaving || !!deleting}
                                     onClick={() => startEdit(p)}
                                     className="inline-flex items-center px-2 py-1 text-xs rounded-md border border-gray-200 hover:bg-gray-50"
                                   >
@@ -379,10 +481,11 @@ export default function AdminPatients() {
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={isSaving || !!deleting}
                                     onClick={() => void handleDelete(p)}
                                     className="inline-flex items-center px-2 py-1 text-xs rounded-md border border-red-200 text-red-700 hover:bg-red-50"
                                   >
-                                    <Trash2 className="h-4 w-4 mr-1" /> Delete
+                                    <Trash2 className="h-4 w-4 mr-1" /> {deleting === p.id ? 'Checking…' : 'Delete'}
                                   </button>
                                 </>
                               ) : (
