@@ -172,7 +172,11 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
     setIsLoading(false);
   }, [assignmentId]);
   const [isCompleting, setIsCompleting] = useState(false);
-  const [status, setStatus] = useState(assignmentStatus);
+  const [observedStatus, setStatus] = useState(assignmentStatus);
+  const status = assignmentStatus === 'completed' ? 'completed' : observedStatus;
+  const reviewing = status === 'completed';
+  const reviewingRef = useRef(reviewing);
+  reviewingRef.current = reviewing;
   const [isAssistantTyping, setIsAssistantTyping] = useState(false);
   const [patientLink, setPatientLink] = useState<{ patientId: string; roomId?: number } | null>(null);
   const [isLoadingPatient, setIsLoadingPatient] = useState(false);
@@ -361,7 +365,8 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
 
         setAssignmentTimeline((assignmentResult.data ?? null) as AssignmentTimelineRow | null);
         setCompletionHintViews(parseCompletionHintViews(assignmentResult.data?.completion_hint_views ?? {}));
-        setStatus(assignmentResult.data?.status ?? assignmentStatus);
+        const nextStatus = assignmentResult.data?.status ?? assignmentStatus;
+        setStatus(previous => previous === 'completed' ? previous : nextStatus);
         setOrders(nextOrders);
         setLabs(nextLabs);
         setVitals(nextVitals);
@@ -530,12 +535,16 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
 
   const initializeChat = useCallback(async () => {
     if (!assignmentId || initializingRef.current) return;
+    const scope = captureNurseScope();
+    const canStart = () => !reviewingRef.current && isNurseScopeCurrent(scope);
     initializingRef.current = true;
     
     try {
       console.log('Starting chat initialization');
       
       await fetchMessages();
+      // An empty saved transcript is still history. Never synthesize a page during review.
+      if (!canStart()) return;
       await new Promise(resolve => setTimeout(resolve, 500));
       
       if (messagesRef.current.length > 0) {
@@ -563,9 +572,22 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
         return;
       }
       
+      if (!canStart()) return;
+      const { data: current, error: statusError } = await supabase
+        .from('student_room_assignments')
+        .select('status')
+        .eq('id', assignmentId)
+        .maybeSingle();
+      if (statusError) throw statusError;
+      if (!canStart() || !current?.status) return;
+      if (current.status === 'completed') {
+        setStatus('completed');
+        return;
+      }
       console.log('No messages found, generating initial prompt');
       
       const systemPrompt = await generateInitialPrompt(roomNumber);
+      if (!canStart()) return;
       if (!systemPrompt) {
         throw new Error('Failed to generate initial prompt');
       }
@@ -605,7 +627,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
     } finally {
       initializingRef.current = false;
     }
-  }, [assignmentId, fetchMessages, queueMessageForDisplay, roomNumber]);
+  }, [assignmentId, captureNurseScope, fetchMessages, isNurseScopeCurrent, queueMessageForDisplay, roomNumber]);
 
   // Set up subscription when component mounts
   useEffect(() => {
@@ -726,7 +748,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
   };
 
   const completeAssignment = async () => {
-    if (!assignmentId || isCompleting || isSavingProgressNote) return;
+    if (reviewing || !assignmentId || isCompleting || isSavingProgressNote) return;
 
     const progressNote = progressNoteDraft.trim();
     if (!progressNote) return;
@@ -816,6 +838,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
   };
 
   const toggleCompletionHint = async (key: CompletionHintKey) => {
+    if (reviewing) return;
     const nextExpanded = !expandedCompletionHints[key];
     setExpandedCompletionHints((prev) => ({
       ...prev,
@@ -864,7 +887,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
   };
 
   const handleBedsideContinue = async () => {
-    if (!assignmentId || isCompleting) return;
+    if (reviewing || !assignmentId || isCompleting) return;
     setIsCompleting(true);
     try {
       const { error: updateError } = await supabase
@@ -872,8 +895,10 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
         .update({
           status: 'bedside',
         })
-        .eq('id', assignmentId);
+        .eq('id', assignmentId)
+        .neq('status', 'completed');
       if (updateError) throw updateError;
+      if (reviewingRef.current) return;
       setStatus('bedside');
       setAssignmentTimeline((prev) =>
         prev
@@ -892,7 +917,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
   };
 
   const submitPatientQuestion = async (question: string) => {
-    if (!question || !bedsideConfig.patientChatEnabled || !bedsideConfig.patientChatPrompt) return;
+    if (reviewing || !question || !bedsideConfig.patientChatEnabled || !bedsideConfig.patientChatPrompt) return;
 
     const requestId = patientRequestIdRef.current ?? crypto.randomUUID();
     patientRequestIdRef.current = requestId;
@@ -1181,26 +1206,28 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
                 </p>
               </div>
             )}
-            {!bedsideConfig.patientChatConfigured && !bedsideError && (
+            {reviewing && <p className="text-sm text-slate-600">Completed case · bedside history only</p>}
+            {!reviewing && !bedsideConfig.patientChatConfigured && !bedsideError && (
               <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
                 Patient conversation could not be loaded. Retry after the room configuration is available.
               </div>
             )}
-            {bedsideError && (
+            {reviewing && bedsideError && <p role="alert">{bedsideError}</p>}
+            {!reviewing && bedsideError && (
               <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">
                 <div className="flex items-center justify-between gap-3"><span>{bedsideError}</span><button type="button" className="font-semibold underline" disabled={isPatientReplying || !bedsideInput.trim()} onClick={() => { setBedsideError(null); void submitPatientQuestion(bedsideInput.trim()); }}>Retry</button></div>
               </div>
             )}
-            {bedsideConfig.patientChatConfigured && !bedsideConfig.patientChatEnabled && !bedsideError && (
+            {!reviewing && bedsideConfig.patientChatConfigured && !bedsideConfig.patientChatEnabled && !bedsideError && (
               <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
                 {bedsideConfig.disableReason || 'This authored case does not allow the patient to participate in conversation.'}
               </div>
             )}
-            {bedsideConfig.patientChatEnabled && (
+            {(reviewing || bedsideConfig.patientChatEnabled) && (
               <div className="space-y-3">
                 <div className="max-h-80 space-y-2 overflow-y-auto rounded-md border border-slate-200 bg-slate-50 p-3">
                   {bedsideMessages.length === 0 ? (
-                    <p className="text-sm text-slate-500">Ask the {bedsideConfig.speaker} a focused bedside question.</p>
+                    <p className="text-sm text-slate-500">{reviewing ? 'No bedside messages recorded.' : `Ask the ${bedsideConfig.speaker} a focused bedside question.`}</p>
                   ) : (
                     bedsideMessages.map((message, index) => (
                       <div
@@ -1224,7 +1251,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
                     </div>
                   )}
                 </div>
-                <form onSubmit={handlePatientChatSubmit} className="flex flex-col gap-2">
+                {!reviewing && <form onSubmit={handlePatientChatSubmit} className="flex flex-col gap-2">
                   <label htmlFor="bedside-question" className="text-sm font-medium text-slate-700">Ask the {bedsideConfig.speaker} a question</label>
                   <div className="flex gap-2">
                   <textarea
@@ -1246,7 +1273,7 @@ export function ChatInterface({ assignmentId, roomNumber, roomId, scenarioBaseli
                     {isPatientReplying ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                   </button>
                   </div>
-                </form>
+                </form>}
               </div>
             )}
             <div className="space-y-2">

@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 const { writes, dbState } = vi.hoisted(() => ({
   writes: [] as Array<{ table: string; op: string }>,
-  dbState: { status: 'in_progress' },
+  dbState: { status: 'in_progress', empty: false },
 }));
 
 vi.mock('../lib/supabase', () => {
@@ -16,8 +16,8 @@ vi.mock('../lib/supabase', () => {
     get student_room_assignments() {
       return { status: dbState.status, student_progress_note: null, completed_at: null, completion_hint_views: {} };
     },
-    rooms: { bedside_hint: null, completion_hint: null, emr_context: null },
-    patient_chat_messages: [],
+    rooms: { patient_conversation_enabled: true, patient_conversation_prompt: 'Fixture', bedside_hint: null, completion_hint: null, emr_context: null },
+    patient_chat_messages: [{ role: 'patient', content: 'A saved bedside answer' }],
   };
   const builder = (table: string) => {
     let single = false;
@@ -33,7 +33,7 @@ vi.mock('../lib/supabase', () => {
     api.single = () => { single = true; return api; };
     api.maybeSingle = api.single;
     api.then = (resolve: (value: unknown) => void) => {
-      const value = fixtures[table];
+      const value = dbState.empty && table === 'chat_messages' ? [] : fixtures[table];
       const data = single && Array.isArray(value) ? value[0] ?? null : value ?? (single ? null : []);
       resolve({ data, error: null });
     };
@@ -70,6 +70,7 @@ vi.mock('../features/emr/lib/api', () => ({
 
 vi.mock('../lib/openai', () => ({ generateInitialPrompt: vi.fn(async () => 'prompt') }));
 
+import { supabase } from '../lib/supabase';
 import { ChatInterface } from './ChatInterface';
 
 const renderChat = (props: Partial<React.ComponentProps<typeof ChatInterface>> = {}) =>
@@ -83,6 +84,8 @@ const renderChat = (props: Partial<React.ComponentProps<typeof ChatInterface>> =
 
 describe('ChatInterface workspace layout', () => {
   beforeEach(() => {
+    vi.clearAllMocks();
+    dbState.empty = false;
     writes.length = 0;
     dbState.status = 'in_progress';
   });
@@ -121,6 +124,8 @@ describe('ChatInterface workspace layout', () => {
   it('Complete still only opens the existing confirmation gate (no write until the note is submitted)', async () => {
     renderChat();
     await screen.findByText('BP 98/60, HR 118.');
+    vi.clearAllMocks();
+    dbState.empty = false;
     writes.length = 0;
     fireEvent.click(screen.getByRole('button', { name: 'Complete' }));
     expect(screen.getByText('Finish this case?')).toBeInTheDocument();
@@ -137,5 +142,42 @@ describe('ChatInterface workspace layout', () => {
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message the nurse' })).toBeDisabled());
     expect(screen.getByRole('textbox', { name: 'Message the nurse' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Complete' })).toBeDisabled();
+  });
+
+  it.each(['completed', 'in_progress'])('opens an empty %s transcript without starting a completed encounter', async (status) => {
+    vi.useFakeTimers();
+    try {
+      dbState.empty = true;
+      dbState.status = status;
+      renderChat({ assignmentStatus: status });
+      await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+      expect(supabase.functions.invoke).toHaveBeenCalledTimes(status === 'completed' ? 0 : 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never starts an opener if the timeline read reports completion during startup', async () => {
+    vi.useFakeTimers();
+    try {
+      dbState.empty = true;
+      dbState.status = 'completed';
+      renderChat();
+      await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+      expect(supabase.functions.invoke).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps bedside history readable without reopening a finished case', async () => {
+    dbState.status = 'completed';
+    renderChat({ assignmentStatus: 'completed' });
+    await screen.findByText('BP 98/60, HR 118.');
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Bedside' }));
+    expect(await screen.findByText('A saved bedside answer')).toBeVisible();
+    expect(writes).toHaveLength(0);
+    expect(screen.getByRole('textbox', { name: 'Message the nurse' })).toBeDisabled();
+    expect(screen.getByText('Completed case · bedside history only')).toBeVisible();
   });
 });

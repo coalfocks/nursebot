@@ -315,7 +315,7 @@ function AttemptView({ assignmentId, ownerId }: { assignmentId: string; ownerId:
           </aside>
         )}
       </main>
-      {assignment && <ConsultantPortal assignmentId={assignment.id} open={consultantOpen} onClose={() => setConsultantOpen(false)} />}
+      {assignment && <ConsultantPortal assignmentId={assignment.id} readOnly={showSidebar} open={consultantOpen} onClose={() => setConsultantOpen(false)} />}
     </div>
   );
 } 
