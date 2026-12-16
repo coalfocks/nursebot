@@ -15,6 +15,7 @@ export type PagingMockOptions = {
   tieSeed?: number | false;
   /** Called before each request is answered with the 0-based request number; may mutate `rows` (insert/delete). */
   beforeRequest?: (request: number, rows: MockRow[]) => void;
+  pageError?: (request: number, limit: number | null) => unknown;
   /** Rows visible to the caller (RLS). */
   visible?: Predicate;
   /** Columns that do not exist (pre-migration). */
@@ -84,6 +85,11 @@ export function createPagingMock(options: PagingMockOptions) {
         const run = (): AnalyticsQueryResult => {
           const n = request++;
           options.beforeRequest?.(n, rows);
+          const error = options.pageError?.(n, limit);
+          if (error) {
+            log.push({ select: columns, count: Boolean(selectOptions?.count), or: orFilter, orders: orders.map((o) => o.column), range, limit, returned: 0 });
+            return { data: null, error, count: null };
+          }
           const missing = (options.missingColumns ?? []).find((column) => new RegExp(`\\b${column}\\b`).test(columns));
           if (missing) {
             log.push({ select: columns, count: Boolean(selectOptions?.count), or: orFilter, orders: orders.map((o) => o.column), range, limit, returned: 0 });
