@@ -1,3 +1,4 @@
+import { parseRerunRequest } from './request.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.38.4';
 import { mayRerunFor, resolveCaller } from '../_shared/admin-auth.ts';
 
@@ -5,14 +6,6 @@ const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
-
-interface RerunRequest {
-  assignment_ids?: string[]; // If provided, only rerun these specific assignments
-  room_ids?: string[];       // If provided, only rerun assignments for these rooms
-  rerun_all?: boolean;       // If true, rerun all completed assignments
-  comments_only?: boolean;   // If true, regenerate only the saved debrief comments
-  full_regrade?: boolean;    // If true, bypass saved-score reuse and create a new scored result
-}
 
 interface RerunResponse {
   success: boolean;
@@ -34,7 +27,7 @@ Deno.serve(async (req) => {
     console.log('Starting rerun-assessments function');
     
     // Parse request body
-    let requestBody: RerunRequest;
+    let requestBody: unknown;
     try {
       requestBody = await req.json();
     } catch (error) {
@@ -48,21 +41,14 @@ Deno.serve(async (req) => {
       );
     }
 
-    const { assignment_ids, room_ids, rerun_all, comments_only, full_regrade } = requestBody;
-
-    // Validate input - at least one option must be provided
-    if (!assignment_ids && !room_ids && !rerun_all) {
-      console.error('No valid rerun option provided');
+    const parsed = parseRerunRequest(requestBody);
+    if (!parsed) {
       return new Response(
-        JSON.stringify({ 
-          error: 'Must provide assignment_ids, room_ids, or set rerun_all to true' 
-        }),
-        { 
-          status: 400, 
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-        }
+        JSON.stringify({ error: 'Choose one nonempty assignment or room selection, or explicitly request all. Use at most one rerun mode.' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
+    const { scope, comments_only, full_regrade } = parsed;
 
     // Initialize Supabase client
     const supabaseClient = createClient(
@@ -79,11 +65,7 @@ Deno.serve(async (req) => {
       return new Response(JSON.stringify({ error: 'Administrator access required' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 
-    console.log('Fetching assignments to rerun based on criteria:', {
-      assignment_ids: assignment_ids?.length || 0,
-      room_ids: room_ids?.length || 0,
-      rerun_all: !!rerun_all
-    });
+    console.log('Fetching completed assignments', scope.kind, scope.kind === 'all' ? 'all' : scope.ids.length);
 
     // Build query to fetch assignments
     let query = supabaseClient
@@ -91,13 +73,11 @@ Deno.serve(async (req) => {
       .select('id, room_id, student_id, school_id, status, feedback_status')
       .eq('status', 'completed'); // Only rerun explicitly completed assignments
 
-    // Apply filters based on request
-    if (assignment_ids && assignment_ids.length > 0) {
-      query = query.in('id', assignment_ids);
-    } else if (room_ids && room_ids.length > 0) {
-      query = query.in('room_id', room_ids);
+    if (scope.kind === 'assignments') {
+      query = query.in('id', scope.ids);
+    } else if (scope.kind === 'rooms') {
+      query = query.in('room_id', scope.ids);
     }
-    // If rerun_all is true, no additional filters needed
 
     const { data: assignments, error: fetchError } = await query;
 
