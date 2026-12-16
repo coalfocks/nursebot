@@ -30,7 +30,7 @@ const scalar = (value: unknown) => {
   return JSON.stringify(value);
 };
 
-const readableKey = (key: string) => key.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+const readableKey = (key: string) => key.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
 
 export const eventContent = (event: AssignmentTimelineEvent) => {
   const content = event.content ?? {};
@@ -46,16 +46,53 @@ export const eventContent = (event: AssignmentTimelineEvent) => {
     .join('\n');
 };
 
+// Align evidence with the Analytics UTC day. A zone-free legacy wall time
+// cannot be converted using the reviewing clinician's device time zone.
+export function formatEvidenceTime(event: Pick<AssignmentTimelineEvent, 'occurred_at' | 'timezone'>): string {
+  const raw = event.occurred_at?.trim();
+  const missing = 'Time not recorded';
+  const parts = raw?.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/i);
+  if (!parts) return missing;
+  const [, date, time, offset] = parts;
+  const wallTime = date + 'T' + time;
+  const check = new Date(wallTime + 'Z');
+  if (!Number.isFinite(check.getTime()) || check.toISOString().slice(0, 19) !== wallTime) return missing;
+  const zone = event.timezone?.trim();
+  if (!offset && zone?.toUpperCase() !== 'UTC') {
+    return `${date} ${time} ${zone || '(time zone not recorded)'}`;
+  }
+  const instant = new Date(wallTime + (offset || 'Z'));
+  if (!Number.isFinite(instant.getTime())) return missing;
+  return instant.toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
+}
+
+// The manifest uses patient_message for both sides of a bedside exchange.
+// Only recorded roles identify a speaker. Quoted dialogue is never evidence of identity.
+const bedsideEventLabel = (event: AssignmentTimelineEvent) => {
+  const actor = event.actor?.role;
+  const recorded = event.content?.role;
+  if (actor != null && recorded != null && actor !== recorded) return 'Bedside message';
+  switch (actor ?? recorded) {
+    case 'student': return 'Student message';
+    case 'patient': return 'Patient message';
+    case 'caregiver': return 'Caregiver message';
+    default: return 'Bedside message';
+  }
+};
+
 export const eventLabel = (event: AssignmentTimelineEvent) => {
   const labels: Record<string, string> = {
     student_message: 'Student message', nurse_message: 'Nurse message', nurse_chat: 'Nurse message',
-    patient_message: 'Patient message', consultant_request: 'Consult request', consultant_message: 'Consult request',
+    consultant_request: 'Consult request', consultant_message: 'Consult request',
     consultant_response: 'Consultant response', hint_shown: 'Hint viewed', order_placed: 'Order placed',
     lab_result: 'Lab result', imaging_result: 'Imaging result', medication_ordered: 'Medication ordered',
     progress_note: 'Progress note', assignment_completed: 'Case completed', bedside_action: 'Bedside action',
-    vital_observed: 'Vitals recorded', assignment_created: 'Assignment started',
+    vital_observed: 'Vitals recorded', assignment_created: 'Assignment created',
+    assignment_activated: 'Scoring started',
   };
-  const kind = labels[event.event_type] ?? readableKey(event.event_type);
+  const kind = event.event_type === 'patient_message'
+    ? bedsideEventLabel(event)
+    : labels[event.event_type] ?? readableKey(event.event_type);
   const detail = event.service?.label ? ` · ${event.service.label}` : '';
   const urgency = event.service?.urgency ? ` (${event.service.urgency})` : '';
   const ambiguity = event.ordering_ambiguous ? ' · same-time order ambiguous' : '';
@@ -64,7 +101,7 @@ export const eventLabel = (event: AssignmentTimelineEvent) => {
 
 export const manifestToCsv = (manifest: AssignmentEventManifest) => {
   const headers = ['event_id', 'event_type', 'actor_role', 'channel', 'service_id', 'service_label', 'audience', 'urgency', 'occurred_at', 'timezone', 'elapsed_seconds', 'sequence', 'ordering_ambiguous', 'content', 'links', 'provenance'];
-  const quote = (value: unknown) => `"${scalar(value).replaceAll('"', '""')}"`;
+  const quote = (value: unknown) => `"${scalar(value).replace(/"/g, '""')}"`;
   const rows = manifest.events.map((event) => [
     event.event_id,
     event.event_type,

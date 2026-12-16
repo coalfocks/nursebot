@@ -164,6 +164,14 @@ describe('legacy offset loop (reference copy) reproduces the defect deterministi
 });
 
 describe('dashboard and Excel totals come from the same de-duplicated authorized rows', () => {
+  it('maps duplicate specialty IDs and names to one label per specialty', () => {
+    const raw = rawAnalyticsRecord(analyticsFixture());
+    const item = { ...raw, room: { ...raw.room, specialty_id: 'peds', specialty_ids: ['peds', 'surgery', 'peds-copy'] } };
+    const names = new Map([['peds', 'Pediatrics'], ['peds-copy', 'Pediatrics'], ['surgery', 'Surgery']]);
+    expect(mapAnalyticsRecord(item as Parameters<typeof mapAnalyticsRecord>[0], names, true)).toMatchObject({
+      specialty: 'Pediatrics, Surgery',
+    });
+  });
   it('a repeated attempt id counts once on the dashboard and once in every workbook sheet', () => {
     const fixtures = Array.from({ length: 6 }, (_, i) => analyticsFixture(i, { status: i === 5 ? 'assigned' : 'completed' }));
     const raw = [...fixtures, fixtures[0], fixtures[2]].map((row) => rawAnalyticsRecord(row) as unknown as Parameters<typeof mapAnalyticsRecord>[0]);

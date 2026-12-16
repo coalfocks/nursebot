@@ -1,16 +1,15 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useAuthStore } from '../stores/authStore';
 import { Eye, EyeOff } from 'lucide-react';
 
-export default function Login() {
+export default function Login({ facultyLink = false }: { facultyLink?: boolean }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const { signIn } = useAuthStore();
-  const navigate = useNavigate();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -18,8 +17,8 @@ export default function Login() {
     setError('');
 
     try {
+      // App selects the authorized page when the auth store updates.
       await signIn(email, password);
-      navigate('/dashboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to sign in');
     } finally {
@@ -34,7 +33,7 @@ export default function Login() {
           Nurse Althea
         </h2>
         <p className="mt-2 text-center text-sm text-gray-600">
-          Sign in to your student account
+          {facultyLink ? 'Sign in with your administrator account' : 'Sign in to your student account'}
         </p>
       </div>
 

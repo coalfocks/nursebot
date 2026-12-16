@@ -29,12 +29,13 @@ vi.mock('../lib/supabase', () => {
       // Class assignment eligibility list (item 15): server rule absent here -> client mirror only.
       rpc: () => Promise.resolve({ data: null, error: { code: 'PGRST202', message: 'function missing' } }),
       from: (table: string) => {
-        const response = { data: table === 'rooms' ? rooms : [], error: null };
+        const response = { data: table === 'rooms' ? rooms : [], count: table === 'rooms' ? rooms.length : 0, error: null };
         const query = {
           select: () => query,
           eq: () => query,
           or: () => query,
           order: () => query,
+          range: () => query,
           then: (resolve: (result: unknown) => void) => resolve(response),
         };
         return query;
