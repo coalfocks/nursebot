@@ -600,8 +600,8 @@ export default function AssignmentManager() {
     const listed = !directReview && assignments.find((assignment) =>
       assignment.id === requestedAttemptId && (!scopedSchoolId || assignment.school_id === scopedSchoolId),
     );
-    if (listed) { open(listed); return; }
-    // Not in the default list (e.g. a test/sandbox attempt). Read it by id with the same school scope; RLS still decides.
+    if (listed && requestedPanel === 'evidence') { open(listed); return; }
+    // Saved feedback needs the complete row even if its summary was in the directory.
     setAttemptLinkStatus({ kind: 'info', message: 'Opening the linked attempt…' });
     void (async () => {
       try {
@@ -1164,10 +1164,6 @@ export default function AssignmentManager() {
     clinicalTags: assignment.status === 'completed' ? roomClinicalTags(directReview ? assignment.room : roomsById.get(assignment.room_id) ?? {}) : [],
   } as unknown as FeedbackSheetAssignment);
 
-  const handleReviewFeedback = (assignment: Assignment) => {
-    setReviewAssignment(assignment);
-  };
-
   const handleDownloadFeedback = (assignment: Assignment) => {
     const model = getFeedbackSheetModel(assignment);
     const html = `<!doctype html><html><head><meta charset="utf-8"><title>Feedback sheet</title><style>${feedbackSheetStyles}</style></head><body>${renderFeedbackSheetHtml(model)}</body></html>`;
@@ -1262,6 +1258,44 @@ export default function AssignmentManager() {
   // Only check visible rows. If a long thread fills the response, remove all
   // proven IDs and retry just the outstanding ones until the result is complete.
   const visibleIds = JSON.stringify(displayed.map(row => row.id));
+  const feedbackRequestId = useRef(0);
+  const [feedbackRead, setFeedbackRead] = useState<{ id: string; failed: boolean } | null>(null);
+  useLayoutEffect(() => {
+    setFeedbackRead(null);
+    return () => { feedbackRequestId.current += 1; };
+  }, [assignments, visibleIds, linkRequest, showChatModal, showEvidenceModal, showAssignModal]);
+
+  // Only the selected row needs the full saved review. Never use the list projection
+  // as a fallback for a failed read or let a late response open another learner's sheet.
+  const readFeedback = async (listed: Assignment, action: 'review' | 'download') => {
+    if (!canLoad || schoolLoading || loadError || !displayed.includes(listed) ||
+        listed.status !== 'completed' || listed.is_sandbox !== false ||
+        (scopedSchoolId && listed.school_id !== scopedSchoolId)) return;
+    const scope = linkRequest.capture();
+    const sequence = ++feedbackRequestId.current;
+    const current = () => linkRequest.isCurrent(scope) && sequence === feedbackRequestId.current;
+    setFeedbackRead({ id: listed.id, failed: false });
+    try {
+      const result = await withTimeout(
+        buildAssignmentByIdQuery(supabase as never, listed.id, scopedSchoolId ?? listed.school_id),
+        'Saved feedback',
+      );
+      if (!current()) return;
+      const detail = result.data as Assignment | null;
+      if (result.error || !detail || detail.id !== listed.id || detail.school_id !== listed.school_id ||
+          detail.status !== 'completed' || detail.is_sandbox !== false ||
+          !detail.student_id || detail.student_id !== listed.student_id || detail.student?.id !== listed.student_id ||
+          detail.room_id == null || detail.room_id !== listed.room_id || detail.room?.id !== listed.room_id) {
+        throw new Error('The selected assignment changed.');
+      }
+      if (action === 'download') handleDownloadFeedback(detail);
+      else setReviewAssignment(detail);
+      setFeedbackRead(null);
+    } catch {
+      if (current()) setFeedbackRead({ id: listed.id, failed: true });
+    }
+  };
+
   const chatKey = JSON.stringify([schoolScopeKey, visibleIds, chatRetry]);
   const chatEvidence = chatResult?.key === chatKey && chatResult.source === assignments
     ? chatResult : { status: 'loading' as const, ids: new Set<string>() };
@@ -1780,6 +1814,11 @@ export default function AssignmentManager() {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       <AssignmentFeedback assignment={assignment} />
+                      {feedbackRead?.id === assignment.id && (
+                        feedbackRead.failed
+                          ? <p role="alert" className="max-w-xs whitespace-normal text-sm text-red-700">Could not verify saved feedback. Try again.</p>
+                          : <p role="status" className="text-sm text-gray-600">Loading saved feedback…</p>
+                      )}
                       {chatEvidenceLabel(assignment.id, 'div')}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
@@ -1853,7 +1892,8 @@ export default function AssignmentManager() {
                               <>
                                 <button
                                   type="button"
-                                  onClick={() => handleDownloadFeedback(assignment)}
+                                  disabled={feedbackRead?.id === assignment.id && !feedbackRead.failed}
+                                  onClick={() => void readFeedback(assignment, 'download')}
                                   className="inline-flex items-center px-3 py-2 border border-blue-300 shadow-sm text-sm leading-4 font-medium rounded-md text-blue-700 bg-white hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
                                 >
                                   <Download className="w-4 h-4 mr-1" />
@@ -1861,7 +1901,8 @@ export default function AssignmentManager() {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleReviewFeedback(assignment)}
+                                  disabled={feedbackRead?.id === assignment.id && !feedbackRead.failed}
+                                  onClick={() => void readFeedback(assignment, 'review')}
                                   className="inline-flex items-center px-3 py-2 border border-slate-300 shadow-sm text-sm leading-4 font-medium rounded-md text-slate-700 bg-white hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-slate-500"
                                 >
                                   <Eye className="w-4 h-4 mr-1" />

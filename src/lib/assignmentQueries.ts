@@ -1,5 +1,5 @@
-const assignmentColumns = (includeTags = false) => `
-    *,
+const assignmentColumns = (fields: string, includeTags = false) => `
+    ${fields},
     student:student_id (
       id,
       full_name,
@@ -18,7 +18,14 @@ const assignmentColumns = (includeTags = false) => `
     )
   `;
 
-const ASSIGNMENT_LIST_SELECT = assignmentColumns();
+// These pages cover the full roster. Include the schedule conflict checks, but
+// leave snapshots, saved debriefs and rubric breakdowns to the exact-attempt read.
+const ASSIGNMENT_LIST_SELECT = assignmentColumns(`
+  id, school_id, student_id, room_id, status, is_sandbox, created_at, updated_at,
+  window_start, window_end, effective_date, case_started_at, completed_at,
+  student_progress_note, feedback, grade, nurse_feedback, feedback_generated_at,
+  feedback_status, technical_incomplete, communication_score, mdm_score
+`);
 
 interface AssignmentListQuery extends PromiseLike<{ data: unknown; error: unknown; count: number | null }> {
   eq(column: string, value: string | boolean): AssignmentListQuery;
@@ -65,7 +72,7 @@ type AssignmentByIdClient = {
 };
 
 /**
- * Read ONE attempt for the admin review deep link (Analytics evidence links), with the same columns as the list and
+ * Read one complete assignment for a review, download or evidence link with
  * the same school scope. Row-level security still decides access; this never widens it.
  */
 export function buildAssignmentByIdQuery(
@@ -74,7 +81,7 @@ export function buildAssignmentByIdQuery(
   scopedSchoolId: string | null,
   includeTags = false,
 ): PromiseLike<{ data: unknown; error: unknown }> {
-  const byId = client.from('student_room_assignments').select(assignmentColumns(includeTags)).eq('id', assignmentId);
+  const byId = client.from('student_room_assignments').select(assignmentColumns('*', includeTags)).eq('id', assignmentId);
   const scoped = (scopedSchoolId ? byId.eq('school_id', scopedSchoolId) : byId) as { maybeSingle: () => PromiseLike<{ data: unknown; error: unknown }> };
   return scoped.maybeSingle();
 }

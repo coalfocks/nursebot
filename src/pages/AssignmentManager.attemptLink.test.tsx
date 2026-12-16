@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom/vitest';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { buildAttemptReviewPath } from '../lib/analyticsScope';
 
@@ -301,5 +301,84 @@ describe('Direct Analytics review without roster loading', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('not available');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(mocks.calls.filter(([op]) => op.endsWith('.maybeSingle'))).toHaveLength(1);
+  });
+});
+
+describe('Feedback loaded from a directory row', () => {
+  const openFirst = async (name='Review feedback') => {
+    renderAt('/admin/assignments');
+    const buttons = await screen.findAllByRole('button',{name});
+    expect(mocks.calls.filter(([key])=>key.endsWith('.maybeSingle'))).toHaveLength(0);
+    fireEvent.click(buttons[0]);
+  };
+  it('reads the selected school and attempt only when opening a full review', async()=>{
+    mocks.byId={...attempt('synthetic-attempt-7'),feedback_debrief:{strengths:['Verified saved detail.']}};
+    await openFirst();
+    expect(await screen.findByText('Verified saved detail.')).toBeVisible();
+    expect(mocks.calls.slice(-3)).toEqual([
+      ['student_room_assignments.eq','id','synthetic-attempt-7'],
+      ['student_room_assignments.eq','school_id','synthetic-school'],
+      ['student_room_assignments.maybeSingle'],
+    ]);
+  });
+  it.each([{id:'other'}, {school_id:'other'}, {room_id:3}, {student_id:'other'}, {is_sandbox:true}, {status:'assigned'},
+    {student:{id:'another'}}, {room:{id:999}}])('blocks an inconsistent detail response %o',async override=>{
+    mocks.byId={...attempt('synthetic-attempt-7'),...override};
+    await openFirst();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not verify saved feedback');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+  it('does not download a partial sheet on failure and can retry from the same row', async()=>{
+    const objectUrl=vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:synthetic');
+    const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>undefined);
+    try {
+      mocks.failRead=true;
+      await openFirst('Download feedback sheet');
+      await screen.findByText(/Could not verify saved feedback/);
+      expect(objectUrl).not.toHaveBeenCalled();
+      mocks.failRead=false;
+      fireEvent.click(screen.getAllByRole('button',{name:'Download feedback sheet'})[0]);
+      await waitFor(()=>expect(click).toHaveBeenCalledTimes(1));
+      expect(objectUrl).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('alert')).toBeNull();
+    } finally {
+      click.mockRestore();
+      objectUrl.mockRestore();
+    }
+  });
+  it('discards a pending export when the school changes', async()=>{
+    const school=mocks.auth.profile.school_id;
+    const objectUrl=vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:synthetic');
+    let finish!: (value: {data:unknown;error:null})=>void;
+    mocks.hold=new Promise(resolve=>{finish=resolve});
+    const page=()=> <MemoryRouter><AssignmentManager /></MemoryRouter>;
+    try {
+      const view=render(page());
+      fireEvent.click((await screen.findAllByRole('button',{name:'Download feedback sheet'}))[0]);
+      await screen.findByText('Loading saved feedback…');
+      mocks.listed=[];
+      mocks.auth.profile.school_id='second-school';
+      view.rerender(page());
+      await act(async()=>finish({data:attempt('synthetic-attempt-7'),error:null}));
+      expect(objectUrl).not.toHaveBeenCalled();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByText('Loading saved feedback…')).toBeNull();
+    } finally {
+      mocks.auth.profile.school_id=school;
+      objectUrl.mockRestore();
+    }
+  });
+  it('ignores a late response after choosing another record', async()=>{
+    let finish!: (value: {data:unknown;error:null})=>void;
+    mocks.hold=new Promise(resolve=>{finish=resolve});
+    await openFirst();
+    expect(await screen.findByText('Loading saved feedback…')).toBeVisible();
+    mocks.hold=null;
+    mocks.byId={...attempt('synthetic-attempt-8'),feedback_debrief:{strengths:['Second record.']}};
+    fireEvent.click(screen.getAllByRole('button',{name:'Review feedback'})[1]);
+    await screen.findByText('Second record.');
+    await act(async()=>finish({data:{...attempt('synthetic-attempt-7'),feedback_debrief:{strengths:['Late first record.']}},error:null}));
+    expect(screen.getByText('Second record.')).toBeVisible();
+    expect(screen.queryByText('Late first record.')).toBeNull();
   });
 });

@@ -41,10 +41,13 @@ vi.mock('../lib/supabase', () => ({ supabase: {
     ['eq', 'order', 'or', 'in', 'range', 'neq', 'is', 'limit'].forEach((name) => { query[name] = () => query; });
     query.in=(k:string,v:string[])=>{if(k==='assignment_id')ids=v;return query}
     query.range=(a:number,b:number)=>{start=a;end=b;return query}
-    query.eq=(k:string,v:unknown)=>{if(k==='assignment_id')id=String(v);if(k==='school_id')scoped=String(v);if(k==='is_sandbox')sandbox=Boolean(v);return query}
+    query.eq=(k:string,v:unknown)=>{if(k==='assignment_id'||k==='id')id=String(v);if(k==='school_id')scoped=String(v);if(k==='is_sandbox')sandbox=Boolean(v);return query}
     query.order=(k:string,opt:{ ascending?: boolean })=>{sort.push(k+':'+opt?.ascending);return query}
     query.select = (cols?: string,opts?:{count?: string}) => {exact=opts?.count==='exact'; selected = cols ?? ''; return query; };
-    query.maybeSingle = () => Promise.resolve({ data: null, error: null });
+    query.maybeSingle = () => Promise.resolve({
+      data: table==='student_room_assignments' ? rows.find(row=>row.id===id && row.school_id===scoped) ?? null : null,
+      error: null,
+    });
     query.insert = (rows: Record<string, unknown>[]) => { mocks.inserts.push(rows); mocks.inserted.push(...rows); return Promise.resolve({ error: null }); };
     query.then = (resolve: (value: unknown) => unknown) => {
       if(table==='student_room_assignments' && selected.includes('student:')){
@@ -102,7 +105,7 @@ beforeEach(() => {
 
 
 
-const rows=Array.from({length:4001},(_,i)=>({id:'a-'+i,school_id:'syn-school-a',room:{id:1,room_number:'204'},room_id:1,student_id:'s-'+i,student:{id:'s-'+i,study_year:1,full_name:'Fixture '+i},created_at:recent,status:'completed',window_start:recent,window_end:recent}))
+const rows=Array.from({length:4001},(_,i)=>({id:'a-'+i,school_id:'syn-school-a',room:{id:1,room_number:'204'},room_id:1,student_id:'s-'+i,student:{id:'s-'+i,study_year:1,full_name:'Fixture '+i},created_at:recent,is_sandbox:false,status:'completed',window_start:recent,window_end:recent}))
 const pages:unknown[]=[]
 const checks:string[][]=[]
 const detailReads:unknown[]=[]
