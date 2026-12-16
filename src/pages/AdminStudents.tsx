@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Loader2, Users, GraduationCap, TrendingUp, Search, BookOpen } from 'lucide-react';
+import { StudentReport } from '../components/admin/StudentReport';
 import AdminLayout from '../components/admin/AdminLayout';
 import { supabase } from '../lib/supabase';
 import type { Database } from '../lib/database.types';
@@ -56,6 +57,8 @@ function ScopedStudents() {
   const [roleFilter, setRoleFilter] = useState<'all' | 'student' | 'test_user'>('all');
   const [roleUpdating, setRoleUpdating] = useState<Set<string>>(new Set());
 
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [preview, setPreview] = useState<StudentSummary[] | null>(null);
   const [page, setPage] = useState(0);
   const pageSize = 50;
 
@@ -180,6 +183,12 @@ function ScopedStudents() {
     });
   }, [students, searchTerm, specialtyFilter, yearFilter, performanceFilter, roleFilter, isSuper]);
 
+  useEffect(() => {
+    setSelected(new Set());
+    setPreview(null);
+  }, [searchTerm, specialtyFilter, yearFilter, performanceFilter, roleFilter, rosterRevision]);
+  const printable = filteredStudents.filter(s => s.profile.role === 'student' && !!s.profile.school_id);
+  const picked = printable.filter(s => selected.has(s.profile.id));
   const last = Math.max(0, Math.ceil(filteredStudents.length / pageSize) - 1);
   const currentPage = Math.min(last, page);
   const start = currentPage * pageSize;
@@ -433,10 +442,24 @@ function ScopedStudents() {
             </div>
           )}
 
+          <div className="mt-4 flex flex-wrap items-center gap-3 text-sm">
+            <button type="button" disabled={!printable.length || loading}
+              className="font-medium text-blue-700 disabled:text-slate-400"
+              onClick={()=>setSelected(new Set(printable.map(s=>s.profile.id)))}>
+              Select all students ({printable.length})
+            </button>
+            {picked.length>0 && <button type="button" className="text-slate-600" onClick={()=>setSelected(new Set())}>Clear selection</button>}
+            <button type="button" className="ml-auto rounded-lg bg-teal-800 px-4 py-2 font-medium text-white disabled:bg-slate-400"
+              disabled={!picked.length || loading || !hasScopedRoster} onClick={()=>setPreview(picked)}>
+              Preview summaries ({picked.length})
+            </button>
+          </div>
+          {preview && !loading && hasScopedRoster && <StudentReport selection={preview} close={()=>setPreview(null)} />}
           <div className="mt-4 overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-100 text-sm">
               <thead className="bg-slate-50 text-left text-xs font-semibold uppercase text-slate-500">
                 <tr>
+                  <th className="px-3 py-3"><span className="sr-only">Select for summary</span></th>
                   <th className="px-4 py-3">Student</th>
                   <th className="px-4 py-3">Year</th>
                   <th className="px-4 py-3">Role</th>
@@ -457,6 +480,17 @@ function ScopedStudents() {
 
                 {filteredStudents.slice(start,start+pageSize).map((student) => (
                   <tr key={student.profile.id} className="hover:bg-slate-50">
+                    <td className="px-3 py-3">
+                      {student.profile.role==='student' && student.profile.school_id &&
+                        <input type="checkbox" aria-label={'Select '+(student.profile.full_name || 'student')}
+                          checked={selected.has(student.profile.id)}
+                          onChange={event=>{
+                            const next = new Set(selected);
+                            if(event.target.checked) next.add(student.profile.id);
+                            else next.delete(student.profile.id);
+                            setSelected(next);
+                          }} />}
+                    </td>
                     <td className="px-4 py-3">
                       {student.profile.role === 'student' ? (
                         <Link
