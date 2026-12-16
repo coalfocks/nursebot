@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { Loader2, Plus, Search, MessageSquare, Download, Eye, RefreshCw, X, ArrowUp, ArrowDown } from 'lucide-react';
@@ -13,12 +13,13 @@ import {
   getAssignableStudentCutoffDate,
   isAssignableStudentProfile,
 } from '../lib/studentVisibility';
+import { useRequestIdentity } from '../hooks/useRequestIdentity';
 import { getSchoolDisplayName } from '../hooks/useSchools';
 import { classifyFeedbackScore } from '../lib/feedbackScore';
 import { withTimeout } from '../lib/asyncTimeout';
 import { buildAssignmentByIdQuery, buildAssignmentListQuery } from '../lib/assignmentQueries';
 import { safeAnalyticsReturnPath } from '../lib/analyticsScope';
-import { downloadText, eventContent, eventLabel, manifestToCsv, type AssignmentEventManifest } from '../lib/assignmentEventManifest';
+import { downloadText, eventContent, eventLabel, formatEvidenceTime, manifestToCsv, type AssignmentEventManifest } from '../lib/assignmentEventManifest';
 import { getMissingAssignmentRows, type PendingAssignmentCreate } from '../lib/assignmentCreation';
 import { FeedbackSheet, feedbackSheetStyles, mapFeedbackSheet, renderFeedbackSheetHtml } from '../lib/feedbackSheet';
 import type { FeedbackSheetAssignment } from '../lib/feedbackSheet';
@@ -62,8 +63,12 @@ export default function AssignmentManager() {
   const hasAdmin = hasAdminAccess(profile);
   const superAdmin = isSuperAdmin(profile);
   const scopedSchoolId = superAdmin ? activeSchoolId : profile?.school_id ?? null;
+  const schoolScopeKey = JSON.stringify([user?.id, profile?.role, scopedSchoolId]);
+  const schoolRequest = useRequestIdentity(schoolScopeKey);
+  const [loadedSchoolScopeKey, setLoadedSchoolScopeKey] = useState<string | null>(null);
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [loading, setLoading] = useState(true);
+  const schoolLoading = loading || loadedSchoolScopeKey !== schoolScopeKey;
   const [loadError, setLoadError] = useState<string | null>(null);
   const [students, setStudents] = useState<Profile[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
@@ -131,7 +136,9 @@ export default function AssignmentManager() {
   const requestedPanel: 'feedback' | 'evidence' = searchParams.get('panel') === 'feedback' ? 'feedback' : 'evidence';
   const analyticsReturnPath = safeAnalyticsReturnPath(searchParams.get('returnTo'));
   const [attemptLinkStatus, setAttemptLinkStatus] = useState<{ kind: 'info' | 'error'; message: string } | null>(null);
+  const linkRequest = useRequestIdentity(JSON.stringify([schoolScopeKey, requestedAttemptId, requestedPanel]));
   const handledAttemptLinkRef = useRef<string | null>(null);
+  const evidenceRequestId = useRef(0);
   const pendingAssignmentStorageKey = user
     ? `assignment-create-pending:${user.id}:${scopedSchoolId ?? 'all-schools'}`
     : null;
@@ -236,8 +243,18 @@ export default function AssignmentManager() {
 
   useEffect(() => {
     if (!hasAdmin) return;
+    const request = schoolRequest.capture();
+    handledAttemptLinkRef.current = null;
+    evidenceRequestId.current += 1;
+    setSelectedAssignment(null);
+    setReviewAssignment(null);
+    setShowEvidenceModal(false);
+    setShowChatModal(false);
+    setEvidenceAudit(null);
+    setEvidenceError(null);
+    setAttemptLinkStatus(null);
     const seq = ++listLoadSeqRef.current;
-    const isCurrent = () => seq === listLoadSeqRef.current;
+    const isCurrent = () => seq === listLoadSeqRef.current && schoolRequest.isCurrent(request);
     const loadData = async () => {
       setLoading(true);
       setLoadError(null);
@@ -302,7 +319,6 @@ export default function AssignmentManager() {
         setRooms(roomsResult.data || []);
         setSpecialties(specialtiesResult.data || []);
         setSchools(schoolsResult.data || []);
-        setLoading(false);
         void loadClassEligibility();
         // Chat evidence loads after the rows are shown; its failure cannot fail the list.
         void loadChatEvidence(loadedAssignments.map((assignment) => assignment.id), seq);
@@ -312,7 +328,11 @@ export default function AssignmentManager() {
         // Fail closed: primary assignment or scope failures show no rows at all.
         setAssignments([]);
         setLoadError(error instanceof Error ? error.message : 'Unable to load case assignments.');
-        setLoading(false);
+      } finally {
+        if (isCurrent()) {
+          setLoadedSchoolScopeKey(schoolScopeKey);
+          setLoading(false);
+        }
       }
     };
 
@@ -320,10 +340,10 @@ export default function AssignmentManager() {
     // reloadToken drives the explicit "Try again" after a fail-closed load error. loadChatEvidence only touches refs,
     // state setters and the client, and its result is guarded by the load token, so it is not a dependency.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasAdmin, superAdmin, scopedSchoolId, reloadToken]);
+  }, [hasAdmin, superAdmin, scopedSchoolId, schoolRequest, schoolScopeKey, reloadToken]);
 
   useEffect(() => {
-    if (loading || !requestedStudentId || showAssignModal || pendingAssignmentCreate) return;
+    if (schoolLoading || !requestedStudentId || showAssignModal || pendingAssignmentCreate) return;
 
     const requestedStudent = assignableStudents.find((student) => student.id === requestedStudentId);
     if (!requestedStudent) {
@@ -342,32 +362,89 @@ export default function AssignmentManager() {
     setCreateStatus(null);
     setShowAssignModal(true);
     setSearchParams({}, { replace: true });
-  }, [assignableStudents, loading, pendingAssignmentCreate, requestedStudentId, setSearchParams, showAssignModal]);
+  }, [assignableStudents, schoolLoading, pendingAssignmentCreate, requestedStudentId, setSearchParams, showAssignModal]);
+
+  const handleViewEvidence = useCallback(async (assignment: Assignment) => {
+    if (scopedSchoolId && assignment.school_id !== scopedSchoolId) return;
+    const request = schoolRequest.capture();
+    const id = ++evidenceRequestId.current;
+    const current = () => schoolRequest.isCurrent(request) && evidenceRequestId.current === id;
+    setSelectedAssignment(assignment);
+    setShowEvidenceModal(true);
+    setEvidenceAudit(null);
+    setEvidenceError(null);
+    setEvidenceLoading(true);
+    try {
+      const { data, error: manifestError } = await withTimeout(supabase.rpc(
+        'get_assignment_event_manifest' as never, { p_assignment_id: assignment.id } as never,
+      ), 'Assignment timeline');
+      const manifest = data as unknown as EvidenceAudit | null;
+      if (!current()) return;
+      if (manifestError) throw manifestError;
+      if (!manifest || !Array.isArray(manifest.events)) throw new Error('The assignment history manifest was not returned by the server.');
+      if (manifest.assignment_id !== assignment.id) throw new Error('This timeline does not match the selected attempt.');
+      setEvidenceAudit(manifest);
+    } catch (error) {
+      if (!current()) return;
+      console.error('Error fetching assignment evidence audit:', error);
+      setEvidenceError(error instanceof Error ? error.message : 'Unable to read assignment evidence audit.');
+    } finally {
+      if (current()) setEvidenceLoading(false);
+    }
+  }, [scopedSchoolId, schoolRequest]);
+
+  // History navigation may change or remove a deep link without remounting this page.
+  // Remove the previous review before the next link becomes visible.
+  useLayoutEffect(() => {
+    handledAttemptLinkRef.current = null;
+    evidenceRequestId.current += 1;
+    setShowEvidenceModal(false);
+    setEvidenceAudit(null);
+    setEvidenceError(null);
+    setReviewAssignment(null);
+    setAttemptLinkStatus(null);
+  }, [requestedAttemptId, requestedPanel]);
 
   useEffect(() => {
-    if (loading || loadError || !requestedAttemptId) return;
-    const linkKey = `${scopedSchoolId ?? 'all'}:${requestedAttemptId}:${requestedPanel}`;
+    if (!hasAdmin || schoolLoading || loadError || !requestedAttemptId) return;
+    const request = linkRequest.capture();
+    const linkKey = request.key;
     if (handledAttemptLinkRef.current === linkKey) return;
     handledAttemptLinkRef.current = linkKey;
     const open = (assignment: Assignment) => {
+      if (!linkRequest.isCurrent(request)) return;
       setAttemptLinkStatus(null);
-      if (requestedPanel === 'feedback') handleReviewFeedback(assignment);
+      if (requestedPanel === 'feedback') setReviewAssignment(assignment);
       else void handleViewEvidence(assignment);
     };
-    const listed = assignments.find((assignment) => assignment.id === requestedAttemptId);
+    const listed = assignments.find((assignment) =>
+      assignment.id === requestedAttemptId && (!scopedSchoolId || assignment.school_id === scopedSchoolId),
+    );
     if (listed) { open(listed); return; }
     // Not in the default list (e.g. a test/sandbox attempt). Read it by id with the same school scope; RLS still decides.
     setAttemptLinkStatus({ kind: 'info', message: 'Opening the linked attempt…' });
     void (async () => {
-      const { data, error } = await buildAssignmentByIdQuery(supabase as never, requestedAttemptId, scopedSchoolId);
-      if (error || !data || !(data as Assignment).room) {
-        setAttemptLinkStatus({ kind: 'error', message: 'The linked attempt is not available to you in the current school scope.' });
-        return;
+      try {
+        const { data, error } = await withTimeout(
+          buildAssignmentByIdQuery(supabase as never, requestedAttemptId, scopedSchoolId),
+          'Linked assignment',
+        );
+        if (!linkRequest.isCurrent(request)) return;
+        const row = data as Assignment | null;
+        if (error || !row?.room || !row.student || row.id !== requestedAttemptId ||
+            (scopedSchoolId && row.school_id !== scopedSchoolId)) {
+          setAttemptLinkStatus({ kind: 'error', message: 'The linked attempt is not available to you in the current school scope.' });
+          return;
+        }
+        open(row);
+      } catch {
+        if (linkRequest.isCurrent(request)) {
+          setAttemptLinkStatus({ kind: 'error', message: 'The linked attempt could not be loaded. Return to Analytics and try again.' });
+        }
       }
-      open(data as Assignment);
     })();
     // Guarded by handledAttemptLinkRef so each deep link opens once, even when the list reloads.
-  }, [assignments, loadError, loading, requestedAttemptId, requestedPanel, scopedSchoolId]);
+  }, [assignments, hasAdmin, loadError, schoolLoading, requestedAttemptId, requestedPanel, scopedSchoolId, linkRequest, handleViewEvidence]);
 
   const clearAttemptLink = () => {
     if (!requestedAttemptId) return;
@@ -807,25 +884,6 @@ export default function AssignmentManager() {
     setShowChatModal(true);
   };
 
-  const handleViewEvidence = async (assignment: Assignment) => {
-    setSelectedAssignment(assignment);
-    setShowEvidenceModal(true);
-    setEvidenceAudit(null);
-    setEvidenceError(null);
-    setEvidenceLoading(true);
-    try {
-      const { data: manifest, error: manifestError } = await (supabase as any).rpc('get_assignment_event_manifest', { p_assignment_id: assignment.id });
-      if (manifestError) throw manifestError;
-      if (!manifest || !Array.isArray(manifest.events)) throw new Error('The assignment history manifest was not returned by the server.');
-      setEvidenceAudit(manifest);
-    } catch (error) {
-      console.error('Error fetching assignment evidence audit:', error);
-      setEvidenceError(error instanceof Error ? error.message : 'Unable to read assignment evidence audit.');
-    } finally {
-      setEvidenceLoading(false);
-    }
-  };
-
   const handleRerunAssessment = async (assignmentId: string) => {
     if (!window.confirm('Are you sure you want to rerun the assessment for this submission? This will regenerate the feedback and scores.')) {
       return;
@@ -1045,7 +1103,7 @@ export default function AssignmentManager() {
     return <AdminLayout><div className="flex h-full items-center justify-center py-24"><Loader2 className="w-8 h-8 animate-spin text-blue-600" /></div></AdminLayout>;
   }
 
-  if (loading) {
+  if (schoolLoading) {
     return (
       <AdminLayout>
         <div className="flex h-full items-center justify-center py-24">
@@ -1980,7 +2038,9 @@ export default function AssignmentManager() {
           loading={evidenceLoading}
           error={evidenceError}
           closeButtonRef={evidenceCloseButtonRef}
+          analyticsReturnPath={analyticsReturnPath}
           onClose={() => {
+            evidenceRequestId.current += 1;
             setShowEvidenceModal(false);
             setEvidenceAudit(null);
             setEvidenceError(null);
@@ -2016,6 +2076,7 @@ function EvidenceAuditModal({
   loading,
   error,
   closeButtonRef,
+  analyticsReturnPath,
   onClose,
 }: {
   assignment: Assignment;
@@ -2023,6 +2084,7 @@ function EvidenceAuditModal({
   loading: boolean;
   error: string | null;
   closeButtonRef: React.RefObject<HTMLButtonElement>;
+  analyticsReturnPath: string | null;
   onClose: () => void;
 }) {
   useEffect(() => {
@@ -2056,12 +2118,15 @@ function EvidenceAuditModal({
                     </div>
                   </div>
                   {audit.gaps.length > 0 && <div className="mt-3 rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"><p className="font-medium">Capture notes</p><ul className="mt-1 list-disc pl-5">{audit.gaps.map((gap) => <li key={gap}>{gap}</li>)}</ul></div>}
-                  {audit.events.length === 0 ? <p className="mt-2 text-sm text-amber-700">No case activity was captured.</p> : <div className="mt-2 space-y-2">{audit.events.map((event) => <div key={event.event_id} className={`rounded border p-3 text-sm ${event.ordering_ambiguous ? 'border-amber-200 bg-amber-50' : 'border-gray-100 bg-gray-50'}`}><div className="font-medium text-gray-900">{eventLabel(event)}</div><div className="text-xs text-gray-500">{event.occurred_at ? new Date(event.occurred_at).toLocaleString() : 'Time not recorded'}{event.timezone ? ` · ${event.timezone}` : ''}{event.ordering_ambiguous ? ' · Events share an uncertain order' : ''}</div><div className="mt-1 text-xs text-gray-500">{[event.actor?.role ? `By ${event.actor.role}` : null, event.channel ? `via ${event.channel}` : null].filter(Boolean).join(' · ')}</div><div className="mt-2 whitespace-pre-wrap text-gray-700">{eventContent(event) || 'No details recorded'}</div></div>)}</div>}
+                  {audit.events.length === 0 ? <p className="mt-2 text-sm text-amber-700">No case activity was captured.</p> : <div className="mt-2 space-y-2">{audit.events.map((event) => <div key={event.event_id} className={`rounded border p-3 text-sm ${event.ordering_ambiguous ? 'border-amber-200 bg-amber-50' : 'border-gray-100 bg-gray-50'}`}><div className="font-medium text-gray-900">{eventLabel(event)}</div><div className="text-xs text-gray-500">{formatEvidenceTime(event)}{event.ordering_ambiguous ? ' · Events share an uncertain order' : ''}</div><div className="mt-1 text-xs text-gray-500">{[event.actor?.role ? `By ${event.actor.role}` : null, event.channel ? `via ${event.channel}` : null].filter(Boolean).join(' · ')}</div><div className="mt-2 whitespace-pre-wrap text-gray-700">{eventContent(event) || 'No details recorded'}</div></div>)}</div>}
                 </section>
               </>
             )}
           </div>
-          <div className="mt-5 flex justify-end">{close}</div>
+          <div className="mt-5 flex flex-wrap justify-end gap-2">
+            {analyticsReturnPath && <Link to={analyticsReturnPath} className="rounded-md border border-blue-200 bg-white px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50">Back to Analytics</Link>}
+            {close}
+          </div>
         </div>
       </div>
     </div>

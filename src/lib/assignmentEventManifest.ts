@@ -30,7 +30,7 @@ const scalar = (value: unknown) => {
   return JSON.stringify(value);
 };
 
-const readableKey = (key: string) => key.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+const readableKey = (key: string) => key.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
 
 export const eventContent = (event: AssignmentTimelineEvent) => {
   const content = event.content ?? {};
@@ -46,6 +46,26 @@ export const eventContent = (event: AssignmentTimelineEvent) => {
     .join('\n');
 };
 
+// Align evidence with the Analytics UTC day. A zone-free legacy wall time
+// cannot be converted using the reviewing clinician's device time zone.
+export function formatEvidenceTime(event: Pick<AssignmentTimelineEvent, 'occurred_at' | 'timezone'>): string {
+  const raw = event.occurred_at?.trim();
+  const missing = 'Time not recorded';
+  const parts = raw?.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/i);
+  if (!parts) return missing;
+  const [, date, time, offset] = parts;
+  const wallTime = date + 'T' + time;
+  const check = new Date(wallTime + 'Z');
+  if (!Number.isFinite(check.getTime()) || check.toISOString().slice(0, 19) !== wallTime) return missing;
+  const zone = event.timezone?.trim();
+  if (!offset && zone?.toUpperCase() !== 'UTC') {
+    return `${date} ${time} ${zone || '(time zone not recorded)'}`;
+  }
+  const instant = new Date(wallTime + (offset || 'Z'));
+  if (!Number.isFinite(instant.getTime())) return missing;
+  return instant.toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
+}
+
 export const eventLabel = (event: AssignmentTimelineEvent) => {
   const labels: Record<string, string> = {
     student_message: 'Student message', nurse_message: 'Nurse message', nurse_chat: 'Nurse message',
@@ -53,7 +73,8 @@ export const eventLabel = (event: AssignmentTimelineEvent) => {
     consultant_response: 'Consultant response', hint_shown: 'Hint viewed', order_placed: 'Order placed',
     lab_result: 'Lab result', imaging_result: 'Imaging result', medication_ordered: 'Medication ordered',
     progress_note: 'Progress note', assignment_completed: 'Case completed', bedside_action: 'Bedside action',
-    vital_observed: 'Vitals recorded', assignment_created: 'Assignment started',
+    vital_observed: 'Vitals recorded', assignment_created: 'Assignment created',
+    assignment_activated: 'Scoring started',
   };
   const kind = labels[event.event_type] ?? readableKey(event.event_type);
   const detail = event.service?.label ? ` · ${event.service.label}` : '';
@@ -64,7 +85,7 @@ export const eventLabel = (event: AssignmentTimelineEvent) => {
 
 export const manifestToCsv = (manifest: AssignmentEventManifest) => {
   const headers = ['event_id', 'event_type', 'actor_role', 'channel', 'service_id', 'service_label', 'audience', 'urgency', 'occurred_at', 'timezone', 'elapsed_seconds', 'sequence', 'ordering_ambiguous', 'content', 'links', 'provenance'];
-  const quote = (value: unknown) => `"${scalar(value).replaceAll('"', '""')}"`;
+  const quote = (value: unknown) => `"${scalar(value).replace(/"/g, '""')}"`;
   const rows = manifest.events.map((event) => [
     event.event_id,
     event.event_type,

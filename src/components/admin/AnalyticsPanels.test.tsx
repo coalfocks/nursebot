@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { it, expect, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { DomainPerformance, SafetyReview, PagedRows, CaseTiming, LearnerSummary, RecurringBehaviorThemesPanel } from './AnalyticsPanels';
 import { buildLearnerOverview, computeDashboardMetrics, extractRecurringBehaviorThemes } from '../../lib/analyticsMetrics';
 import { analyticsFixture } from '../../test/analyticsFixture';
@@ -39,6 +39,23 @@ it('shows Start, Complete, duration and exclusion reason in the timing drill-thr
  expect(drill).toHaveTextContent('2026-10-03 10:00:00 UTC');
  expect(drill).toHaveTextContent('2026-10-03 10:20:00 UTC');
  expect(drill).toHaveTextContent(/Case Start was not recorded/);
+});
+
+it('compares domain averages without drawing a zero for unavailable scores', () => {
+ const metrics = computeDashboardMetrics([analyticsFixture(0, { communicationScore: 0, mdmScore: null })], 1);
+ render(<DomainPerformance metrics={metrics} />);
+ expect(screen.getByRole('meter', { name: 'Communication average' })).toHaveAttribute('aria-valuenow', '0');
+ expect(screen.queryByRole('meter', { name: 'Clinical Reasoning average' })).not.toBeInTheDocument();
+});
+
+it('opens evidence for the selected attempt in the timing drill-through', () => {
+ const onOpen = vi.fn();
+ const metrics = computeDashboardMetrics([analyticsFixture(0), analyticsFixture(1, { caseStartedAt: null })], 2);
+ render(<CaseTiming metrics={metrics} onOpen={onOpen} />);
+ const drill = screen.getByText('Timing by attempt (2)').closest('details')!;
+ drill.open = true;
+ fireEvent.click(within(drill).getByRole('button', { name: 'Open evidence for Synthetic Learner 2, Room 305' }));
+ expect(onOpen).toHaveBeenCalledWith('synthetic-attempt-1');
 });
 it('renders the learner summary with the one-evaluation label, source links, and labeled untagged feedback', () => {
  const onOpen = vi.fn();

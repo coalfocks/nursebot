@@ -12,6 +12,13 @@ export function useSchools() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const [request, setRequest] = useState(0);
+  const retry = () => {
+    setError(null);
+    setLoading(true);
+    setRequest(value => value + 1);
+  };
+
   useEffect(() => {
     let isMounted = true;
 
@@ -46,7 +53,7 @@ export function useSchools() {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [request]);
 
-  return { schools, loading, error };
+  return { schools, loading, error, retry };
 }

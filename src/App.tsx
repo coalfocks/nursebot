@@ -58,6 +58,13 @@ function App() {
     );
   }
 
+  // Keep the original report or workbook URL while signing in. The authenticated
+  // role check still runs before either faculty page can mount.
+  const facultyPage = (page: React.ReactElement) => {
+    if (!user) return <Login facultyLink />;
+    return user.id && hasAdmin ? page : <Navigate to="/dashboard" replace />;
+  };
+
   return (
     <ErrorBoundary>
     <Router>
@@ -199,15 +206,9 @@ function App() {
             )
           } 
         />
-        <Route 
-          path="/admin/assignments" 
-          element={
-            user?.id && hasAdmin ? (
-              <AssignmentManager />
-            ) : (
-              <Navigate to="/dashboard" replace />
-            )
-          } 
+        <Route
+          path="/admin/assignments"
+          element={facultyPage(<AssignmentManager />)}
         />
         <Route 
           path="/admin/case-builder" 
@@ -244,7 +245,7 @@ function App() {
         />
         <Route
           path="/admin/analytics"
-          element={user?.id && hasAdmin ? <AdminAnalytics /> : <Navigate to="/dashboard" replace />}
+          element={facultyPage(<AdminAnalytics />)}
         />
         <Route
           path="/superadmin/monitoring"
