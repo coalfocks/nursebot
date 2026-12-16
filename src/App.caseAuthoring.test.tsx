@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import type { ReactNode } from 'react';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Item 16: teaching-content authoring (Case Builder) is Super Admin only, including by DIRECT LINK.
@@ -9,6 +9,7 @@ const fixture = vi.hoisted(() => ({
   auth: {
     user: { id: 'syn-user' } as { id: string } | null,
     loading: false,
+    signIn: vi.fn(),
     loadUser: () => undefined,
     profile: { id: 'syn-user', role: 'school_admin', school_id: 'syn-school-a' } as Record<string, unknown> | null,
     activeSchoolId: null as string | null,
@@ -23,7 +24,6 @@ vi.mock('./components/ErrorBoundary', () => ({ default: ({ children }: { childre
 vi.mock('./components/StudentLearningGate', () => ({ default: ({ children }: { children: ReactNode }) => <>{children}</> }));
 vi.mock('./components/learning/PracticeAttemptRoute', () => ({ default: ({ children }: { children: ReactNode }) => <>{children}</> }));
 vi.mock('./pages/admin', () => stub('legacy-admin'));
-vi.mock('./pages/Login', () => stub('login'));
 vi.mock('./pages/Register', () => stub('register'));
 vi.mock('./pages/ForgotPassword', () => stub('forgot'));
 vi.mock('./pages/ResetPassword', () => stub('reset'));
@@ -52,6 +52,7 @@ vi.mock('./pages/AdminUsers', () => stub('admin-users'));
 vi.mock('./pages/SuperAdminMonitoring', () => stub('monitoring'));
 
 import App from './App';
+import { buildAttemptReviewPath } from './lib/analyticsScope';
 
 const roles = {
   schoolAdminOwning: { id: 'syn-admin-a', role: 'school_admin', school_id: 'syn-school-a' },
@@ -116,5 +117,60 @@ describe('school viewing and own-student assignment routes stay open', () => {
   it('learner simulation routes are unchanged', async () => {
     await visit('/assignment/syn-assignment', roles.student);
     expect(screen.getByText('page:assignment-view')).toBeInTheDocument();
+  });
+});
+
+describe('Faculty links opened before sign-in', () => {
+  const report = '/admin/analytics?school=syn-school-a&time=custom&from=2026-11-02&to=2026-11-03&specialty=Emergency+Medicine';
+  const feedback = buildAttemptReviewPath('syn-attempt', 'feedback', report);
+  const signedOut = (path: string) => {
+    fixture.auth.user = null;
+    fixture.auth.profile = null;
+    fixture.auth.signIn.mockReset().mockResolvedValue(undefined);
+    window.history.replaceState({}, '', path);
+    return render(<App />);
+  };
+
+  const submit = async () => {
+    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'qa@example.invalid' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'test-only' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sign in' })); });
+    expect(fixture.auth.signIn).toHaveBeenCalled();
+  };
+
+  it.each([
+    [report, roles.superAdmin, 'page:analytics'],
+    [buildAttemptReviewPath('syn-attempt', 'evidence', report), roles.schoolAdminOwning, 'page:assignment-manager'],
+    [feedback, roles.superAdmin, 'page:assignment-manager'],
+  ] as const)('keeps %s through failed login, reload and successful login', async (path, profile, page) => {
+    const first = signedOut(path);
+    expect(screen.queryByText(page)).not.toBeInTheDocument();
+    fixture.auth.signIn.mockRejectedValueOnce(new Error('Try again'));
+    await submit();
+    expect(screen.getByText('Try again')).toBeInTheDocument();
+    first.unmount();
+    const view = signedOut(window.location.pathname + window.location.search);
+    await submit();
+    fixture.auth.user = { id: profile.id };
+    fixture.auth.profile = profile;
+    view.rerender(<App />);
+    expect(window.location.pathname + window.location.search).toBe(path);
+    expect(screen.getByText(page)).toBeInTheDocument();
+  });
+
+  it.each([
+    [feedback, roles.student, 'page:dashboard'],
+    [report, roles.testUser, 'page:test-rooms'],
+    ['/login', roles.schoolAdminOwning, 'page:dashboard'],
+  ] as const)('uses the normal dashboard for %s with %j', async (path, profile, page) => {
+    const view = signedOut(path);
+    await submit();
+    fixture.auth.user = { id: profile.id };
+    fixture.auth.profile = profile;
+    view.rerender(<App />);
+    expect(window.location.pathname).toBe('/dashboard');
+    expect(screen.getByText(page)).toBeInTheDocument();
+    expect(screen.queryByText('page:assignment-manager')).not.toBeInTheDocument();
+    expect(screen.queryByText('page:analytics')).not.toBeInTheDocument();
   });
 });
