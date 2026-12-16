@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -249,3 +249,62 @@ it('imports a school admin workbook through the real handler and filters the ref
     fixture.role = 'super_admin';
   }
 }, 10000);
+
+it('refreshes the roster when the entire upload saved but its receipt was lost and every retry row is skipped', async () => {
+  mockRoster(0);
+  const user = userEvent.setup();
+  render(<MemoryRouter><AdminStudents /></MemoryRouter>);
+  await screen.findByText(/no users match the current filters/i);
+  await user.click(screen.getByRole('button', { name: 'Bulk Upload Users' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'Bulk Upload Users' }));
+  const email = 'sample@example.test';
+  const csv = ['name,email,password,specialty', `Sample 0000,${email},SyntheticOnly,obgyn`];
+  await user.upload(dialog.getByLabelText('Select student file'), new File([csv.join('\n')], 'students.csv'));
+  const upload = dialog.getByRole('button', { name: 'Upload and Create Users' });
+  fixture.invoke.mockReset().mockImplementationOnce(async () => {
+    mockRoster(1);
+    return { data: null, error: { message: 'Connection interrupted' } };
+  }).mockResolvedValueOnce({
+    error: null,
+    data: {
+      schoolId: fixture.school.id, learnerProgram: 'medical', message: '0 created, 1 skipped.',
+      results: [{ email, success: true, skipped: true }],
+      summary: { total: 1, success: 0, skipped: 1, failed: 0 },
+    },
+  });
+  await user.click(upload);
+  expect(await dialog.findByRole('alert')).toHaveTextContent('Connection interrupted');
+  await user.click(upload);
+  expect(await dialog.findByText('0 created, 1 skipped.')).toBeVisible();
+  expect(await screen.findByText('Sample 0000')).toBeVisible();
+  expect(fixture.invoke).toHaveBeenCalledTimes(2);
+});
+
+it.each(['complete', 'failed', 'pending'])('applies the one-minute deadline only to a pending roster (%s)', async state => {
+  vi.useFakeTimers();
+  try {
+    if (state === 'pending') {
+      fixture.from.mockImplementation(() => {
+        const read = {
+          select: () => read, order: () => read, eq: () => read, in: () => read, range: () => read,
+          abortSignal: () => new Promise(() => {}),
+        };
+        return read;
+      });
+    } else {
+      mockRoster(1, state === 'failed' ? 'wrong school' : '');
+    }
+    const view = render(<MemoryRouter><AdminStudents /></MemoryRouter>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    if (state === 'complete') expect(screen.getByText('Sample 0000')).toBeVisible();
+    if (state === 'failed') expect(screen.getByText(/complete roster could not be verified/i)).toBeVisible();
+    expect(screen.queryByText(/took too long/i)).not.toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    if (state === 'complete') expect(screen.getByText('Sample 0000')).toBeVisible();
+    if (state === 'failed') expect(screen.getByText(/complete roster could not be verified/i)).toBeVisible();
+    if (state === 'pending') expect(screen.getByText(/took too long/i)).toBeVisible();
+    view.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});

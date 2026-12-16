@@ -137,6 +137,7 @@ function ScopedStudents() {
           setError(err instanceof Error ? err.message : 'Unable to load students');
         }
       } finally {
+        window.clearTimeout(timeout);
         if (isMounted) {
           setLoading(false);
         }

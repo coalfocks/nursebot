@@ -182,6 +182,7 @@ function ScopedUpload({ onSuccess, scopedSchoolId }: BulkUserUploadProps & { sco
     let confirmed = uploadProgress?.confirmed ?? null;
     let total = 0;
     let newStudents = 0;
+    let skippedStudents = 0;
     try {
       const users = await checked;
       if (!active.current || checked !== validation.current) return;
@@ -204,6 +205,7 @@ function ScopedUpload({ onSuccess, scopedSchoolId }: BulkUserUploadProps & { sco
         }
         confirmed = mergeImportResults(confirmed, data);
         newStudents += data.summary.success;
+        skippedStudents += data.summary.skipped;
         setProgress({ file, schoolId: selectedSchool.id, learnerProgram, total, confirmed });
       }
       setResults(confirmed);
@@ -227,7 +229,9 @@ function ScopedUpload({ onSuccess, scopedSchoolId }: BulkUserUploadProps & { sco
     } finally {
       importInFlight.current = false;
       setProcessing(false);
-      if (active.current && newStudents > 0) onSuccess?.(newStudents);
+      // A retried batch can be all skips if its first response was lost after commit.
+      // Refresh the scoped roster without counting existing accounts as new.
+      if (active.current && (newStudents > 0 || skippedStudents > 0)) onSuccess?.(newStudents);
     }
   };
 
