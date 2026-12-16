@@ -1,0 +1,130 @@
+diff --git a/supabase/tests/assign-cases-mar-history.integration.sql b/supabase/tests/assign-cases-mar-history.integration.sql
+--- a/supabase/tests/assign-cases-mar-history.integration.sql
++++ b/supabase/tests/assign-cases-mar-history.integration.sql
+@@ -1,4 +1,5 @@
+--- Assign Cases frozen MAR history suite. DISPOSABLE scratch Postgres ONLY (run-assign-cases-mar-history.sh).
++-- Assign Cases frozen MAR history suite. DISPOSABLE scratch Postgres ONLY.
++-- Load the assignment fixtures, the Super Admin publish guard and 20261216193500 before this suite.
+ -- Replays, as synthetic JWT callers, the exact statements the Assign Cases form issues:
+ --   OLD (f67dbbd): one unversioned insert per learner x room -> the learner's MAR reader is 'unavailable' (repro);
+ --   NEW (this change): per room, read-only lookup (get_mar_published_case_version, then get_manual_mar_packet under
+@@ -180,13 +181,57 @@
+ -- ---------------------------------------------------------------- PR 93 guards still hold on the new path
+ select ach.expect('guards', 'admin A RPC for a school-B learner refused', ach.create(:adminA, 'x-cross-rpc', :learnerB::uuid, 2, :schoolB::uuid, ach.plan(:adminA, 2)), 'err:%');
+ select ach.expect('guards', 'admin A pinned insert for a school-B learner refused (ASSIGNMENT_CROSS_SCHOOL)', ach.create(:adminA, 'x-cross-pin', :learnerB::uuid, 3, :schoolB::uuid, 'manual:room-3-mar-v1'), 'err:42501:ASSIGNMENT_CROSS_SCHOOL%');
+--- PRE-EXISTING (flagged, not changed here): mar_effective_school_allowed treats a NULL available_school_ids as
+--- "all schools", so get_mar_published_case_version tells school admin B the version NAME of school A's private room.
+-select ach.expect('guards', 'FLAG pre-existing: admin B can read the published version name of school-A room 211', ach.plan(:adminB, 211), 'automatic:room-211-mar-v1');
++-- The classroom lookup follows the directory's visibility rule. A private
++-- room cannot contribute version metadata to another school's assignment plan.
++select ach.expect('guards', 'private room denies another school the published version',
++  ach.plan(:adminB, 211), 'lookup-failed:err:%:MAR_SCHOOL_SCOPE_MISMATCH');
++select ach.expect('guards', 'learner has no published assignment lookup',
++  ach.plan(:learnerA, 211), 'lookup-failed:err:%:MAR_ADMIN_REQUIRED');
++select ach.expect('guards', 'a new school can plan a room shared with all schools',
++  ach.plan('b9100000-0000-4000-8000-000000000005', 2), 'automatic:room-2-manual-r1');
+ select ach.expect('guards', 'admin B RPC on school-A room 211 refused by the item 13 trigger', ach.create(:adminB, 'x-b-211', :learnerB::uuid, 211, :schoolB::uuid, 'automatic:room-211-mar-v1'), 'err:42501:ASSIGNMENT_ROOM_NOT_VISIBLE%');
+ select ach.expect('guards', 'Library 101 (room 1) pinned insert refused by item 15', ach.create(:adminA, 'x-lib', :learnerA::uuid, 1, :schoolA::uuid, 'manual:room-1-mar-v1'), 'err:%');
+ select ach.expect('guards', 'learner cannot call the materialization RPC', ach.create(:learnerA, 'x-learner', :learnerA::uuid, 2, :schoolA::uuid, 'automatic:room-2-manual-r1'), 'err:%MAR_ADMIN_REQUIRED%');
+ select ach.expect('guards', 'refused attempts created nothing', (select count(*)::text from public.student_room_assignments where id in (select ach.uid('asg:' || k) from unnest(array['x-cross-rpc','x-cross-pin','x-b-211','x-lib','x-learner']) k)), '0');
++
++-- --------------------------------------------------------------- Change only the synthetic room's availability, then restore the fixture.
++-- An existing learner's frozen snapshot remains available after sharing ends.
++do $scope$
++declare
++  owner_admin constant text := 'b9100000-0000-4000-8000-000000000003';
++  recipient_admin constant text := 'b9100000-0000-4000-8000-000000000004';
++  unlisted_admin constant text := 'b9100000-0000-4000-8000-000000000005';
++  learner constant uuid := 'b9100000-0000-4000-8000-000000000007';
++  recipient constant uuid := 'a0000000-0000-4000-8000-00000000000b';
++  version constant text := 'automatic:room-211-mar-v1';
++  before_reader text;
++  before_history text;
++  read_history constant text := format(
++    'select public.get_mar_assignment_reader(%L)::text', ach.uid('asg:listed-B-211')
++  );
++begin
++  if not exists (select 1 from public.rooms where id = 211 and available_school_ids is null) then
++    raise exception 'Missing private room fixture';
++  end if;
++  update public.rooms set available_school_ids = array[recipient] where id = 211;
++  perform ach.expect('sharing', 'primary school retains access', ach.plan(owner_admin, 211), version);
++  perform ach.expect('sharing', 'listed school can see the version', ach.plan(recipient_admin, 211), version);
++  perform ach.expect('sharing', 'unlisted school is denied', ach.plan(unlisted_admin, 211), 'lookup-failed:err:%:MAR_SCHOOL_SCOPE_MISMATCH');
++  perform ach.expect('sharing', 'listed school can assign the case',
++    ach.create(recipient_admin, 'listed-B-211', learner, 211, recipient, ach.plan(recipient_admin, 211)), 'ok:%');
++  before_reader := ach.reader(learner, 'listed-B-211');
++  perform ach.expect('sharing', 'frozen MAR was captured', before_reader, 'ok:automatic:%');
++  before_history := ach.run(learner::text, read_history);
++  if before_history not like 'ok:{%' or before_history is null then
++    raise exception 'Cannot read saved MAR before ending the share';
++  end if;
++  update public.rooms set available_school_ids = null where id = 211;
++  perform ach.expect('sharing', 'removed school no longer gets new versions',
++    ach.plan(recipient_admin, 211), 'lookup-failed:err:%:MAR_SCHOOL_SCOPE_MISMATCH');
++  perform ach.expect('sharing', 'saved learner history survives the change',
++    (ach.run(learner::text, read_history) = before_history)::text, 'true');
++end;
++$scope$;
+ 
+ -- ---------------------------------------------------------------- pre-existing rows untouched
+ insert into ach.kv values ('d1', ach.digest()) on conflict (k) do update set v = excluded.v;
+diff --git a/supabase/migrations/20261216193500_classroom_mar_version_visibility.sql b/supabase/migrations/20261216193500_classroom_mar_version_visibility.sql
+new file mode 100644
+--- /dev/null
++++ b/supabase/migrations/20261216193500_classroom_mar_version_visibility.sql
+@@ -0,0 +1,54 @@
++-- Limit the classroom version lookup to rooms visible in the patient directory.
++-- The shared test-room helper and existing assignment readers keep their contracts.
++begin;
++
++create or replace function public.get_mar_published_case_version(p_room_id integer)
++returns jsonb
++language plpgsql
++security definer
++set search_path = ''
++as $$
++declare
++  actor uuid := auth.uid();
++  actor_role text;
++  actor_school uuid;
++  room_school uuid;
++  available_schools uuid[];
++  result jsonb;
++begin
++  if actor is null then raise exception 'MAR_AUTH_REQUIRED'; end if;
++  select p.role, p.school_id into actor_role, actor_school
++    from public.profiles p where p.id = actor;
++  if actor_role is null then raise exception 'MAR_AUTH_REQUIRED'; end if;
++  if actor_role not in ('school_admin', 'super_admin') then
++    raise exception 'MAR_ADMIN_REQUIRED';
++  end if;
++
++  select r.school_id, r.available_school_ids into room_school, available_schools
++    from public.rooms r where r.id = p_room_id;
++  if room_school is null then raise exception 'MAR_ROOM_NOT_FOUND'; end if;
++
++  -- NULL is private to the owner. An empty array means all schools.
++  if actor_role = 'school_admin' and public.admin_patients_room_visible_to_school(
++    room_school, available_schools, actor_school
++  ) is not true then
++    raise exception 'MAR_SCHOOL_SCOPE_MISMATCH';
++  end if;
++
++  select jsonb_build_object(
++    'caseVersion', v.case_version,
++    'contentHash', v.content_hash,
++    'orderCount', jsonb_array_length(v.order_snapshot),
++    'eventCount', jsonb_array_length(v.event_snapshot)
++  ) into result
++  from public.mar_authored_case_versions v
++  where v.room_id = p_room_id
++  order by v.created_at desc, v.case_version desc
++  limit 1;
++  return coalesce(result, '{}'::jsonb);
++end;
++$$;
++
++revoke all on function public.get_mar_published_case_version(integer) from public, anon;
++grant execute on function public.get_mar_published_case_version(integer) to authenticated;
++commit;
