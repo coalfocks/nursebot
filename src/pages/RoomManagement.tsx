@@ -77,6 +77,23 @@ const archiveConfirmation = (roomLabel: string, openAssignments: number | null) 
 
 export default function RoomManagement() {
   const { user, profile, activeSchoolId } = useAuthStore();
+  if (profile?.role === 'school_admin' && !profile.school_id) {
+    return (
+      <AdminLayout>
+        <p role="alert" className="m-6 rounded-lg bg-red-50 p-4 text-red-800">
+          Your account needs a school before you can view rooms.
+        </p>
+      </AdminLayout>
+    );
+  }
+
+  // A change of school or viewer must discard the prior room list and editor.
+  const scope = isSuperAdmin(profile) ? activeSchoolId : profile?.school_id;
+  return <RoomDirectory key={JSON.stringify([user?.id, profile?.role, scope])} />;
+}
+
+function RoomDirectory() {
+  const { user, profile, activeSchoolId } = useAuthStore();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);

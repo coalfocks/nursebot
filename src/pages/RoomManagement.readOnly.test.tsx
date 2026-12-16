@@ -122,6 +122,14 @@ describe('Super Admin keeps full Room Management (unchanged)', () => {
   });
 });
 
+it('never opens an all-schools directory for a school administrator missing a school', async () => {
+  fixture.auth.profile = { role: 'school_admin', school_id: null };
+  render(<MemoryRouter><RoomManagement /></MemoryRouter>);
+  expect(await screen.findByRole('alert')).toHaveTextContent(/school/i);
+  expect(fixture.reads).not.toContain('rooms');
+  expect(screen.queryByText(/QA-OWN-A/)).not.toBeInTheDocument();
+});
+
 describe('Other roles', () => {
   it.each(['student', 'test_user'])('%s is sent away and sees no room controls', async (role) => {
     fixture.auth.profile = { role, school_id: 'syn-school-a' };

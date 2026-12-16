@@ -30,7 +30,10 @@ vi.mock('../lib/supabase', () => {
         query.delete = write('delete');
         return query;
       },
-      rpc: () => { fixture.writes.push('rpc'); return Promise.resolve({ data: null, error: null }); },
+      rpc: (name: string, args: { p_room_id: number; p_action: string }) => {
+        fixture.writes.push(`${name}.${args.p_room_id}.${args.p_action}`);
+        return Promise.resolve({ data: 'has_history', error: null });
+      },
     },
   };
 });
@@ -48,7 +51,7 @@ describe('legacy /admin room list', () => {
   it('school admin: no Add/Edit/Delete on owned or shared rooms, read-only labels shown', async () => {
     render(<MemoryRouter><AdminPage /></MemoryRouter>);
     await screen.findByRole('heading', { name: 'Room QA-SHARED-ALL' });
-    expect(screen.queryByRole('button', { name: /Add Room/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Add Room|New Room/ })).toBeNull();
     expect(screen.queryAllByTitle('Edit room')).toHaveLength(0);
     expect(screen.queryAllByTitle('Delete room')).toHaveLength(0);
     expect(screen.getByText('Read-only')).toBeInTheDocument();
@@ -57,14 +60,31 @@ describe('legacy /admin room list', () => {
     expect(fixture.writes).toEqual([]);
   });
 
-  it('super admin: Add/Edit/Delete unchanged', async () => {
+  it('preserves recorded attempts when the lifecycle service refuses deletion from the old bookmark', async () => {
+    fixture.auth.profile = { id: 'syn-super', role: 'super_admin', school_id: null };
+    fixture.auth.activeSchoolId = 'syn-school-a';
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    try {
+      render(<MemoryRouter initialEntries={['/admin']}><AdminPage /></MemoryRouter>);
+      const remove = await screen.findAllByTitle('Delete room');
+      fireEvent.click(remove[0]);
+      expect(fixture.writes).toEqual(['manage_room_lifecycle.1.delete']);
+      expect(await screen.findByRole('alert')).toHaveTextContent(/learner activity/);
+      expect(screen.getByRole('heading', { name: 'Room QA-OWN-A' })).toBeVisible();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('super admin: room creation, editing, archiving and protected deletion remain available', async () => {
     fixture.auth.profile = { id: 'syn-super', role: 'super_admin', school_id: null };
     fixture.auth.activeSchoolId = 'syn-school-a';
     render(<MemoryRouter><AdminPage /></MemoryRouter>);
     await screen.findByRole('heading', { name: 'Room QA-SHARED-ALL' });
-    expect(screen.getByRole('button', { name: /Add Room/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Add Room|New Room/ })).toBeInTheDocument();
     expect(screen.getAllByTitle('Edit room')).toHaveLength(2);
     expect(screen.getAllByTitle('Delete room')).toHaveLength(2);
+    expect(screen.getAllByTitle('Archive room')).toHaveLength(2);
     expect(screen.queryByTestId('case-read-only-notice')).toBeNull();
   });
 });
