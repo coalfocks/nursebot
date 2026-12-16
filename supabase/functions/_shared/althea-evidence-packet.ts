@@ -1,4 +1,5 @@
 import type { EvaluationTimelineEntry } from './assignment-timeline.ts';
+import { instantNs } from './learner-activity.ts';
 import { buildSourceCoverage, type SourceCoverage } from './feedback-coverage.ts';
 
 // One normalized evidence packet per attempt. The scorer, the commentary
@@ -18,11 +19,14 @@ export const selectAttemptEntries = (
   activatedAt: string | null | undefined,
   completedAt: string | null | undefined,
 ): EvaluationTimelineEntry[] => {
-  const startMs = activatedAt ? Date.parse(activatedAt) : Number.NEGATIVE_INFINITY;
-  const endMs = completedAt ? Date.parse(completedAt) : Number.POSITIVE_INFINITY;
+  // Compared as exact instants (integer nanoseconds), not JS milliseconds: an event 1 microsecond after completion must not
+  // enter the whole-attempt bedside/hint list while being excluded from scoring. Pre-page context after activation and
+  // an event at exactly the completion instant are kept. An unparseable bound is open-ended, an unparseable timestamp is out.
+  const start = instantNs(activatedAt);
+  const end = instantNs(completedAt);
   return entries.filter((entry) => {
-    const ms = entry.timestamp ? Date.parse(entry.timestamp) : Number.NaN;
-    return Number.isFinite(ms) && ms >= (Number.isFinite(startMs) ? startMs : Number.NEGATIVE_INFINITY) && ms <= (Number.isFinite(endMs) ? endMs : Number.POSITIVE_INFINITY);
+    const at = instantNs(entry.timestamp);
+    return at !== null && (start === null || at >= start) && (end === null || at <= end);
   });
 };
 
