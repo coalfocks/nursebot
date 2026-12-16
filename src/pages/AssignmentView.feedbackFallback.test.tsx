@@ -183,4 +183,27 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
     await advance(10 * 60 * 1000);
     expect(screen.getByText('Feedback ready')).toBeTruthy(); expect(screen.queryByText('Processing feedback...')).toBeNull();
   });
+
+  it.each(['pending','processing'])('does not show an endless spinner for historical %s feedback', async feedback_status => {
+    ownRow = { ...base(), feedback_status, completed_at: '2026-11-12T03:00:00Z', updated_at: '2026-11-12T03:00:03Z' };
+    await mount();
+    expect(screen.getByText('Feedback is delayed')).toBeTruthy();
+    expect(screen.queryByText(/Generating feedback|Processing feedback/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Retry feedback generation/ })).toBeNull();
+    ownRow = { ...ownRow, feedback_status: 'completed', communication_score: 0, mdm_score: 3, updated_at: '2026-12-12T10:01:00Z' };
+    await act(async () => screen.getByRole('button', { name: 'Check saved feedback' }).click());
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
+    expect(writes()).toEqual([]);
+  });
+
+  it('ends the waiting animation after the scheduled checks and still accepts a late result', async () => {
+    await mount();
+    expect(screen.getByText('Processing feedback...')).toBeTruthy();
+    await advance(12 * 60 * 1000);
+    expect(screen.getByText('Feedback is delayed')).toBeTruthy();
+    expect(screen.queryByText('Processing feedback...')).toBeNull();
+    act(() => channelHandlers.forEach(cb => cb({new:{ ...base(), feedback_status:'completed', communication_score:3, updated_at:'2026-12-12T10:15:00Z' }})));
+    expect(screen.getByText('Feedback ready')).toBeTruthy();
+    expect(writes()).toEqual([]);
+  });
 });
