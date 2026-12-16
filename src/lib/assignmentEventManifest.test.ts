@@ -60,3 +60,31 @@ describe('evidence clock and assignment creation', () => {
     expect(formatEvidenceTime({ occurred_at, timezone })).toBe(expected);
   });
 });
+
+describe('Bedside evidence labels', () => {
+  it.each([
+    ['caregiver', 'Caregiver message'],
+    ['student', 'Student message'],
+    ['patient', 'Patient message'],
+    ['other', 'Bedside message'],
+    [null, 'Bedside message'],
+  ])('uses the recorded %s role without interpreting message text or changing history', (role, expected) => {
+    const event = {
+      event_id: 'patient-chat:1', event_type: 'patient_message', actor: {role},
+      channel: 'patient', occurred_at: null, content: {text: 'Caregiver: quoted history', role},
+    };
+    const data = { ...manifest, events: [event] };
+    const before = manifestToCsv(data);
+    expect(eventLabel(event)).toBe(expected);
+    expect(eventContent(event)).toContain('Caregiver: quoted history');
+    expect(manifestToCsv(data)).toEqual(before);
+    expect(data.events[0].actor.role).toBe(role);
+  });
+
+  it('uses a recorded content role only if the actor is missing and avoids contradicting disputed roles', () => {
+    const event = { event_id: 'a', event_type: 'patient_message', occurred_at: null, content: {role: 'caregiver'} };
+    expect(eventLabel(event)).toBe('Caregiver message');
+    expect(eventLabel({ ...event, actor: {role: 'patient'} })).toBe('Bedside message');
+    expect(eventLabel({ ...event, event_type: 'nurse_message' })).toBe('Nurse message');
+  });
+});

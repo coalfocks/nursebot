@@ -2,9 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
-const { writes, dbState } = vi.hoisted(() => ({
+const { writes, dbState, invoke } = vi.hoisted(() => ({
   writes: [] as Array<{ table: string; op: string }>,
-  dbState: { status: 'in_progress' },
+  dbState: {
+    status: 'in_progress',
+    transcriptReads: 0,
+    configReads: 0,
+    failTranscript: false,
+    holdTranscript: false,
+    resumeTranscript: undefined as undefined | (() => void),
+    bedside: [] as Array<{ role: string; content: string }>,
+  },
+  invoke: vi.fn<(name: string, options: { body: { clientMessageId?: string; messages: Array<{ content: string }> } }) => Promise<{ data: { message: string; role?: string }; error: null }>>(),
 }));
 
 vi.mock('../lib/supabase', () => {
@@ -17,7 +26,7 @@ vi.mock('../lib/supabase', () => {
       return { status: dbState.status, student_progress_note: null, completed_at: null, completion_hint_views: {} };
     },
     rooms: { bedside_hint: null, completion_hint: null, emr_context: null },
-    patient_chat_messages: [],
+    get patient_chat_messages() { return dbState.bedside; },
   };
   const builder = (table: string) => {
     let single = false;
@@ -33,6 +42,15 @@ vi.mock('../lib/supabase', () => {
     api.single = () => { single = true; return api; };
     api.maybeSingle = api.single;
     api.then = (resolve: (value: unknown) => void) => {
+      if (table === 'rooms') dbState.configReads++;
+      if (table === 'patient_chat_messages') {
+        dbState.transcriptReads++;
+        if (dbState.failTranscript) return resolve({ data: null, error: { code: 'offline' } });
+        if (dbState.holdTranscript) {
+          dbState.resumeTranscript = () => resolve({ data: dbState.bedside, error: null });
+          return;
+        }
+      }
       const value = fixtures[table];
       const data = single && Array.isArray(value) ? value[0] ?? null : value ?? (single ? null : []);
       resolve({ data, error: null });
@@ -51,7 +69,7 @@ vi.mock('../lib/supabase', () => {
       from: (table: string) => builder(table),
       channel,
       removeChannel: () => undefined,
-      functions: { invoke: vi.fn(async () => ({ data: { message: 'ok' }, error: null })) },
+      functions: { invoke },
     },
   };
 });
@@ -81,12 +99,19 @@ const renderChat = (props: Partial<React.ComponentProps<typeof ChatInterface>> =
     </MemoryRouter>,
   );
 
-describe('ChatInterface workspace layout', () => {
-  beforeEach(() => {
-    writes.length = 0;
-    dbState.status = 'in_progress';
-  });
+beforeEach(() => {
+  dbState.transcriptReads = 0;
+  dbState.configReads = 0;
+  dbState.failTranscript = false;
+  dbState.holdTranscript = false;
+  dbState.resumeTranscript = undefined;
+  writes.length = 0;
+  dbState.status = 'in_progress';
+  dbState.bedside = [];
+  invoke.mockReset().mockResolvedValue({ data: { message: 'ok' }, error: null });
+});
 
+describe('ChatInterface workspace layout', () => {
   it('makes the transcript the only scroll region and keeps the composer outside it', async () => {
     renderChat();
     const transcript = screen.getByTestId('chat-transcript');
@@ -137,5 +162,188 @@ describe('ChatInterface workspace layout', () => {
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message the nurse' })).toBeDisabled());
     expect(screen.getByRole('textbox', { name: 'Message the nurse' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Complete' })).toBeDisabled();
+  });
+});
+
+describe('Room 402 bedside transcript', () => {
+  it('shows the caregiver on new replies, keeps Mateo separate, and fixes the legacy header on reopening', async () => {
+    const pinnedRoom = {
+      patient_conversation_enabled: true,
+      patient_conversation_prompt: 'Default to Mateo. Give an explicitly addressed caregiver a separate reply beginning “Caregiver:”.',
+      patient_speaker_type: 'patient',
+    };
+    dbState.bedside = [
+      { role: 'student', content: 'Parent, was he drinking less?' },
+      { role: 'patient', content: 'Caregiver: Yes, much less before we arrived.' },
+      { role: 'student', content: 'Mateo, do you want juice?' },
+      { role: 'patient', content: 'Yes, juice.' },
+    ];
+    invoke.mockResolvedValueOnce({ data: { message: 'A little now.', role: 'caregiver' }, error: null });
+    const props = { roomNumber: '402', scenarioBaseline: pinnedRoom };
+    const firstView = renderChat(props);
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Bedside' }));
+    const saved = await screen.findByText(/Yes, much less before we arrived/);
+    expect(within(saved.parentElement!).getByText('Caregiver')).toBeInTheDocument();
+    expect(saved).toHaveTextContent(/^Yes, much less before we arrived\.$/);
+    expect(within(screen.getByText('Yes, juice.').parentElement!).getByText('Patient')).toBeInTheDocument();
+    const input = screen.getByRole('textbox', { name: 'Ask the patient or caregiver a question' });
+    fireEvent.change(input, { target: { value: 'Caregiver, has he sipped anything here?' } });
+    fireEvent.submit(input.closest('form')!);
+    const reply = await screen.findByText('A little now.');
+    expect(within(reply.parentElement!).getByText('Caregiver')).toBeInTheDocument();
+    expect(invoke.mock.calls.some(([name, options]) => name === 'patient-chat' && options.body.messages.some(
+      (message: { content: string }) => message.content === 'Caregiver: Yes, much less before we arrived.',
+    ))).toBe(true);
+
+    dbState.bedside = [
+      ...dbState.bedside,
+      { role: 'student', content: 'Caregiver, has he sipped anything here?' },
+      { role: 'caregiver', content: 'A little now.' },
+    ];
+    firstView.unmount();
+    renderChat(props);
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Bedside' }));
+    const reopened = await screen.findByText('A little now.');
+    expect(within(reopened.parentElement!).getByText('Caregiver')).toBeInTheDocument();
+    expect(within(screen.getByText('Yes, juice.').parentElement!).getByText('Patient')).toBeInTheDocument();
+  });
+});
+
+describe('Pinned bedside speaker settings', () => {
+  beforeEach(() => {
+    dbState.status = 'in_progress';
+    dbState.bedside = [{ role: 'patient', content: 'Caregiver: He slept well.' }];
+    invoke.mockReset();
+  });
+
+  it.each([
+    { patientChat: { enabled: true, prompt: 'Separate reply beginning “Caregiver:”.' } },
+    { bedside: { patientChatEnabled: true, patientChatPrompt: 'Separate reply beginning “Caregiver:”.' } },
+  ])('reads the same nested prompt as the bedside handler in %j', async context => {
+    renderChat({ scenarioBaseline: { emr_context: JSON.stringify(context) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Bedside' }));
+    expect(await screen.findByText('Caregiver')).toBeVisible();
+    expect(screen.getByText('He slept well.')).toBeVisible();
+    expect(screen.getByRole('textbox', { name: 'Ask the patient or caregiver a question' })).toBeEnabled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('honors an explicitly disabled conversation even when a nested prompt exists', async () => {
+    renderChat({ scenarioBaseline: {
+      patient_conversation_enabled: false,
+      patient_participation_reason: 'Conversation disabled for this step.',
+      emr_context: { patientChat: { enabled: true, prompt: 'Separate reply beginning “Caregiver:”.' } },
+    } });
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Bedside' }));
+    expect(await screen.findByText('Conversation disabled for this step.')).toBeVisible();
+    expect(screen.queryByRole('textbox', { name: /ask the patient/i })).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe('Bedside request scope', () => {
+  const baseline = {
+    patient_conversation_enabled: true,
+    patient_conversation_prompt: 'Separate reply beginning “Caregiver:”.',
+  };
+  beforeEach(() => {
+    dbState.status = 'in_progress';
+    dbState.bedside = [];
+    invoke.mockReset();
+  });
+
+  it('keeps a retry on the same request but never reuses it for a different question', async () => {
+    invoke.mockRejectedValueOnce(new Error('Interrupted')).mockRejectedValueOnce(new Error('Interrupted'))
+      .mockResolvedValueOnce({ data: { message: 'Juice.', role: 'patient' }, error: null });
+    renderChat({ scenarioBaseline: baseline });
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Bedside' }));
+    const input = await screen.findByLabelText('Ask the patient or caregiver a question');
+    fireEvent.change(input, { target: { value: 'Parent, what did he drink?' } });
+    fireEvent.submit(input.closest('form')!);
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    await screen.findByRole('button', { name: 'Retry' });
+    fireEvent.change(input, { target: { value: 'What do you want?' } });
+    fireEvent.submit(input.closest('form')!);
+    expect(await screen.findByText('Juice.')).toBeVisible();
+    const ids = invoke.mock.calls.map(([,options]) => options.body.clientMessageId);
+    expect(ids[0]).toBeTruthy();
+    expect(ids[0]).toBe(ids[1]);
+    expect(ids[2]).not.toBe(ids[0]);
+  });
+
+  it('clears a caregiver conversation and draft when navigating to the next assignment', async () => {
+    dbState.bedside = [{ role: 'caregiver', content: 'Earlier case.' }];
+    const page = (id: string) => <MemoryRouter>
+      <ChatInterface assignmentId={id} roomId={12} roomNumber="402" assignmentStatus="in_progress" scenarioBaseline={baseline} />
+    </MemoryRouter>;
+    const view = render(page('first'));
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Bedside' }));
+    await screen.findByText('Earlier case.');
+    fireEvent.change(screen.getByLabelText('Ask the patient or caregiver a question'), { target: { value: 'Old draft' } });
+    dbState.bedside = [];
+    view.rerender(page('second'));
+    expect(screen.queryByText('Earlier case.')).toBeNull();
+    expect(screen.queryByDisplayValue('Old draft')).toBeNull();
+    expect(screen.queryByText('Bedside Assessment')).toBeNull();
+  });
+});
+
+it('lets completed attempts read the caregiver transcript without reopening the assignment or submitting', async () => {
+  dbState.status = 'completed';
+  dbState.bedside = [{ role: 'caregiver', content: 'Earlier reply.' }];
+  writes.length = 0;
+  invoke.mockReset();
+  renderChat({ assignmentStatus: 'completed', scenarioBaseline: {
+    patient_conversation_enabled: true, patient_conversation_prompt: 'Speak as caregiver.', patient_speaker_type: 'caregiver',
+  } });
+  fireEvent.click(screen.getByRole('button', { name: 'Go to Bedside' }));
+  expect(await screen.findByText('Earlier reply.')).toBeVisible();
+  expect(writes.filter(write => write.table === 'student_room_assignments')).toHaveLength(0);
+  expect(screen.getByRole('textbox', { name: 'Ask the caregiver a question' })).toBeDisabled();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+describe('Opening the bedside history', () => {
+  const scenarioBaseline = {
+    patient_conversation_enabled: true,
+    patient_conversation_prompt: 'Separate reply beginning “Caregiver:”.',
+  };
+
+  it.each(['completed', 'bedside'] as const)('retries only the history read for a %s case', async assignmentStatus => {
+    dbState.status = assignmentStatus;
+    dbState.bedside = [{ role: 'caregiver', content: 'Earlier history.' }];
+    dbState.failTranscript = true;
+    renderChat({ assignmentStatus, scenarioBaseline });
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Bedside' }));
+    const retry = await screen.findByRole('button', {name: 'Retry history'});
+    expect(retry).toBeEnabled();
+    expect(screen.getByRole('button', {name: 'Send bedside question'})).toBeDisabled();
+    dbState.failTranscript = false;
+    fireEvent.click(retry);
+    expect(await screen.findByText('Earlier history.')).toBeVisible();
+    expect(screen.getByText('Caregiver')).toBeVisible();
+    expect(dbState.transcriptReads).toBe(2);
+    expect(dbState.configReads).toBe(1);
+    expect(writes.filter(w => w.table === 'patient_chat_messages')).toHaveLength(0);
+    expect(invoke).not.toHaveBeenCalled();
+    const input = screen.getByLabelText('Ask the patient or caregiver a question');
+    if (assignmentStatus === 'completed') expect(input).toBeDisabled();
+    else expect(input).toBeEnabled();
+  });
+
+  it('prevents a new question from racing the initial history read', async () => {
+    dbState.holdTranscript = true;
+    dbState.bedside = [{ role: 'patient', content: 'Hi.' }];
+    renderChat({ scenarioBaseline });
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Bedside' }));
+    await waitFor(() => expect(dbState.resumeTranscript).toBeDefined());
+    const input = screen.getByLabelText('Ask the patient or caregiver a question');
+    expect(input).toBeDisabled();
+    expect(screen.queryByText(/a focused bedside question/)).toBeNull();
+    dbState.resumeTranscript?.();
+    expect(await screen.findByText('Hi.')).toBeVisible();
+    expect(input).toBeEnabled();
+    expect(invoke).not.toHaveBeenCalled();
   });
 });

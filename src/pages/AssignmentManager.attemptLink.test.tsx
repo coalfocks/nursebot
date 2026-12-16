@@ -61,6 +61,23 @@ describe('Analytics evidence deep link into the admin review flow', () => {
     expect(screen.getByLabelText('location')).toHaveTextContent(returnTo);
   });
 
+  it('distinguishes the student, caregiver and patient on the same bedside timeline', async () => {
+    mocks.events = ['student', 'caregiver', 'patient'].map((role, i) => ({
+      event_id: 'patient-chat:' + i, event_type: 'patient_message', channel: 'patient',
+      actor: {role}, content: {role, text: 'Reply ' + i}, occurred_at: '2026-11-16T04:10:0' + i + 'Z',
+    }));
+    const scoped = returnTo + '&tag=Pulmonary';
+    renderAt(buildAttemptReviewPath('synthetic-attempt-7', 'evidence', scoped));
+    const evidence = await screen.findByRole('dialog', {name: /Assignment timeline/});
+    await within(evidence).findByText('Caregiver message');
+    expect(within(evidence).getByText('Student message')).toBeVisible();
+    expect(within(evidence).getByText('Patient message')).toBeVisible();
+    expect(requests('get_assignment_event_manifest')).toHaveLength(1);
+    fireEvent.click(within(evidence).getByRole('link', {name:'Back to Analytics'}));
+    expect(await screen.findByText('Analytics page')).toBeInTheDocument();
+    expect(screen.getByLabelText('location')).toHaveTextContent(scoped);
+  });
+
   it('uses UTC dates in the timeline and retains both dates on return', async () => {
     const scope = returnTo.replace('time=6m', 'time=custom&from=2026-11-16&to=2026-11-16');
     mocks.events = [

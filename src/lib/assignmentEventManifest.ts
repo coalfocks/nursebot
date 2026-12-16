@@ -66,17 +66,33 @@ export function formatEvidenceTime(event: Pick<AssignmentTimelineEvent, 'occurre
   return instant.toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
 }
 
+// The manifest uses patient_message for both sides of a bedside exchange.
+// Only recorded roles identify a speaker. Quoted dialogue is never evidence of identity.
+const bedsideEventLabel = (event: AssignmentTimelineEvent) => {
+  const actor = event.actor?.role;
+  const recorded = event.content?.role;
+  if (actor != null && recorded != null && actor !== recorded) return 'Bedside message';
+  switch (actor ?? recorded) {
+    case 'student': return 'Student message';
+    case 'patient': return 'Patient message';
+    case 'caregiver': return 'Caregiver message';
+    default: return 'Bedside message';
+  }
+};
+
 export const eventLabel = (event: AssignmentTimelineEvent) => {
   const labels: Record<string, string> = {
     student_message: 'Student message', nurse_message: 'Nurse message', nurse_chat: 'Nurse message',
-    patient_message: 'Patient message', consultant_request: 'Consult request', consultant_message: 'Consult request',
+    consultant_request: 'Consult request', consultant_message: 'Consult request',
     consultant_response: 'Consultant response', hint_shown: 'Hint viewed', order_placed: 'Order placed',
     lab_result: 'Lab result', imaging_result: 'Imaging result', medication_ordered: 'Medication ordered',
     progress_note: 'Progress note', assignment_completed: 'Case completed', bedside_action: 'Bedside action',
     vital_observed: 'Vitals recorded', assignment_created: 'Assignment created',
     assignment_activated: 'Scoring started',
   };
-  const kind = labels[event.event_type] ?? readableKey(event.event_type);
+  const kind = event.event_type === 'patient_message'
+    ? bedsideEventLabel(event)
+    : labels[event.event_type] ?? readableKey(event.event_type);
   const detail = event.service?.label ? ` · ${event.service.label}` : '';
   const urgency = event.service?.urgency ? ` (${event.service.urgency})` : '';
   const ambiguity = event.ordering_ambiguous ? ' · same-time order ambiguous' : '';

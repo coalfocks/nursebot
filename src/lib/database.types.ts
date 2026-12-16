@@ -1683,6 +1683,44 @@ export type Database = {
           },
         ]
       }
+      patient_chat_messages: {
+        Row: {
+          id: string
+          assignment_id: string
+          role: "student" | "patient" | "caregiver"
+          content: string
+          created_at: string
+          client_message_id: string | null
+          reply_to_client_message_id: string | null
+        }
+        Insert: {
+          id?: string
+          assignment_id: string
+          role: "student" | "patient" | "caregiver"
+          content: string
+          created_at?: string
+          client_message_id?: string | null
+          reply_to_client_message_id?: string | null
+        }
+        Update: {
+          id?: string
+          assignment_id?: string
+          role?: "student" | "patient" | "caregiver"
+          content?: string
+          created_at?: string
+          client_message_id?: string | null
+          reply_to_client_message_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "patient_chat_messages_assignment_id_fkey"
+            columns: ["assignment_id"]
+            isOneToOne: false
+            referencedRelation: "student_room_assignments"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       patients: {
         Row: {
           admission_date: string | null
