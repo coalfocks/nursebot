@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { conciseEfficiencyRationale, removeDiagnosisGoal } from './AssignmentDebrief';
+import { conciseEfficiencyRationale, removeDiagnosisGoal } from '../lib/savedReviewHeader';
 
 describe('AssignmentDebrief presentation helpers', () => {
   it('keeps the room diagnosis separate from the goal bullets', () => {
