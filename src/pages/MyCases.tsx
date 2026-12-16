@@ -23,11 +23,13 @@ function CaseList({ owner }: { owner?: string }) {
   const canExport = completed && doneCount > 0;
 
   const handleAggregateFeedbackExport = async () => {
+    if (!owner) return;
     setIsExportingFeedback(true);
 
     try {
-      const { data, error } = await supabase.functions.invoke('student-feedback-export');
+      const { data, error } = await supabase.functions.invoke('student-feedback-export', { method: 'GET' });
 
+      if (useAuthStore.getState().user?.id !== owner) return;
       if (error) throw error;
 
       const html =
