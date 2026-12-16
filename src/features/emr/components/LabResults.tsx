@@ -7,6 +7,8 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContai
 import { TestTube, TrendingUp, Sparkles, Trash2, Pencil } from 'lucide-react';
 import { generateLabResults, resolveLabTemplates } from '../lib/aiLabGenerator';
 import { emrApi } from '../lib/api';
+import { OpeningLabSetsEditor } from './OpeningLabSetsEditor';
+import { projectOpeningLabHistory } from '../lib/openingLabHistory';
 import type { Patient, LabResult } from '../lib/types';
 import { supabase } from '../../../lib/supabase';
 import { useAuthStore } from '../../../stores/authStore';
@@ -14,17 +16,14 @@ import { isSuperAdmin } from '../../../lib/roles';
 import { instantLabs, pendingLabs } from '../lib/labCatalog';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { readSupabaseErrorDiagnostic } from '../../../lib/supabaseErrorDiagnostic';
-import { buildLabDisplayColumns, datetimeLocalToUtc, formatLabDisplayColumnLabel, formatLabRelativeTime } from '../lib/labDisplayTime';
+import { buildLabDisplayColumns, buildLabTrends, datetimeLocalToUtc, formatLabDisplayColumnLabel } from '../lib/labDisplayTime';
 import { firstRuntimeTime, formatStudentRelativeTime } from '../lib/studentDisplayTime';
 import {
   UNTIMED_BASELINE_LABEL,
   applyBaselineSetOffset,
-  effectiveBaselineOffset,
-  formatBaselineSetLabel,
   formatOffsetDraft,
   groupBaselineLabSets,
   isBaselineLab,
-  isPlaceholderLabTime,
   joinBaselineSet,
   parseBaselineOffsetInput,
   showsPerResultTiming,
@@ -41,22 +40,31 @@ interface LabResultsProps {
   studentView?: boolean;
 }
 
-type LabTrendPoint = {
-  time: string;
-  value: number;
-  status: LabResult['status'];
-  baselineOffsetHours?: number | null;
-  isBaseline: boolean;
-};
-
 export function LabResults({ patient, assignmentId, refreshToken, isSandbox, sandboxLabs, onSandboxLabsChange, studentView = false }: LabResultsProps) {
-  const [labResults, setLabResults] = useState<LabResult[]>(sandboxLabs ?? []);
+  const [persistedLabs, setLabResults] = useState<LabResult[]>(sandboxLabs ?? []);
+  const [admissionLabs, setAdmissionLabs] = useState<LabResult[]>([]);
+  const [isLoadingAdmissionLabs, setIsLoadingAdmissionLabs] = useState(Boolean(patient.roomId && !isSandbox));
+  const [labLoadFailed, setLabLoadFailed] = useState(false);
+  const [admissionLoadFailed, setAdmissionLoadFailed] = useState(false);
+  const [labReload, setLabReload] = useState(0);
+  const persistedLabIds = useMemo(() => new Set(persistedLabs.map((lab) => lab.id)), [persistedLabs]);
+  const hasOpeningHistory = persistedLabs.some((lab) => lab.openingLab);
+  const labResults = useMemo(
+    () => hasOpeningHistory || labLoadFailed ? persistedLabs : [...admissionLabs, ...persistedLabs],
+    [hasOpeningHistory, labLoadFailed, persistedLabs, admissionLabs],
+  );
   const [isLoadingLabs, setIsLoadingLabs] = useState(!isSandbox);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [selectedTrendKey, setSelectedTrendKey] = useState('');
   const [labSaveError, setLabSaveError] = useState<string | null>(null);
   const { profile } = useAuthStore();
-  const canEdit = isSuperAdmin(profile);
-  const forceBaseline = isSuperAdmin(profile);
+  const canAuthor = isSuperAdmin(profile);
+  const incompleteLabRead = labLoadFailed || (admissionLoadFailed && !hasOpeningHistory);
+  const [openingHistoryEditor, setOpeningHistoryEditor] = useState(false);
+  const canEditLoadedResults = canAuthor && !openingHistoryEditor && !isLoadingLabs && !isLoadingAdmissionLabs && !incompleteLabRead;
+  const canEditSharedBaseline = canEditLoadedResults && !hasOpeningHistory;
+  const forceBaseline = canAuthor;
+  const [openingHistorySaved, setOpeningHistorySaved] = useState(false);
   const [aiLabName, setAiLabName] = useState('');
   const [aiLabRequest, setAiLabRequest] = useState('');
   const [showManualLabModal, setShowManualLabModal] = useState(false);
@@ -108,38 +116,65 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
 
   useEffect(() => {
     const request = capture();
+    // A lab order can refresh this same chart while a previous read is pending.
+    // A superseded response must not hide newly resulted labs or raise an old alert.
+    let active = true;
+    const latest = () => active && isCurrent(request);
     setLabResults([]);
+    setLabLoadFailed(false);
     if (isSandbox) {
-      if (isCurrent(request)) setLabResults(sandboxLabs ?? []);
+      if (latest()) setLabResults(sandboxLabs ?? []);
       setIsLoadingLabs(false);
-      return;
+      return () => { active = false; };
     }
     setIsLoadingLabs(true);
     void (async () => {
-      const data = await emrApi.listLabResults(patient.id, assignmentId, patient.roomId ?? null);
-      if (!isCurrent(request)) return;
+      const data = await emrApi.listLabResults(patient.id, assignmentId, patient.roomId ?? null, () => {
+        if (latest()) setLabLoadFailed(true);
+      });
+      if (!latest()) return;
       setLabResults(data);
       setIsLoadingLabs(false);
-    })();
-  }, [patient.id, patient.roomId, assignmentId, refreshToken, isSandbox, sandboxLabs, capture, isCurrent]);
+    })().catch(() => {
+      if (!latest()) return;
+      setLabLoadFailed(true);
+      setIsLoadingLabs(false);
+    });
+    return () => { active = false; };
+  }, [patient.id, patient.roomId, assignmentId, refreshToken, labReload, isSandbox, sandboxLabs, capture, isCurrent]);
 
   useEffect(() => {
     // Set targets/drafts belong to one chart; never carry them to another patient or room.
+    setSelectedTrendKey('');
+    setOpeningHistoryEditor(false);
+    setOpeningHistorySaved(false);
+    setShowManualLabModal(false);
+    setEditingLab(null);
     setTargetBaselineSetKey('new');
     setBaselineOffsetDrafts({});
     setBaselineOffsetErrors({});
+    setSavingBaselineSet(null);
+    setNewBaselineSetOffset('12 hours prior');
   }, [patient.id, patient.roomId, assignmentId]);
 
   useEffect(() => {
     const request = capture();
+    let active = true;
     setRoomMeta(null);
-    if (!patient.roomId) {
+    setAdmissionLabs([]);
+    setAdmissionLoadFailed(false);
+    const contextRoomId = patient.roomId;
+    if (!contextRoomId || isSandbox) {
+      setIsLoadingAdmissionLabs(false);
       return;
     }
+    setIsLoadingAdmissionLabs(true);
     void (async () => {
-      const { data, error } = await emrApi.getRoomContext(patient.roomId, assignmentId);
-      if (!isCurrent(request)) return;
+      const { data, error } = await emrApi.getRoomContext(contextRoomId, assignmentId);
+      if (!active || !isCurrent(request)) return;
+      setIsLoadingAdmissionLabs(false);
       if (error) {
+        setAdmissionLoadFailed(true);
         console.error('Failed to load room context for labs', error);
         return;
       }
@@ -164,17 +199,24 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
                 patientId: patient.id,
                 assignmentId: assignmentId ?? null,
                 roomId: patient.roomId ?? null,
-                collectionTime: lab.collectionTime ?? new Date().toISOString(),
-                resultTime: lab.resultTime ?? new Date().toISOString(),
+                overrideScope: 'baseline' as const,
+                baselineSetId: lab.baselineSetId ?? `admission:${data.id}`,
+                baselineTimeLabel: lab.baselineTimeLabel ?? 'Admission',
+                collectionTime: lab.collectionTime ?? lab.resultTime ?? '2000-01-01T00:00:00.000Z',
                 orderedBy: lab.orderedBy ?? 'Admission',
                 status: lab.status ?? 'Normal',
               }));
-            setLabResults((prev) => [...admissionLabs, ...prev]);
+            setAdmissionLabs(admissionLabs);
           }
         }
       }
-    })();
-  }, [assignmentId, patient.id, patient.roomId, capture, isCurrent]);
+    })().catch(() => {
+      if (!active || !isCurrent(request)) return;
+      setAdmissionLoadFailed(true);
+      setIsLoadingAdmissionLabs(false);
+    });
+    return () => { active = false; };
+  }, [assignmentId, patient.id, patient.roomId, labReload, isSandbox, capture, isCurrent]);
 
   const baselineSets = useMemo(() => groupBaselineLabSets(labResults), [labResults]);
   const baselineSetNumber = useMemo(
@@ -203,7 +245,9 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
       return sandboxId;
     }
     if (!set.storedTime) return null;
-    const assigned = await emrApi.assignLegacyBaselineSet(patient.id, set.storedTime, set.offsetHours);
+    const request = capture();
+    const assigned = await emrApi.assignLegacyBaselineSet(patient.id, set.storedTime, set.offsetHours, set.labs.map(l => l.id));
+    if (!isCurrent(request)) return null;
     if (assigned) commitLabs((current) => applyBaselineSetOffset(current, set, set.offsetHours, assigned));
     return assigned;
   };
@@ -259,6 +303,9 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
       setBaselineOffsetErrors((current) => ({ ...current, [set.setKey]: parsed.error }));
       return;
     }
+    if (savingBaselineSet) return;
+    const request = capture();
+    const expectedIds = set.labs.map(l => l.id);
     const offset = parsed.hours;
     setSavingBaselineSet(set.setKey);
     setBaselineOffsetErrors((current) => {
@@ -273,18 +320,13 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
       if (isSandbox) {
         assignedSetId = set.setId ?? crypto.randomUUID();
       } else if (set.setId) {
-        saved = await emrApi.updateBaselineSetRelativeOffset(patient.id, set.setId, offset);
+        saved = await emrApi.updateBaselineSetRelativeOffset(patient.id, set.setId, offset, expectedIds);
       } else {
-        assignedSetId = set.storedTime ? await emrApi.assignLegacyBaselineSet(patient.id, set.storedTime, offset) : null;
+        assignedSetId = set.storedTime ? await emrApi.assignLegacyBaselineSet(patient.id, set.storedTime, offset, expectedIds) : null;
         saved = Boolean(assignedSetId);
       }
-      if (!saved) {
-        setBaselineOffsetErrors((current) => ({
-          ...current,
-          [set.setKey]: 'Could not save this lab set time. No lab values or timestamps were changed.',
-        }));
-        return;
-      }
+      if (!isCurrent(request)) return;
+      if (!saved) throw new Error('Unconfirmed lab set');
       commitLabs((current) => applyBaselineSetOffset(current, set, offset, assignedSetId));
       setBaselineOffsetDrafts((current) => {
         const next = { ...current };
@@ -294,13 +336,17 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
       if (targetBaselineSetKey === set.setKey && assignedSetId && assignedSetId !== set.setId) {
         setTargetBaselineSetKey(assignedSetId);
       }
+    } catch {
+      if (isCurrent(request)) setBaselineOffsetErrors(current => ({
+        ...current, [set.setKey]: 'Could not verify every result in this set. Reopen the chart to check its saved time.',
+      }));
     } finally {
-      setSavingBaselineSet(null);
+      if (isCurrent(request)) setSavingBaselineSet(null);
     }
   };
 
   const handleGenerateLabResults = async () => {
-    if (!aiLabName.trim()) return;
+    if (!aiLabName.trim() || !canEditSharedBaseline) return;
     const target = forceBaseline ? planAuthoringTarget() : null;
     if (forceBaseline && !target) return;
     const orderName = aiLabName.trim();
@@ -458,7 +504,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
 
   const studentCaseClock = useMemo(() => {
     const runtimeTimes = labResults
-      .filter((lab) => (lab.overrideScope ?? 'baseline') !== 'baseline')
+      .filter(showsPerResultTiming)
       .map((lab) => lab.collectionTime ?? lab.resultTime);
     return firstRuntimeTime(runtimeTimes) ?? patient.admissionDate ?? studentFallbackClock;
   }, [labResults, patient.admissionDate, studentFallbackClock]);
@@ -591,42 +637,11 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
     return value ? new Date(value).toLocaleString() : 'Not recorded';
   };
 
-  // Group labs by category for trending
-  const labTrends = labResults.reduce<Record<string, LabTrendPoint[]>>((acc, lab) => {
-    if (lab.status === 'Pending' || !lab.collectionTime) return acc;
-    const numericValue =
-      typeof lab.value === 'number' ? lab.value : Number.parseFloat(String(lab.value));
-    if (Number.isNaN(numericValue)) return acc;
-    if (!acc[lab.testName]) {
-      acc[lab.testName] = [];
-    }
-    acc[lab.testName].push({
-      time: lab.collectionTime,
-      value: numericValue,
-      status: lab.status,
-      baselineOffsetHours: isBaselineLab(lab) ? effectiveBaselineOffset([lab]) : undefined,
-      isBaseline: isBaselineLab(lab),
-    });
-    return acc;
-  }, {});
-
-  const labTrendsWithSequence = Object.fromEntries(
-    Object.entries(labTrends).map(([key, data]) => [
-      key,
-      [...data]
-        .sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime())
-        .map((entry) => ({
-          ...entry,
-          time: studentView
-            ? entry.isBaseline
-              ? formatBaselineSetLabel(entry.baselineOffsetHours)
-              : formatStudentRelativeTime(entry.time, studentCaseClock)
-            : entry.isBaseline && isPlaceholderLabTime(entry.time)
-              ? formatBaselineSetLabel(entry.baselineOffsetHours)
-              : formatLabRelativeTime(entry.time, data[data.length - 1]?.time),
-        })),
-    ]),
+  const labTrends = useMemo(
+    () => buildLabTrends(labDisplayColumns.columns, labResults, studentView, studentCaseClock),
+    [labDisplayColumns, labResults, studentView, studentCaseClock],
   );
+  const selectedTrend = labTrends.find((trend) => trend.key === selectedTrendKey) ?? labTrends[0];
 
   const abnormalLabs = useMemo(() => labResults.filter((lab) => lab.status === 'Abnormal'), [labResults]);
 
@@ -644,7 +659,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
   };
 
   const saveLabEdit = async () => {
-    if (!editingLab || isSandbox) return;
+    if (!editingLab || isSandbox || !canEditLoadedResults || editingLab.openingLab) return;
     setIsSavingLabEdit(true);
     setLabSaveError(null);
     try {
@@ -680,10 +695,10 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
   };
 
   const handleDeleteLab = async (labId: string) => {
-    if (!canEdit) return;
-    const deletedLab = labResults.find((lab) => lab.id === labId);
+    if (!canEditLoadedResults) return;
+    const deletedLab = persistedLabs.find((lab) => lab.id === labId);
     setLabSaveError(null);
-    if (!deletedLab) return;
+    if (!deletedLab || deletedLab.openingLab) return;
     setLabResults((prev) => prev.filter((lab) => lab.id !== labId));
     if (!isSandbox) {
       const { error } = await supabase.from('lab_results').update({ deleted_at: new Date().toISOString() }).eq('id', labId);
@@ -710,6 +725,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
         <div className="flex items-center gap-1">
           <input
             aria-label={`Lab set ${setNumber} time`}
+            disabled={isSaving}
             aria-invalid={Boolean(error)}
             type="text"
             className={`w-36 rounded-md border px-2 py-1 text-sm ${error ? 'border-red-500' : 'border-border'}`}
@@ -726,7 +742,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
           <Button
             size="sm"
             variant="outline"
-            disabled={isSaving || draft === undefined}
+            disabled={savingBaselineSet !== null || draft === undefined}
             onClick={() => void saveBaselineOffset(set)}
           >
             {isSaving ? 'Saving…' : 'Save'}
@@ -746,12 +762,44 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
 
   return (
     <div className="space-y-6">
+      {incompleteLabRead && (
+        <div className="flex flex-wrap items-center gap-3 rounded-md border border-red-200 bg-red-50 p-3">
+          <p role="alert" className="text-sm text-red-800">Could not read the full opening chart. Retry to load all lab results.</p>
+          <Button variant="outline" size="sm" onClick={() => setLabReload((current) => current + 1)}>
+            Retry lab results
+          </Button>
+        </div>
+      )}
+      {canAuthor && !assignmentId && !isSandbox && patient.roomId && (
+        <div className="space-y-3">
+          <Button variant="outline" disabled={isLoadingLabs || isLoadingAdmissionLabs || incompleteLabRead || openingHistoryEditor || isGenerating || Boolean(editingLab) || showManualLabModal}
+            onClick={() => { setOpeningHistorySaved(false); setOpeningHistoryEditor(true); }}>
+            Edit opening lab sets
+          </Button>
+          {openingHistorySaved && <p role="status" className="text-sm">Opening lab sets published for new attempts.</p>}
+          {openingHistoryEditor && (
+            <OpeningLabSetsEditor
+              key={`${patient.id}:${patient.roomId}`}
+              roomId={patient.roomId}
+              roomLabel={patient.room ?? String(patient.roomId)}
+              patientId={patient.id}
+              currentLabs={labResults}
+              onCancel={() => setOpeningHistoryEditor(false)}
+              onSaved={(history) => {
+                setLabResults((current) => [...projectOpeningLabHistory(history), ...current.filter((lab) => !isBaselineLab(lab))]);
+                setOpeningHistoryEditor(false);
+                setOpeningHistorySaved(true);
+              }}
+            />
+          )}
+        </div>
+      )}
       {labSaveError && (
         <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
           {labSaveError}
         </p>
       )}
-      {canEdit && (
+      {canEditSharedBaseline && (
         <div className="space-y-3">
           <div className="flex items-center justify-between">
             <div>
@@ -841,7 +889,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
           </div>
         </div>
       )}
-      {!canEdit && (
+      {!canEditSharedBaseline && (
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-2xl font-bold">Laboratory Results</h2>
@@ -881,7 +929,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
                           const set = column.setKey ? baselineSetByKey.get(column.setKey) : undefined;
                           return (
                             <TableHead key={column.key} className="whitespace-nowrap align-top">
-                              {canEdit && !studentView && set
+                              {canEditSharedBaseline && !studentView && set
                                 ? renderBaselineSetHeader(set)
                                 : formatLabDisplayColumnLabel(column, labResults, studentView, studentCaseClock)}
                             </TableHead>
@@ -913,18 +961,18 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
                                     {lab ? (
                                       <div className="space-y-1">
                                         <div className="font-semibold">
-                                          {lab.value}
+                                          {lab.reportedValue ?? lab.value}
                                           {lab.unit ? ` ${lab.unit}` : ''}
                                         </div>
                                         <div className="text-xs text-muted-foreground">{lab.referenceRange}</div>
-                                        <div className="text-xs text-muted-foreground">{lab.status}</div>
+                                        {lab.status !== 'Unknown' && <div className="text-xs text-muted-foreground">{lab.status}</div>}
                                         {showsPerResultTiming(lab) && (
                                           <div className="text-xs text-muted-foreground">
                                             Collected {formatRuntimeLabTime(lab.collectionTime)}
                                             {lab.resultTime && ` • Resulted ${formatRuntimeLabTime(lab.resultTime)}`}
                                           </div>
                                         )}
-                                        {canEdit && (
+                                        {canEditLoadedResults && !lab.openingLab && persistedLabIds.has(lab.id) && (
                                           <div className="flex items-center gap-2 text-xs text-muted-foreground">
                                             <button
                                               type="button"
@@ -966,40 +1014,58 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
         </TabsContent>
 
         <TabsContent value="trends" className="mt-6">
-          {Object.keys(labTrendsWithSequence).length === 0 ? (
-            <p className="text-sm text-muted-foreground">No trendable labs yet. Order labs to see trends.</p>
+          {selectedTrend ? (
+            <Card>
+              <CardHeader className="space-y-3">
+                <CardTitle className="flex items-center gap-2">
+                  <TrendingUp className="h-4 w-4" />
+                  {selectedTrend.testName} Trend
+                </CardTitle>
+                <label className="flex flex-wrap items-center gap-2 text-sm">
+                  Lab to trend
+                  <select
+                    className="rounded-md border border-border bg-background px-3 py-2"
+                    value={selectedTrend.key}
+                    onChange={(event) => setSelectedTrendKey(event.target.value)}
+                  >
+                    {labTrends.map((trend) => (
+                      <option key={trend.key} value={trend.key}>
+                        {trend.unit ? `${trend.testName} (${trend.unit})` : trend.testName}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </CardHeader>
+              <CardContent>
+                <ResponsiveContainer width="100%" height={220}>
+                  <LineChart data={selectedTrend.points}>
+                    <CartesianGrid strokeDasharray="3 3" />
+                    <XAxis dataKey="time" />
+                    <YAxis />
+                    <Tooltip formatter={(value, _name, item) => [
+                      `${item.payload?.reportedValue ?? value} ${selectedTrend.unit}`.trim(),
+                      selectedTrend.testName,
+                    ]} />
+                    <Line type="linear" dataKey="value" stroke="#2563eb" strokeWidth={2} dot={{ r: 4 }} />
+                  </LineChart>
+                </ResponsiveContainer>
+                <Table aria-label={`${selectedTrend.testName} trend measurements`}>
+                  <TableHeader>
+                    <TableRow><TableHead>Time</TableHead><TableHead>Result</TableHead></TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {selectedTrend.points.map((point) => (
+                      <TableRow key={point.id}>
+                        <TableCell>{point.time}</TableCell>
+                        <TableCell>{`${point.reportedValue ?? point.value} ${selectedTrend.unit}`.trim()}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {Object.entries(labTrendsWithSequence)
-                .slice(0, 4)
-                .map(([testName, data]) => (
-                  <Card key={testName}>
-                    <CardHeader>
-                      <CardTitle className="flex items-center gap-2">
-                        <TrendingUp className="h-4 w-4" />
-                        {testName} Trend
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      <ResponsiveContainer width="100%" height={200}>
-                        <LineChart data={data}>
-                          <CartesianGrid strokeDasharray="3 3" />
-                          <XAxis dataKey="time" />
-                          <YAxis />
-                          <Tooltip />
-                          <Line
-                            type="monotone"
-                            dataKey="value"
-                            stroke="#2563eb"
-                            strokeWidth={2}
-                            dot={{ fill: '#2563eb', strokeWidth: 2, r: 4 }}
-                          />
-                        </LineChart>
-                      </ResponsiveContainer>
-                    </CardContent>
-                  </Card>
-                ))}
-            </div>
+            <p className="text-sm text-muted-foreground">Trends appear when a lab has two or more numeric results in the same units.</p>
           )}
         </TabsContent>
       </Tabs>
@@ -1018,7 +1084,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
               <label className="block text-sm font-medium">Reference range
                 <input className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm" value={labEditForm.referenceRange} onChange={(event) => setLabEditForm((prev) => ({ ...prev, referenceRange: event.target.value }))} />
               </label>
-              {showsPerResultTiming(editingLab) ? (
+              {!isBaselineLab(editingLab) ? (
                 <label className="block text-sm font-medium">Collection time
                   <input type="datetime-local" className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm" value={labEditForm.collectionTime.slice(0, 16)} onChange={(event) => setLabEditForm((prev) => ({ ...prev, collectionTime: datetimeLocalToUtc(event.target.value) }))} />
                 </label>
@@ -1045,7 +1111,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
       )}
 
       {/* Manual Lab Entry Modal */}
-      {showManualLabModal && (
+      {canEditSharedBaseline && showManualLabModal && (
         <div 
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
           onClick={() => setShowManualLabModal(false)}

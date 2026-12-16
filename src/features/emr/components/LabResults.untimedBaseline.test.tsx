@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LabResult, Patient } from '../lib/types';
 
@@ -75,35 +75,35 @@ describe('LabResults historical set with no saved timing', () => {
     api.assignLegacyBaselineSet.mockResolvedValue('assigned-set');
   });
 
-  it('learner sees a plain Baseline label, never "Time unavailable"', async () => {
+  it('learner sees a prior-to-encounter label, never "Time unavailable"', async () => {
     auth.superAdmin = false;
     api.listLabResults.mockResolvedValue([...legacyChart(), runtime]);
     render(<LabResults patient={patient} assignmentId="assignment-1" studentView />);
     await waitFor(() => expect(screen.getByText('WBC')).toBeInTheDocument());
 
-    expect(headerTexts()).toEqual(['Test', 'Baseline', 'Now']);
+    expect(headerTexts()).toEqual(['Test', 'Prior to encounter', 'Now']);
     expect(screen.queryByText(PLACEHOLDER_DATE)).toBeNull();
   });
 
-  it('read-only admin header shows Baseline instead of the placeholder date', async () => {
+  it('read-only admin header shows prior history instead of the placeholder date', async () => {
     auth.superAdmin = false;
     render(<LabResults patient={patient} />);
     await waitFor(() => expect(screen.getByText('WBC')).toBeInTheDocument());
 
-    expect(headerTexts()).toEqual(['Test', 'Baseline']);
+    expect(headerTexts()).toEqual(['Test', 'Prior to encounter']);
     expect(screen.queryByText(PLACEHOLDER_DATE)).toBeNull();
   });
 
-  it('read-only admin header stays Baseline when a simulation result exists', async () => {
+  it('read-only admin header stays stable when a simulation result exists', async () => {
     auth.superAdmin = false;
     api.listLabResults.mockResolvedValue([...legacyChart(), runtime]);
     render(<LabResults patient={patient} assignmentId="assignment-1" />);
     await waitFor(() => expect(screen.getByText('WBC')).toBeInTheDocument());
 
-    expect(headerTexts()).toEqual(['Test', 'Baseline', 'Now']);
+    expect(headerTexts()).toEqual(['Test', 'Prior to encounter', 'Now']);
   });
 
-  it('editing admin sees Baseline with an empty, editable timing field that still saves', async () => {
+  it('editing admin sees prior history with an empty, editable timing field that still saves', async () => {
     auth.superAdmin = true;
     render(<LabResults patient={patient} />);
 
@@ -113,19 +113,70 @@ describe('LabResults historical set with no saved timing', () => {
     expect(field).not.toHaveAttribute('readonly');
 
     const header = screen.getAllByRole('columnheader')[1];
-    expect(within(header).getByText('Baseline')).toBeInTheDocument();
+    expect(within(header).getByText('Prior to encounter')).toBeInTheDocument();
     expect(header.textContent).not.toMatch(PLACEHOLDER_DATE);
     const target = screen.getByRole('combobox', { name: 'Add to lab set' });
     expect(within(target).getAllByRole('option').map((option) => option.textContent)).toEqual([
       'New lab set',
-      'Lab set 1 · Baseline (2 results)',
+      'Lab set 1 · Prior to encounter (2 results)',
     ]);
 
     fireEvent.change(field, { target: { value: '12 hours prior' } });
     fireEvent.click(within(header).getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(api.assignLegacyBaselineSet).toHaveBeenCalledWith(patient.id, PLACEHOLDER, 12));
+    await waitFor(() => expect(api.assignLegacyBaselineSet).toHaveBeenCalledWith(patient.id, PLACEHOLDER, 12, ['l-wbc','l-na']));
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Lab set 1 time' })).toHaveValue('12 hours prior'));
-    expect(within(screen.getAllByRole('columnheader')[1]).queryByText('Baseline')).toBeNull();
+    expect(within(screen.getAllByRole('columnheader')[1]).queryByText('Prior to encounter')).toBeNull();
     expect(api.addLabResults).not.toHaveBeenCalled();
   });
+});
+
+describe('case history and study timing', () => {
+  it.each([true,false])('keeps room history apart from an order for the same test, learner=%s', async studentView=>{
+    auth.superAdmin = !studentView;
+    const prior = { ...runtime, id:'old-room',roomId: 88, assignmentId:undefined,
+      overrideScope:'room' as const, collectionTime:'2026-11-03T08:00:00Z',resultTime:'2026-11-03T08:03:00Z',value:4.6 };
+    api.listLabResults.mockResolvedValue([...legacyChart(),prior,runtime]);
+    render(<LabResults patient={{...patient,roomId:88}} assignmentId="assignment-1" studentView={studentView} />);
+    await screen.findByText('WBC');
+    const headers = headerTexts();
+    expect(headers[1]).toContain('Prior to encounter');
+    expect(headers.slice(2)).toEqual(['Case history','Now']);
+    const cell = (text:string)=>within(screen.getByText(text).closest('td')!);
+    expect(cell('4.6 u').queryByText(/Collected|Resulted|2026|Unknown/)).toBeNull();
+    expect(cell('5.9 u').getByText(/Collected/)).toBeVisible();
+    expect(headers.join(' ')).not.toContain('Baseline');
+    if (!studentView) expect(screen.getAllByRole('textbox',{name:/Lab set [0-9]+ time/})).toHaveLength(1);
+  });
+  it('keeps untimed room data separate when two stages use the same legacy date', async()=>{
+    auth.superAdmin=false;
+    api.listLabResults.mockResolvedValue([1,2].map(roomId=>({
+      ...untimed('room-'+roomId,'Na',139+roomId),overrideScope:'room',roomId
+    })));
+    render(<LabResults patient={patient} studentView />);
+    await screen.findByText('Na');
+    expect(headerTexts()).toEqual(['Test','Case history 1','Case history 2']);
+    expect(screen.getByText('140 u')).toBeVisible();
+    expect(screen.getByText('141 u')).toBeVisible();
+  });
+});
+
+it('ignores a late time save after switching patients with the same placeholder date',async()=>{
+  auth.superAdmin = true;
+  const next = {...patient,id:'second'};
+  api.listLabResults.mockResolvedValueOnce(legacyChart()).mockResolvedValueOnce([
+    {...untimed('second-hgb','Hemoglobin',11),patientId:next.id}
+  ]);
+  let release!:(id:string)=>void;
+  api.assignLegacyBaselineSet.mockReturnValueOnce(new Promise(resolve=>{release=resolve}));
+  const view=render(<LabResults patient={patient}/>);
+  const start=await screen.findByRole('textbox',{name:'Lab set 1 time'});
+  fireEvent.change(start,{target:{value:'18 hours prior'}});
+  fireEvent.click(within(screen.getAllByRole('columnheader')[1]).getByRole('button',{name:/Save/}));
+  view.rerender(<LabResults patient={next}/>);
+  await screen.findByText('Hemoglobin');
+  const field=screen.getByRole('textbox',{name:'Lab set 1 time'});
+  fireEvent.change(field,{target:{value:'12 hours prior'}});
+  await act(async()=>release('set-first'));
+  expect(screen.getByRole('textbox',{name:'Lab set 1 time'})).toHaveValue('12 hours prior');
+  expect(screen.getByText('Hemoglobin')).toBeVisible();
 });

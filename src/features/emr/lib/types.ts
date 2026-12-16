@@ -1,3 +1,4 @@
+import type { ChartEntry } from './chartHistory';
 // Core EMR Types
 import type { CodeStatus } from './codeStatus';
 
@@ -82,9 +83,19 @@ export interface ClinicalNote {
   author: string;
   timestamp?: string;
   signed: boolean;
+  openingNurseNote?: boolean;
+  duplicatePair?: { nurseId: string; nurseVersion: number; hpId: string; hpVersion: number };
+  nurseSource?: { id: string; version: number };
+  openingHistory?: ChartEntry[];
+  historicalEntry?: ChartEntry;
+  openingHistoryAndPhysical?: { revision: string; sourceNoteId?: string };
   recordVersion?: number;
   assignmentId?: string | null;
 }
+
+export type OpeningHistoryAndPhysicalDraft =
+  | { title: string; content: string }
+  | { sourceNoteId: string; sourceRecordVersion: number };
 
 export interface LabResult {
   id: string;
@@ -103,7 +114,7 @@ export interface LabResult {
   lifecycleStatus?: 'not_ordered' | 'ordered' | 'collected' | 'pending' | 'resulted' | 'corrected' | 'canceled' | 'rejected';
   unit: string;
   referenceRange: string;
-  status: 'Normal' | 'Abnormal' | 'Critical' | 'Pending';
+  status: 'Normal' | 'Abnormal' | 'Critical' | 'Pending' | 'Unknown';
   collectionTime: string;
   resultTime?: string;
   orderedBy: string;
@@ -111,6 +122,11 @@ export interface LabResult {
   deletedAt?: string | null;
   sourceOrderId?: string | null;
   baselineSetId?: string | null;
+  openingLab?: boolean;
+  /** Original numeric spelling for the grid and chart labels, e.g. 1.00. */
+  reportedValue?: string;
+  baselineTimeLabel?: string;
+  baselineSequence?: number;
   /** Shared authored learner-facing offset for this baseline set; null means legacy offset unknown. */
   baselineRelativeOffsetHours?: number | null;
   /** Legacy per-row authored offset (relative_offset_hours); fallback only when the set offset is missing. */

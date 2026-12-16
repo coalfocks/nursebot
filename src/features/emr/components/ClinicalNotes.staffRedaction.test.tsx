@@ -2,15 +2,15 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ClinicalNote, Patient } from '../lib/types';
 
-// Learner/sandbox notes hide staff identity in what is shown; admin views and the stored notes are unchanged.
+// Chart readers mask staff names. Admin edit fields and the original notes stay intact.
 // Synthetic names only.
-const { listClinicalNotes, auth } = vi.hoisted(() => ({
-  listClinicalNotes: vi.fn(),
+const { listChartNotes, auth } = vi.hoisted(() => ({
+  listChartNotes: vi.fn(),
   auth: { profile: null as Record<string, unknown> | null },
 }));
 
 vi.mock('../lib/api', () => ({
-  emrApi: { listClinicalNotes, addClinicalNote: vi.fn(), updateClinicalNote: vi.fn(), deleteClinicalNote: vi.fn() },
+  emrApi: { listChartNotes, addClinicalNote: vi.fn(), updateClinicalNote: vi.fn(), deleteClinicalNote: vi.fn() },
 }));
 vi.mock('../../../lib/supabase', () => ({ supabase: { from: vi.fn() } }));
 vi.mock('../../../stores/authStore', () => ({ useAuthStore: () => auth }));
@@ -49,55 +49,60 @@ const STAFF = ['Synthea Staffwell', 'Morrow Vantly', 'Torvin Pelsing', 'synthea.
 const renderAs = async (role: string | null) => {
   auth.profile = role ? { id: 'u1', role } : null;
   const stored = structuredClone(notes);
-  listClinicalNotes.mockResolvedValue(stored);
+  listChartNotes.mockResolvedValue(stored);
   const view = render(<ClinicalNotes patient={patient} assignmentId="asg-1" isObgynRoom />);
-  await screen.findByText('Plan: continue.', { exact: false });
+  await screen.findByLabelText('Select a note');
   return { view, stored };
 };
 const allNotesPanel = () => screen.getByRole('tabpanel');
 
 beforeEach(() => {
-  listClinicalNotes.mockReset();
+  listChartNotes.mockReset();
 });
 
 describe('ClinicalNotes staff identity (learner vs admin)', () => {
   it.each(['student', 'test_user', null])('%s: hides staff in bylines, titles and bodies; keeps prose, patient, type, signed state, times', async (role) => {
     const { stored } = await renderAs(role);
-    const text = allNotesPanel().textContent ?? '';
-    for (const name of STAFF) expect(text).not.toContain(name);
-    expect(text).toContain('Maria Lopez resting, FHR baseline 140, moderate variability. Contractions q3 min.');
-    expect(text).toContain('Attending: [staff]');
-    expect(text).toContain('Discussed plan with [staff] at 04:10; questions to [staff].');
-    expect(text).toContain('Electronically signed by [staff] on 12/14/2026 at 04:30');
-    expect(text).toContain('Nursing Note — [staff]');
-    expect(text).toContain('[staff] reviewed the strip. Plan: continue.');
-    // Structured bylines: people hidden, the system "Student" label kept.
-    const bylines = screen.queryAllByTestId('clinical-note-byline').map((el) => el.textContent);
-    expect(bylines).toEqual(['Student']);
-    // Note type and signed state still shown.
-    const panel = within(allNotesPanel());
-    expect(panel.getAllByText('Signed')).toHaveLength(2);
-    expect(panel.getAllByText('Pending')).toHaveLength(1);
-    expect(panel.getByText('Nurse')).toBeInTheDocument();
-    // Stored notes are not modified.
+    const panel = allNotesPanel();
+    const checkVisible = () => {
+      for (const name of STAFF) expect(panel.textContent).not.toContain(name);
+    };
+    checkVisible();
+    expect(panel.textContent).toContain('Maria Lopez resting, FHR baseline 140, moderate variability. Contractions q3 min.');
+    expect(panel.textContent).toContain('Attending: [staff]');
+    expect(panel.textContent).toContain('Discussed plan with [staff] at 04:10; questions to [staff].');
+    expect(panel.textContent).toContain('Electronically signed by [staff] on 12/14/2026 at 04:30');
+    expect(panel.textContent).toContain('Nursing Note — [staff]');
+    expect(screen.getByTestId('clinical-note-byline')).toHaveTextContent('Nurse Althea');
+    expect(within(panel).getByText('Signed')).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Select a note'), {target:{value:'n2'}});
+    checkVisible();
+    expect(panel.textContent).toContain('[staff] reviewed the strip. Plan: continue.');
+    expect(screen.getByTestId('clinical-note-byline')).toHaveTextContent('Dr. Yost');
+    expect(within(panel).getByText('Pending')).toBeVisible();
+    fireEvent.click(screen.getByRole('button',{name:'Expand'}));
+    expect(screen.getByRole('dialog').textContent).not.toContain('Kestrel Dunmore');
+    expect(screen.getByRole('dialog').textContent).toContain('[staff] reviewed the strip.');
+    fireEvent.click(screen.getByRole('button',{name:'Back to chart'}));
+    fireEvent.change(screen.getByLabelText('Select a note'),{target:{value:'n3'}});
+    checkVisible();
+    expect(screen.getByTestId('clinical-note-byline')).toHaveTextContent('Student');
+    expect(within(panel).getByText('Signed')).toBeVisible();
     expect(stored).toEqual(notes);
   });
 
-  it.each(['super_admin', 'school_admin'])('%s: everything is shown as stored', async (role) => {
-    await renderAs(role);
-    const text = allNotesPanel().textContent ?? '';
-    for (const name of STAFF) expect(text).toContain(name);
-    expect(text).toContain(NURSE_CONTENT.split('\n')[3]);
-    expect(screen.getByText('Nursing Note — Synthea Staffwell, RN')).toBeInTheDocument();
-    expect(screen.getAllByTestId('clinical-note-byline').map((el) => el.textContent)).toEqual([
-      'Synthea Staffwell, RN',
-      'Kestrel Dunmore',
-      'Student',
-    ]);
+  it.each(['super_admin','school_admin'])('%s: uses simulated bylines without modifying the saved attribution',async role=>{
+    const {stored}=await renderAs(role);
+    for (const name of STAFF) expect(allNotesPanel().textContent).not.toContain(name);
+    expect(screen.getByTestId('clinical-note-byline')).toHaveTextContent('Nurse Althea');
+    fireEvent.change(screen.getByLabelText('Select a note'),{target:{value:'n2'}});
+    expect(screen.getByTestId('clinical-note-byline')).toHaveTextContent('Dr. Yost');
+    expect(stored).toEqual(notes);
   });
 
   it('super_admin edit form opens with the stored (unredacted) title and content', async () => {
     await renderAs('super_admin');
+    fireEvent.change(screen.getByLabelText('Select a note'),{target:{value:'n2'}});
     fireEvent.click(within(allNotesPanel()).getByRole('button', { name: 'Edit' }));
     const panel = within(allNotesPanel());
     expect((panel.getByDisplayValue('Delivery note') as HTMLInputElement).value).toBe('Delivery note');

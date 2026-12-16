@@ -20,7 +20,11 @@ export const MAX_BASELINE_OFFSET_HOURS = 720;
 export const isBaselineLab = (lab: Pick<LabResult, 'overrideScope'>) => (lab.overrideScope ?? 'baseline') === 'baseline';
 
 /** Labs ordered during the simulation keep their own collection/result timing. */
-export const showsPerResultTiming = (lab: Pick<LabResult, 'overrideScope'>) => !isBaselineLab(lab);
+type TimingIdentity = Pick<LabResult, 'overrideScope' | 'roomId' | 'assignmentId' | 'sourceOrderId'>;
+export const isRoomHistory = (lab: TimingIdentity) =>
+  lab.overrideScope === 'room' && lab.roomId != null && !lab.assignmentId && !lab.sourceOrderId;
+
+export const showsPerResultTiming = (lab: TimingIdentity) => !isBaselineLab(lab) && !isRoomHistory(lab);
 
 export const labStoredTime = (lab: Pick<LabResult, 'collectionTime' | 'resultTime'>) => lab.collectionTime ?? lab.resultTime ?? null;
 
@@ -32,7 +36,7 @@ export const labStoredTime = (lab: Pick<LabResult, 'collectionTime' | 'resultTim
 export const isPlaceholderLabTime = (time: string | null | undefined) => Boolean(time?.startsWith('2000-01-01'));
 
 /** Label for a historical set that has no saved or legacy timing. */
-export const UNTIMED_BASELINE_LABEL = 'Baseline';
+export const UNTIMED_BASELINE_LABEL = 'Prior to encounter';
 
 export const baselineSetKey = (lab: Pick<LabResult, 'baselineSetId' | 'collectionTime' | 'resultTime'>) =>
   lab.baselineSetId ?? `legacy:${labStoredTime(lab)}`;
@@ -48,9 +52,9 @@ export const effectiveBaselineOffset = (labs: Array<Pick<LabResult, 'baselineRel
   return isKnownOffset(legacy) ? legacy : null;
 };
 
-/** Set timing label: the authored offset when known, otherwise a plain "Baseline". */
-export const formatBaselineSetLabel = (hours: number | null | undefined) =>
-  isKnownOffset(hours) ? formatPriorOffsetHours(hours) : UNTIMED_BASELINE_LABEL;
+/** Set timing label: the authored offset when known, otherwise the case label or a neutral prior interval. */
+export const formatBaselineSetLabel = (hours: number | null | undefined, timeLabel?: string) =>
+  isKnownOffset(hours) ? formatPriorOffsetHours(hours) : (timeLabel?.trim() && timeLabel.trim().toLowerCase() !== 'baseline' ? timeLabel.trim() : UNTIMED_BASELINE_LABEL);
 
 export type BaselineLabSet = {
   setKey: string;
@@ -87,7 +91,7 @@ export const groupBaselineLabSets = (labs: LabResult[]): BaselineLabSet[] => {
     if (existing) existing.labs.push(lab);
     else sets.set(key, { labs: [lab], index: sets.size });
   });
-  return [...sets.entries()]
+  const groups = [...sets.entries()]
     .map(([setKey, { labs: setLabs, index }]) => {
       const offsetHours = effectiveBaselineOffset(setLabs);
       const set: BaselineLabSet = {
@@ -95,13 +99,19 @@ export const groupBaselineLabSets = (labs: LabResult[]): BaselineLabSet[] => {
         setId: setLabs[0]?.baselineSetId ?? null,
         storedTime: labStoredTime(setLabs[0]),
         offsetHours,
-        label: formatBaselineSetLabel(offsetHours),
+        label: formatBaselineSetLabel(offsetHours, setLabs[0]?.baselineTimeLabel),
         labs: setLabs,
       };
-      return { set, offsetHours, storedTime: set.storedTime, index };
-    })
-    .sort(compareSets)
-    .map(({ set }) => set);
+      return { set, offsetHours, storedTime: set.storedTime, index, sequence: setLabs[0]?.baselineSequence };
+    });
+  const hasCaseTiming = groups.some(({ offsetHours, sequence }) => offsetHours === null && sequence !== undefined);
+  return groups.sort((a, b) => {
+    if (hasCaseTiming) {
+      const difference = (a.sequence ?? -1) - (b.sequence ?? -1);
+      if (difference) return difference;
+    }
+    return compareSets(a, b);
+  }).map(({ set }) => set);
 };
 
 export type OffsetParseResult = { ok: true; hours: number | null } | { ok: false; error: string };

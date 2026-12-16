@@ -83,9 +83,9 @@ const renderAs = async (role: string) => {
       <EmrDashboard />
     </MemoryRouter>,
   );
-  await waitFor(() => expect(screen.getByTestId('overview-delivery-note')).toBeInTheDocument());
+  await screen.findByTestId('emr-patient-header');
   await waitFor(() => expect(screen.getByTestId('overview-vitals-spo2').textContent).toBe('94%'));
-  return screen.getByTestId('overview-delivery-note').textContent ?? '';
+  expect(screen.queryByTestId('overview-delivery-note')).not.toBeInTheDocument();
 };
 
 beforeEach(() => {

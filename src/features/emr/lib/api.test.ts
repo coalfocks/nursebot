@@ -90,6 +90,200 @@ describe('emrApi versioned note/order mutations', () => {
     rpc.mockReset();
   });
 
+  it('shows one reclassified evaluation on a newer attempt and the original category on an earlier attempt', async () => {
+    const evaluation = noteRow({ id: 'ed-evaluation', title: 'ED Evaluation', room_id: null, override_scope: 'baseline' });
+    const otherNote = noteRow({ id: 'other-note', title: 'Separate progress note' });
+    const notesResult = { data: [evaluation, otherNote], error: null };
+    const notesChain = {
+      select: vi.fn(() => notesChain),
+      eq: vi.fn(() => notesChain),
+      is: vi.fn(() => notesChain),
+      order: vi.fn(async () => notesResult),
+    };
+    from.mockImplementation((table: string) => table === 'clinical_notes'
+      ? notesChain
+      : builder({ data: { continues_from: null }, error: null }));
+    rpc.mockImplementation(async (name: string, args: { p_assignment_id?: string }) => ({
+      data: name === 'get_room_opening_history_and_physical' && args.p_assignment_id === 'new-attempt'
+        ? {
+            id: evaluation.id, sourceNoteId: evaluation.id, sourceRecordVersion: evaluation.record_version,
+            patientId: evaluation.patient_id, title: evaluation.title, content: evaluation.content,
+            author: evaluation.author, timestamp: evaluation.timestamp, revision: 'revision-1',
+          }
+        : null,
+      error: null,
+    }));
+    const newer = await emrApi.listChartNotes('patient-1', 'new-attempt', 3, false);
+    const earlier = await emrApi.listChartNotes('patient-1', 'earlier-attempt', 3, false);
+
+    expect(newer.filter(({ id }) => id === evaluation.id)).toEqual([
+      expect.objectContaining({ id: evaluation.id, type: 'H&P', content: evaluation.content, author: evaluation.author, timestamp: evaluation.timestamp }),
+    ]);
+    expect(newer.find(({ id }) => id === otherNote.id)?.type).toBe('Progress');
+    expect(earlier.find(({ id }) => id === evaluation.id)?.type).toBe('Progress');
+  });
+
+  it('keeps the pre-existing prior-stage input contract for generation', async () => {
+    const notesResult = { data: [noteRow()], error: null };
+    const notesChain = {
+      select: vi.fn(() => notesChain),
+      eq: vi.fn(() => notesChain),
+      is: vi.fn(() => notesChain),
+      order: vi.fn(async () => notesResult),
+    };
+    from.mockImplementation((table: string) => table === 'rooms'
+      ? builder({ data: { continues_from: null }, error: null })
+      : notesChain);
+    rpc.mockResolvedValue({
+      data: [{
+        sourceAssignmentId: 'assignment-a',
+        sourceRoomId: 3,
+        sourceStage: 'A',
+        authoredCapturedAt: '2026-10-02T20:00:00.000Z',
+        sourceCompletedAt: '2026-10-02T21:30:00.000Z',
+        content: 'Frozen authored predecessor context.',
+      }],
+      error: null,
+    });
+
+    const notes = await emrApi.listChartNotes('patient-1', 'assignment-b', 3);
+
+    expect(notes.map((note) => note.title)).toEqual(['Prior stage A clinical context', 'Persisted note']);
+    expect(rpc).toHaveBeenCalledWith('get_assignment_chain_prior_stage_context_for_assignment', {
+      p_target_assignment_id: 'assignment-b',
+    });
+  });
+
+  it.each(['get_room_opening_nurse_note', 'get_room_opening_history_and_physical'])(
+    'reports incomplete data from %s to the chart and retains separate signed notes', async (reader) => {
+      const chain = {
+        select: () => chain, eq: () => chain, is: () => chain,
+        order: async () => ({ data: [noteRow()], error: null }),
+      };
+      from.mockImplementation((table: string) => table === 'rooms'
+        ? builder({ data: { continues_from: null }, error: null }) : chain);
+      for (const response of [{data:null,error:{code:'503'}},{data:{patientId:'different'},error:null}]) {
+        rpc.mockImplementation(async (name: string) => name === reader ? response : {data:null,error:null});
+        const partial = vi.fn();
+        const visible = await emrApi.listChartNotes('patient-1', undefined, 3, false, partial);
+        expect(partial).toHaveBeenCalledOnce();
+        expect(visible.map(n => n.title)).toEqual(['Persisted note']);
+      }
+    },
+  );
+
+  it.each(['ready', 'hidden', 'unavailable', 'disabled', 'offline'] as const)(
+    'retains signed progress and the opening nurse note with %s prior-stage access',
+    async mode => {
+      const notesChain = {
+        select: vi.fn(() => notesChain), eq: vi.fn(() => notesChain), is: vi.fn(() => notesChain),
+        order: vi.fn(async () => ({ data: [noteRow()], error: null })),
+      };
+      from.mockImplementation((table: string) => {
+        if (table === 'rooms') return builder({data: {continues_from: null}, error: null});
+        if (table === 'student_room_assignments') return builder({
+          data: {id: 'assignment-c', room_id: 3, student_progress_note: 'Current stage C'}, error: null,
+        });
+        return notesChain;
+      });
+      const prior = 'get_assignment_chain_prior_stage_context_for_assignment';
+      const frozen = ['A','B'].map((stage, index) => ({
+        sourceAssignmentId: 'source-' + stage, sourceRoomId: index + 1, sourceStage: stage,
+        sourceCompletedAt: '2026-10-02T2' + (index+2) + ':00:00Z', content: 'Frozen ' + stage,
+      }));
+      rpc.mockImplementation(async (name: string) => {
+        if (name === 'get_room_opening_nurse_note') return {
+          data:{id:'opening-id',patientId:'patient-1',title:'Current handoff',content:'Opening C'},error:null,
+        };
+        if (name !== prior) return {data:null,error:null};
+        if (mode === 'offline') throw new Error('connection interrupted');
+        if (mode === 'unavailable') return {data:null,error:{code:'PGRST202',message:'Could not find the function'}};
+        return {data:frozen,error:mode === 'hidden' ? {code:'42501'} : null};
+      });
+      const incomplete = vi.fn();
+      const notes=await emrApi.listChartNotes('patient-1','assignment-c',3,mode !== 'disabled',incomplete);
+      expect(notes.map(note=>note.title)).toEqual(['Progress Note','Current handoff',
+        ...(mode === 'ready' ? ['Prior stage B clinical context','Prior stage A clinical context'] : []),'Persisted note']);
+      expect(notes[0]).toMatchObject({signed:true,content:'Current stage C'});
+      expect(notes[1]).toMatchObject({signed:true,content:'Opening C'});
+      expect(rpc.mock.calls.filter(([name])=>name===prior)).toEqual(mode === 'disabled' ? [] :
+        [[prior,{p_target_assignment_id:'assignment-c'}]]);
+      if (mode === 'ready') expect(notes.slice(2,4).map(note=>note.content)).toEqual(['Frozen B','Frozen A']);
+      expect(incomplete).toHaveBeenCalledTimes(mode === 'offline' ? 1 : 0);
+    },
+  );
+
+  it.each(['notes-error', 'notes-rejected', 'progress-rejected', 'lineage-rejected', 'normal'] as const)(
+    'keeps independently readable notes and permits a clean retry after %s', async failure => {
+      let retry = false;
+      const baseline = {
+        select: () => baseline, eq: () => baseline, is: () => baseline,
+        order: async () => {
+          if (!retry && failure === 'notes-rejected') throw new Error('offline');
+          if (!retry && failure === 'notes-error') {
+            return { data: [noteRow({ title: 'Unconfirmed' })], error: { code: '503' } };
+          }
+          return { data: [noteRow(), noteRow({ id: 'future', room_id: 4, title: 'Later room' })], error: null };
+        },
+      };
+      from.mockImplementation((table: string) => {
+        if (table === 'clinical_notes') return baseline;
+        const query = builder({ data: table === 'rooms' ? { continues_from: null } : {
+          id: 'current', room_id: 3, student_progress_note: 'Current progress',
+        }, error: null });
+        if (!retry && ((table === 'student_room_assignments' && failure === 'progress-rejected') ||
+            (table === 'rooms' && failure === 'lineage-rejected'))) query.maybeSingle.mockRejectedValue(new Error('offline'));
+        return query;
+      });
+      rpc.mockImplementation(async (name: string) => {
+        if (name === 'get_assignment_chain_prior_stage_context_for_assignment') {
+          return { data: [{ sourceAssignmentId:'prior-a', sourceStage:'A', content:'Prior context' }], error:null };
+        }
+        const hp = name === 'get_room_opening_history_and_physical';
+        return { data:{ id: name, revision: '1', patientId:'patient-1', title: hp ? 'Admission' : 'Nursing', content:'Saved' }, error:null };
+      });
+      const incomplete = vi.fn();
+      const read = () => emrApi.listChartNotes('patient-1','current',3,true,incomplete);
+      const titles = ['Progress Note','Admission','Nursing','Persisted note','Prior stage A clinical context'];
+      const result = await read();
+      expect(result.map(n => n.title)).toEqual(titles.filter(t =>
+        !(t === 'Progress Note' && failure === 'progress-rejected') &&
+        !(t === 'Persisted note' && failure.startsWith('notes-'))));
+      expect(incomplete).toHaveBeenCalledTimes(failure === 'normal' ? 0 : 1);
+      incomplete.mockClear();
+      retry = true;
+      expect((await read()).map(n => n.title)).toEqual(titles);
+      expect(incomplete).not.toHaveBeenCalled();
+    },
+  );
+
+  it('projects the captured exact-room opening note alongside a completed attempt note', async () => {
+    const notesChain = {
+      select: vi.fn(() => notesChain),
+      eq: vi.fn(() => notesChain),
+      is: vi.fn(() => notesChain),
+      order: vi.fn(async () => ({ data: [noteRow()], error: null })),
+    };
+    from.mockImplementation((table: string) => {
+      if (table === 'rooms') return builder({ data: { continues_from: null }, error: null });
+      if (table === 'student_room_assignments') return builder({
+        data: { id: 'assignment-b', room_id: 3, student_progress_note: 'Learner progress' }, error: null,
+      });
+      return notesChain;
+    });
+    rpc.mockImplementation(async (name: string) => name === 'get_room_opening_nurse_note'
+      ? { data: { id: 'opening-id', patientId: 'patient-1', title: 'Nurse handoff', content: 'Chart opening.' }, error: null }
+      : { data: [], error: null });
+
+    const notes = await emrApi.listChartNotes('patient-1', 'assignment-b', 3);
+
+    expect(notes.map((note) => note.title)).toEqual(['Progress Note', 'Nurse handoff', 'Persisted note']);
+    expect(notes[1]).toMatchObject({ type: 'Nurse', signed: true, openingNurseNote: true, content: 'Chart opening.' });
+    expect(rpc).toHaveBeenCalledWith('get_room_opening_nurse_note', {
+      p_room_id: 3, p_patient_id: 'patient-1', p_assignment_id: 'assignment-b',
+    });
+  });
+
   it('appends only server-gated prior-stage context to the active assignment', async () => {
     const notesResult = { data: [noteRow()], error: null };
     const notesChain = {
@@ -119,6 +313,67 @@ describe('emrApi versioned note/order mutations', () => {
     expect(rpc).toHaveBeenCalledWith('get_assignment_chain_prior_stage_context_for_assignment', {
       p_target_assignment_id: 'assignment-b',
     });
+  });
+
+  it('uses the pinned opening lab history alongside the attempt results and retains the baseline for older attempts', async () => {
+    const shared = {
+      id: 'old-shared', patient_id: 'patient-1', override_scope: 'baseline', test_name: 'Hemoglobin',
+      value: 12.2, unit: 'g/dL', collection_time: '2000-01-01T00:00:00Z', status: 'Normal',
+    };
+    const ordered = {
+      id: 'real-order-result', patient_id: 'patient-1', assignment_id: 'new-attempt',
+      room_id: 3, override_scope: 'assignment', test_name: 'Hemoglobin', source_order_id: 'order-1',
+      value: 8.4, unit: 'g/dL', collection_time: '2026-12-09T13:01:00Z', status: 'Abnormal',
+    };
+    from.mockImplementation((table: string) => table === 'rooms'
+      ? builder({ data: { continues_from: null }, error: null })
+      : readableBuilder({ data: [shared, ordered], error: null }));
+    rpc.mockImplementation(async (_name: string, args: { p_assignment_id: string }) => ({
+      data: args.p_assignment_id === 'new-attempt' ? {
+        revision: 'revision', patientId: 'patient-1', sets: [{
+          id: 'postpartum', timeLabel: 'Prior postpartum sample',
+          results: [{ id: 'hemoglobin', testName: 'Hemoglobin', value: '9.8', unit: 'g/dL' }],
+        }],
+      } : null, error: null,
+    }));
+
+    const fresh = await emrApi.listLabResults('patient-1', 'new-attempt', 3);
+    expect(fresh).toEqual(expect.arrayContaining([
+      expect.objectContaining({ openingLab: true, value: 9.8, baselineTimeLabel: 'Prior postpartum sample' }),
+      expect.objectContaining({ id: 'real-order-result', sourceOrderId: 'order-1', value: 8.4 }),
+    ]));
+    expect(fresh.some((lab) => lab.id === 'old-shared')).toBe(false);
+    const old = await emrApi.listLabResults('patient-1', 'prior-attempt', 3);
+    expect(old.map((lab) => lab.id)).toContain('old-shared');
+    expect(old.some((lab) => lab.openingLab || lab.id === 'real-order-result')).toBe(false);
+  });
+
+  it('reports an opening lab read failure and keeps only independently read results', async () => {
+    const baseline = {
+      id: 'old-baseline', patient_id: 'patient-1', override_scope: 'baseline', test_name: 'Lactate',
+      value: 3, unit: 'mmol/L', status: 'Abnormal', collection_time: '2000-01-01T00:00:00Z',
+    };
+    const ordered = {
+      ...baseline, id: 'ordered-result', override_scope: 'assignment', assignment_id: 'attempt',
+      room_id: 3, source_order_id: 'order-1', collection_time: '2026-12-09T15:00:00Z',
+    };
+    from.mockImplementation((table: string) => table === 'rooms'
+      ? builder({ data: { continues_from: null }, error: null })
+      : readableBuilder({ data: [baseline, ordered], error: null }));
+    const onReadError = vi.fn();
+    rpc.mockResolvedValue({ data: null, error: { code: '57014', message: 'statement canceled' } });
+
+    const failed = await emrApi.listLabResults('patient-1', 'attempt', 3, onReadError);
+    expect(onReadError).toHaveBeenCalledOnce();
+    expect(failed.map(({ id }) => id)).toContain('ordered-result');
+    expect(failed.map(({ id }) => id)).not.toContain('old-baseline');
+    await expect(emrApi.getOpeningLabHistory('patient-1', 3)).rejects.toThrow('Could not load opening lab history.');
+
+    onReadError.mockClear();
+    rpc.mockResolvedValue({ data: null, error: { code: 'PGRST202', message: 'RPC missing on the older server' } });
+    const previousSchema = await emrApi.listLabResults('patient-1', 'attempt', 3, onReadError);
+    expect(previousSchema.map(({ id }) => id)).toContain('old-baseline');
+    expect(onReadError).not.toHaveBeenCalled();
   });
 
   it('returns the complete persisted order instead of the optimistic draft', async () => {
@@ -328,4 +583,14 @@ describe('emrApi versioned note/order mutations', () => {
 
     expect(scope?.caseVersion).toBeNull();
   });
+});
+
+it('rejects broken history before the learner table can hide baseline data or render partial rows', async () => {
+  const sample = { id: 'admission', hoursPrior: 12, results: [{ id: 'lab', testName: 'Test', value: '4' }] };
+  for (const sets of [[], [null], [sample, sample], [{...sample, hoursPrior: -1}], [{...sample, results: []}],
+    [{...sample, results: [{...sample.results[0], value: null}]}],
+    [{...sample, results: [...sample.results, {...sample.results[0], id: 'copy', testName:' Test '}]}]]) {
+    rpc.mockResolvedValueOnce({data: {patientId:'p', revision:'v', sets},error:null});
+    await expect(emrApi.getOpeningLabHistory('p',3)).rejects.toThrow('Could not verify opening lab history.');
+  }
 });

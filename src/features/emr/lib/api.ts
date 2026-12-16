@@ -1,3 +1,6 @@
+import { projectOpeningLabHistory, readOpeningLabHistory, type OpeningLabSet } from './openingLabHistory';
+import { isBaselineLab, MAX_BASELINE_OFFSET_HOURS } from './labSets';
+import { parseHistory, parsePair, type ChartEntry } from './chartHistory';
 import { releasedStageAttempts, type LearnerStageOptions } from './learnerStages';
 import { supabase } from '../../../lib/supabase';
 import { resolveAssignmentRoom } from '../../../lib/assignmentBaseline';
@@ -17,6 +20,7 @@ import type {
   CustomOverviewSection,
   IntakeOutput,
   LabWriteResult,
+  OpeningHistoryAndPhysicalDraft,
   VersionedMutationResult,
 } from './types';
 
@@ -183,6 +187,89 @@ const assignmentChainClient: AssignmentChainRpcClient = {
   },
 };
 
+const mapOpeningNurseNote = (value: unknown, patientId: string, roomId: number, assignmentId?: string): ClinicalNote | null => {
+  if (!value || typeof value !== 'object') return null;
+  const note = value as { duplicatePair?: unknown; sourceNurseId?: unknown; sourceNurseVersion?: unknown; history?: unknown; id?: unknown; patientId?: unknown; title?: unknown; content?: unknown };
+  if (typeof note.id !== 'string' || note.patientId !== patientId ||
+      typeof note.title !== 'string' || typeof note.content !== 'string') return null;
+  if (note.duplicatePair !== undefined && (note.sourceNurseId !== undefined || !note.title.trim() || !note.content.trim())) return null;
+  if (note.sourceNurseId !== undefined || note.sourceNurseVersion !== undefined) {
+    if (typeof note.sourceNurseId !== 'string' || !note.sourceNurseId || typeof note.sourceNurseVersion !== 'number'
+      || !Number.isSafeInteger(note.sourceNurseVersion) || note.sourceNurseVersion < 1 || note.content || note.title) return null;
+  }
+  return {
+    id: note.id, patientId, roomId, assignmentId,
+    overrideScope: assignmentId ? 'assignment' : 'room',
+    title: note.title, content: note.content, type: 'Nurse', author: 'Nurse',
+    signed: true, openingNurseNote: true,
+    ...(note.duplicatePair !== undefined && { duplicatePair: parsePair(note.duplicatePair) }),
+    ...(typeof note.sourceNurseId === 'string' && typeof note.sourceNurseVersion === 'number' && {
+      nurseSource: { id: note.sourceNurseId, version: note.sourceNurseVersion },
+    }),
+    ...(note.history !== undefined && { openingHistory: parseHistory(note.history) }),
+  };
+};
+
+const readOpeningNurseNote = async (patientId: string, roomId?: number | null, assignmentId?: string) => {
+  if (!roomId || typeof supabase.rpc !== 'function') return null;
+  const response = await supabase.rpc('get_room_opening_nurse_note', {
+    p_room_id: roomId, p_patient_id: patientId, ...(assignmentId && { p_assignment_id: assignmentId }),
+  });
+  if (response?.error?.code === 'PGRST202') return null;
+  if (response?.error) throw new Error('Could not load the opening nurse note.');
+  if (response?.data == null) return null;
+  const note = mapOpeningNurseNote(response.data, patientId, roomId, assignmentId);
+  if (!note) throw new Error('Could not verify the opening nurse note.');
+  return note;
+};
+
+function mapOpeningHistoryAndPhysical(value: unknown, patientId: string, roomId: number, assignmentId?: string): ClinicalNote | null {
+  if (!value || typeof value !== 'object') return null;
+  const note = value as Record<string, unknown>;
+  if (note.patientId !== patientId || typeof note.id !== 'string' || typeof note.revision !== 'string'
+      || typeof note.title !== 'string' || typeof note.content !== 'string') return null;
+  return {
+    id: note.id, patientId, roomId, assignmentId,
+    overrideScope: assignmentId ? 'assignment' : 'room',
+    type: 'H&P', title: note.title, content: note.content,
+    author: typeof note.author === 'string' ? note.author : 'Unknown',
+    timestamp: typeof note.timestamp === 'string' ? note.timestamp : undefined,
+    signed: note.signed === true,
+    recordVersion: typeof note.sourceRecordVersion === 'number' ? note.sourceRecordVersion : undefined,
+    openingHistoryAndPhysical: {
+      revision: note.revision,
+      sourceNoteId: typeof note.sourceNoteId === 'string' ? note.sourceNoteId : undefined,
+    },
+  };
+}
+
+async function readOpeningHistoryAndPhysical(patientId: string, roomId?: number | null, assignmentId?: string) {
+  if (!roomId || typeof supabase.rpc !== 'function') return null;
+  const response = await supabase.rpc('get_room_opening_history_and_physical', {
+    p_room_id: roomId, p_patient_id: patientId, ...(assignmentId && { p_assignment_id: assignmentId }),
+  });
+  if (response?.error?.code === 'PGRST202') return null;
+  if (response?.error) throw new Error('Could not load the opening H&P.');
+  if (response?.data == null) return null;
+  const note = mapOpeningHistoryAndPhysical(response.data, patientId, roomId, assignmentId);
+  if (!note) throw new Error('Could not verify the opening H&P.');
+  return note;
+}
+
+const getOpeningLabHistory = async (patientId: string, roomId?: number | null, assignmentId?: string) => {
+  if (!roomId || typeof supabase.rpc !== 'function') return null;
+  const response = await supabase.rpc('get_room_opening_lab_history', {
+    p_room_id: roomId, p_patient_id: patientId, ...(assignmentId && { p_assignment_id: assignmentId }),
+  });
+  // Earlier deployments have no opening history RPC and use the shared baseline.
+  if (response?.error?.code === 'PGRST202') return null;
+  if (response?.error) throw new Error('Could not load opening lab history.');
+  if (response?.data == null) return null;
+  const history = readOpeningLabHistory(response.data, patientId);
+  if (!history) throw new Error('Could not verify opening lab history.');
+  return history;
+};
+
 const imagingOrderMatchesStudy = (orderName: string, studyName: string) => {
   const order = orderName.trim().toLowerCase();
   const study = studyName.trim().toLowerCase();
@@ -302,7 +389,6 @@ const mapMedicalOrder = (row: MedicalOrderRow, fallbackPatientId = ''): MedicalO
     scheduledTime: row.scheduled_time ?? undefined,
     instructions: row.instructions ?? undefined,
     deletedAt: row.deleted_at,
-    baselineSetId: (row as LabResultRow & { baseline_set_id?: string | null }).baseline_set_id,
     recordVersion: row.record_version,
     labGenerationStatus: (row as MedicalOrderRow & { lab_generation_status?: MedicalOrder['labGenerationStatus'] }).lab_generation_status,
     labGenerationError: (row as MedicalOrderRow & { lab_generation_error?: string | null }).lab_generation_error,
@@ -381,6 +467,49 @@ const toOptionalNumber = (value: number | string | null | undefined) => {
   if (value === null || value === undefined) return value;
   const parsed = typeof value === 'number' ? value : Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+};
+
+type TimingReceipt = {
+  id: string;
+  patient_id: string;
+  baseline_set_id: string | null;
+  baseline_relative_offset_hours: number | string | null;
+};
+
+const writeLabSetTime = async (
+  patientId: string, setId: string, hours: number | null, expected: readonly string[], legacyTime?: string,
+) => {
+  if (hours !== null && (!Number.isInteger(hours) || hours < 0 || hours > MAX_BASELINE_OFFSET_HOURS)) return false;
+  const ids = new Set(expected);
+  if (!ids.size || ids.has('') || ids.size !== expected.length) return false;
+  const complete = (rows: Pick<TimingReceipt, 'id' | 'patient_id'>[] | null) =>
+    Boolean(Array.isArray(rows) && rows.length === ids.size && rows.every(r => r != null)
+    && new Set(rows.map(r => r.id)).size === ids.size
+    && rows.every(r => ids.has(r.id) && r.patient_id === patientId));
+  const scoped = (change: boolean) => {
+    const table = marSupabase.from('lab_results');
+    const query = (change
+      ? table.update({ baseline_set_id: setId, baseline_relative_offset_hours: hours })
+      : table.select('id,patient_id'))
+      .eq('patient_id', patientId).eq('override_scope', 'baseline')
+      .is('assignment_id', null).is('room_id', null).is('deleted_at', null);
+    return legacyTime === undefined
+      ? query.eq('baseline_set_id', setId)
+      : query.is('baseline_set_id', null).eq('collection_time', legacyTime);
+  };
+  // Check membership before relabelling a group and limit the update to reviewed IDs.
+  const current = await scoped(false);
+  if (current.error || !complete(current.data)) return false;
+  const {data, error} = await scoped(true).in('id', expected)
+    .select('id,patient_id,baseline_set_id,baseline_relative_offset_hours');
+  return !error && complete(data) && data.every((row: TimingReceipt) => {
+    if (row.baseline_set_id !== setId) return false;
+    // Only a database null confirms a cleared label. Empty strings are not a zero-hour receipt.
+    const value = row.baseline_relative_offset_hours;
+    if (hours === null) return value === null;
+    if (typeof value === 'number') return value === hours;
+    return typeof value === 'string' && /^\d+(?:\.0+)?$/.test(value.trim()) && Number(value) === hours;
+  });
 };
 
 const mapLabResult = (row: LabResultRow, fallbackPatientId: string): LabResult => {
@@ -881,6 +1010,167 @@ export const emrApi = {
       new Date(right.timestamp).getTime() - new Date(left.timestamp).getTime());
   },
 
+  // Chart reader only. Keep case generation on the existing listClinicalNotes inputs.
+  async listChartNotes(patientId: string, assignmentId?: string, roomId?: number | null, includeAssignmentChain = true,
+    onIncomplete?: () => void,
+  ): Promise<ClinicalNote[]> {
+    const missing = () => {
+      onIncomplete?.();
+      return null;
+    };
+    // A failed chart source must not hide the other independently scoped reads.
+    // Keep only the current room if the lineage request fails.
+    const result = await resolveRoomLineage(roomId).catch(() => null);
+    if (!result || result.issue) onIncomplete?.();
+    const targetRooms = !result || result.issue ? (roomId ? [roomId] : null) : result.lineage;
+    const [persisted, openingNote, openingHp] = await Promise.all([
+      Promise.resolve(supabase.from('clinical_notes').select('*').eq('patient_id', patientId)
+        .is('deleted_at', null).order('timestamp', { ascending: false })).catch(missing),
+      readOpeningNurseNote(patientId, roomId, assignmentId).catch(missing),
+      readOpeningHistoryAndPhysical(patientId, roomId, assignmentId).catch(missing),
+    ]);
+    const openingNotes = [openingHp, openingNote].filter((note): note is ClinicalNote => note !== null);
+    if (persisted?.error) onIncomplete?.();
+
+    const notes = (persisted?.error ? [] : persisted?.data ?? [])
+      .filter((row) => row.id !== openingHp?.openingHistoryAndPhysical?.sourceNoteId)
+      .map((row) => mapClinicalNote(row, patientId))
+      .filter(
+        (note) =>
+          !(
+            note.assignmentId &&
+            note.type === 'Progress' &&
+            /^progress note$/i.test(note.title.trim()) &&
+            /student/i.test(note.author)
+          ),
+      )
+      .filter((note) =>
+        scopeMatchesContext(
+          note.overrideScope ?? 'baseline',
+          note.roomId ?? null,
+          targetRooms,
+          note.assignmentId ?? null,
+          assignmentId,
+        ),
+      );
+
+    // The server resolves the chain from the target assignment and returns
+    // only completed, gated predecessor snapshots. Missing/unapplied chain
+    // schema remains the existing baseline-note behavior.
+    const assignmentQuery = assignmentId
+      ? supabase
+          .from('student_room_assignments')
+          .select('id, room_id, student_progress_note, completed_at, updated_at')
+          .eq('id', assignmentId)
+      : null;
+    const assignmentResult = assignmentQuery && typeof assignmentQuery.maybeSingle === 'function'
+      ? await Promise.resolve(assignmentQuery.maybeSingle()).catch(() => ({ data: null, error: true }))
+      : { data: null, error: null };
+    const invalidProgress = assignmentResult.error || (assignmentResult.data &&
+      (assignmentResult.data.id !== assignmentId || (roomId != null && assignmentResult.data.room_id !== roomId)));
+    if (invalidProgress) onIncomplete?.();
+    const progressNote = invalidProgress ? undefined : assignmentResult.data?.student_progress_note?.trim();
+    const currentNotes: ClinicalNote[] = [];
+    if (assignmentId && assignmentResult.data && progressNote) {
+      const projectedId = `progress-note-${assignmentId}`;
+      const projected: ClinicalNote = {
+        id: projectedId,
+        patientId,
+        assignmentId,
+        roomId: assignmentResult.data.room_id ?? roomId ?? null,
+        overrideScope: 'assignment',
+        type: 'Progress',
+        title: 'Progress Note',
+        content: progressNote,
+        author: 'Student',
+        timestamp: assignmentResult.data.completed_at ?? assignmentResult.data.updated_at ?? undefined,
+        signed: true,
+      };
+      currentNotes.push(projected);
+    }
+    const pinned = [...currentNotes, ...openingNotes];
+    const visible = currentNotes.length ? notes.filter(note => note.id !== currentNotes[0].id) : notes;
+    if (!assignmentId || !includeAssignmentChain) return [...pinned, ...visible];
+
+    // A learner note must not displace the server-approved predecessor snapshots.
+    // Never substitute an unrestricted room lookup if the chain is unavailable.
+    const priorContext = await readAssignmentChainPriorStageContextForAssignment(
+      assignmentChainClient, { targetAssignmentId: assignmentId },
+    ).catch(missing);
+    if (priorContext?.status !== 'ready') return [...pinned, ...visible];
+    const priorNotes: ClinicalNote[] = priorContext.snapshots
+      .map((snapshot): ClinicalNote | null => {
+        const value = snapshot as {
+          sourceAssignmentId?: unknown;
+          sourceRoomId?: unknown;
+          sourceStage?: unknown;
+          authoredCapturedAt?: unknown;
+          sourceCompletedAt?: unknown;
+          content?: unknown;
+        };
+        const content = typeof value.content === 'string' ? value.content.trim() : '';
+        const sourceStage = typeof value.sourceStage === 'string' ? value.sourceStage : 'prior';
+        if (!content || typeof value.sourceAssignmentId !== 'string') return null;
+        return {
+          id: `assignment-chain:${assignmentId}:${value.sourceAssignmentId}`,
+          patientId,
+          assignmentId,
+          roomId: typeof value.sourceRoomId === 'number' ? value.sourceRoomId : undefined,
+          overrideScope: 'assignment',
+          type: 'Progress',
+          title: `Prior stage ${sourceStage} clinical context`,
+          content,
+          author: `Prior stage ${sourceStage} (authored case)`,
+          timestamp: typeof value.sourceCompletedAt === 'string'
+            ? value.sourceCompletedAt
+            : typeof value.authoredCapturedAt === 'string' ? value.authoredCapturedAt : new Date(0).toISOString(),
+          signed: true,
+          recordVersion: 1,
+        } satisfies ClinicalNote;
+      })
+      .filter((note): note is ClinicalNote => Boolean(note));
+    const history = [...visible, ...priorNotes].sort((left, right) =>
+      new Date(right.timestamp ?? 0).getTime() - new Date(left.timestamp ?? 0).getTime());
+    return [...pinned, ...history];
+  },
+
+  async saveRoomOpeningNurseNote(
+    roomId: number,
+    patientId: string,
+    draft: { title: string; content: string; expectedId?: string; history?: ChartEntry[]; nurseSource?: ClinicalNote['nurseSource']; duplicatePair?: ClinicalNote['duplicatePair'] },
+  ): Promise<{ status: 'saved'; note: ClinicalNote } | { status: 'conflict' | 'failed' }> {
+    const args = { p_room_id: roomId, p_patient_id: patientId, p_title: draft.title, p_content: draft.content };
+    const { data, error } = draft.history || draft.nurseSource || draft.duplicatePair
+      ? await supabase.rpc('save_room_opening_chart_notes', {
+          ...args, p_history: parseHistory(draft.history), p_expected_note_id: draft.expectedId ?? null,
+          ...(draft.duplicatePair && {p_duplicate_pair: parsePair(draft.duplicatePair)}),
+          ...(draft.nurseSource && {p_nurse_note_id: draft.nurseSource.id, p_nurse_version: draft.nurseSource.version}),
+        })
+      : await supabase.rpc('save_room_opening_nurse_note', {
+          ...args, ...(draft.expectedId && { p_expected_note_id: draft.expectedId }),
+        });
+    if (error) return { status: error.code === '40001' ? 'conflict' : 'failed' };
+    const note = mapOpeningNurseNote(data, patientId, roomId);
+    return note ? { status: 'saved', note } : { status: 'failed' };
+  },
+
+  async publishOpeningHistoryAndPhysical(
+    roomId: number,
+    patientId: string,
+    draft: OpeningHistoryAndPhysicalDraft,
+    expectedRevision?: string,
+  ): Promise<{ status: 'saved'; note: ClinicalNote } | { status: 'conflict' | 'failed' }> {
+    const fields = 'sourceNoteId' in draft
+      ? { p_source_note_id: draft.sourceNoteId, p_source_record_version: draft.sourceRecordVersion }
+      : { p_title: draft.title, p_content: draft.content };
+    const { data, error } = await supabase.rpc('publish_room_opening_history_and_physical', {
+      p_room_id: roomId, p_patient_id: patientId, p_expected_revision: expectedRevision, ...fields,
+    });
+    if (error) return { status: error.code === '40001' ? 'conflict' : 'failed' };
+    const note = mapOpeningHistoryAndPhysical(data, patientId, roomId);
+    return note ? { status: 'saved', note } : { status: 'failed' };
+  },
+
   async addClinicalNote(note: ClinicalNote): Promise<ClinicalNote | null> {
     const overrideScope = deriveScope(note.overrideScope, note.assignmentId, note.roomId);
     const payload = {
@@ -965,7 +1255,7 @@ export const emrApi = {
     }
   },
 
-  async listLabResults(patientId: string, assignmentId?: string, roomId?: number | null): Promise<LabResult[]> {
+  async listLabResults(patientId: string, assignmentId?: string, roomId?: number | null, onReadError?: () => void): Promise<LabResult[]> {
     const targetRooms = await getRoomLineage(roomId);
     const queries = [
       supabase
@@ -1000,13 +1290,20 @@ export const emrApi = {
       );
     }
 
-    const results = await Promise.all(queries);
+    const [results, opening] = await Promise.all([
+      Promise.all(queries),
+      getOpeningLabHistory(patientId, roomId, assignmentId).then(
+        (history) => ({ history, failed: false }),
+        () => ({ history: null, failed: true }),
+      ),
+    ]);
     const errors = results.map(({ error }) => error).filter(Boolean);
     if (errors.length) {
       errors.forEach((error) => console.error('Error fetching labs', error));
     }
+    if (errors.length || opening.failed) onReadError?.();
 
-    return results
+    const labs = results
       .flatMap(({ data }) => data ?? [])
       .map((row) => mapLabResult(row, patientId))
       .filter((lab) =>
@@ -1023,6 +1320,23 @@ export const emrApi = {
         const bTime = new Date(b.collectionTime ?? b.resultTime ?? 0).getTime();
         return bTime - aTime;
       });
+    if (opening.failed) return labs.filter((lab) => !isBaselineLab(lab));
+    if (!opening.history) return labs;
+    return [...projectOpeningLabHistory(opening.history), ...labs.filter((lab) => !isBaselineLab(lab))];
+  },
+
+  getOpeningLabHistory,
+
+  async saveOpeningLabHistory(patientId: string, roomId: number, sets: OpeningLabSet[], expectedRevision?: string) {
+    const { data, error } = await supabase.rpc('save_room_opening_lab_history', {
+      p_room_id: roomId, p_patient_id: patientId, p_sets: sets,
+      ...(expectedRevision && { p_expected_revision: expectedRevision }),
+    });
+    if (error) return { history: null, error: error.code === '40001'
+      ? 'This lab history changed. Reopen the chart and review the saved sets.'
+      : error.message };
+    const history = readOpeningLabHistory(data, patientId);
+    return { history, error: history ? null : 'The server did not return the saved lab history.' };
   },
 
   async addLabResults(labs: LabResult[], roomId?: number | null): Promise<LabWriteResult> {
@@ -1081,7 +1395,7 @@ export const emrApi = {
             },
           };
         })
-        .filter((entry): entry is { id: string; payload: Record<string, unknown> } => Boolean(entry));
+        .filter((entry) => entry !== null);
 
       const inserts = labs
         .filter((lab) => !existingByTest.has(lab.testName))
@@ -1153,45 +1467,17 @@ export const emrApi = {
     return { ok: true };
   },
 
-  async updateBaselineSetRelativeOffset(patientId: string, baselineSetId: string, offsetHours: number | null): Promise<boolean> {
-    const { error } = await marSupabase
-      .from('lab_results')
-      .update({ baseline_relative_offset_hours: offsetHours })
-      .eq('patient_id', patientId)
-      .eq('baseline_set_id', baselineSetId)
-      .eq('override_scope', 'baseline')
-      .is('assignment_id', null)
-      .is('room_id', null)
-      .is('deleted_at', null);
-    if (error) {
-      console.error('Error updating baseline set relative offset', error);
-      return false;
-    }
-    return true;
+  async updateBaselineSetRelativeOffset(
+    patientId: string, baselineSetId: string, offsetHours: number | null, expectedIds: string[],
+  ): Promise<boolean> {
+    return writeLabSetTime(patientId, baselineSetId, offsetHours, expectedIds);
   },
 
   async assignLegacyBaselineSet(
-    patientId: string,
-    collectionTime: string,
-    offsetHours: number | null,
+    patientId: string, collectionTime: string, offsetHours: number | null, expectedIds: string[],
   ): Promise<string | null> {
-    const baselineSetId = crypto.randomUUID();
-    const { data, error } = await marSupabase
-      .from('lab_results')
-      .update({ baseline_set_id: baselineSetId, baseline_relative_offset_hours: offsetHours })
-      .eq('patient_id', patientId)
-      .eq('collection_time', collectionTime)
-      .eq('override_scope', 'baseline')
-      .is('baseline_set_id', null)
-      .is('assignment_id', null)
-      .is('room_id', null)
-      .is('deleted_at', null)
-      .select('id');
-    if (error || !data?.length) {
-      console.error('Error assigning legacy baseline set', error);
-      return null;
-    }
-    return baselineSetId;
+    const setId = crypto.randomUUID();
+    return await writeLabSetTime(patientId, setId, offsetHours, expectedIds, collectionTime) ? setId : null;
   },
 
   async updateLabResult(
