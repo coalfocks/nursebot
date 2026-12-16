@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import type { LearnerMark, StageSamples, SupportState } from './types';
 import { formatElapsed } from './clock';
 import { supportLabel, supportShortLabel } from './oximetry';
-import { FHR_LABEL_FONT_PX, GRID_STEP_SEC, GUTTER, PANELS, RIGHT, SUPPORT_H, TOP_H, chartLayout, gridSeconds, minuteLabels, placeMinuteLabels, plotStackHeight, scaleLabels, scaleTicks, type PanelKey } from './chartLayout';
+import { PLOT_STACK_MIN_PX, PLOT_STACK_MAX_PX, FHR_LABEL_FONT_PX, GRID_STEP_SEC, GUTTER, PANELS, RIGHT, SUPPORT_H, TOP_H, chartLayout, gridSeconds, minuteLabels, placeMinuteLabels, plotStackHeight, scaleLabels, scaleTicks, type PanelKey } from './chartLayout';
 
 export const VIEW_WINDOW_SEC = 600;
 
@@ -27,6 +27,8 @@ export interface ChartProps {
   fetalConnectedAtSec?: number | null;
   /** Height of the full four-channel stack in CSS px. Default: fitted to the viewport (plotStackHeight). */
   stackHeightPx?: number;
+  /** Learner view only. Fit the complete strip between the surrounding controls. */
+  fitFrame?: boolean;
 }
 
 export const xFor = (sec: number, start: number, end: number, width = DEFAULT_W) => GUTTER + ((sec - start) / (end - start)) * (width - GUTTER - RIGHT);
@@ -54,18 +56,23 @@ function supportStyle(s: SupportState): { fill: string; stroke: string; dash?: s
 const viewportHeight = () => (typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 768);
 
 /** Width of the element in CSS px (falls back to 1000 where layout is not measured, e.g. tests). */
-function useMeasuredWidth() {
+function useMeasuredFrame(fit: boolean) {
   const ref = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState<number>();
   const [width, setWidth] = useState(DEFAULT_W);
   useLayoutEffect(() => {
     const el = ref.current; if (!el) return;
-    const read = () => { const w = Math.floor(el.getBoundingClientRect().width); if (w > GUTTER + RIGHT + 50) setWidth(w); };
+    const read = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > GUTTER + RIGHT + 50) setWidth(Math.floor(rect.width));
+      if (fit && rect.height > 0) setHeight(Math.floor(rect.height));
+    };
     read();
     if (typeof ResizeObserver === 'undefined') { window.addEventListener('resize', read); return () => window.removeEventListener('resize', read); }
     const ro = new ResizeObserver(read); ro.observe(el);
     return () => ro.disconnect();
-  }, []);
-  return [ref, width] as const;
+  }, [fit]);
+  return [ref, width, fit ? height : undefined] as const;
 }
 
 function useViewportStackHeight(override?: number) {
@@ -79,10 +86,11 @@ function useViewportStackHeight(override?: number) {
   return override ?? h;
 }
 
-export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, oximetry = false, showSupportStrip = false, marks, hoverSec, onHover, reviewing, endedAtSec = null, fetalConnectedAtSec = null, stackHeightPx }: ChartProps) {
+export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, oximetry = false, showSupportStrip = false, marks, hoverSec, onHover, reviewing, endedAtSec = null, fetalConnectedAtSec = null, stackHeightPx, fitFrame = false }: ChartProps) {
   const hatchId = useId().replace(/:/g, '');
-  const [wrapRef, W] = useMeasuredWidth();
-  const stackH = useViewportStackHeight(stackHeightPx);
+  const fit = fitFrame && fetal && oximetry && !showSupportStrip && stackHeightPx == null;
+  const [wrapRef, W, measuredHeight] = useMeasuredFrame(fit);
+  const stackH = useViewportStackHeight(stackHeightPx ?? measuredHeight);
   const supportStrip = oximetry && showSupportStrip;
   const layout = useMemo(() => chartLayout([...(fetal ? ['fhr', 'toco', 'maternal'] : ['maternal']), ...(oximetry ? ['spo2'] : [])] as PanelKey[], W, stackH, supportStrip), [fetal, oximetry, W, stackH, supportStrip]);
   const { height: totalH, plotWidth, panelsBottom, supportTop, bottom } = layout;
@@ -94,7 +102,9 @@ export function MonitoringChart({ window: win, viewStartSec, viewEndSec, fetal, 
   const zeroX = x(0);
 
   return (
-    <div ref={wrapRef} className="w-full" data-testid="monitoring-chart-frame">
+    <div ref={wrapRef} className={fit ? 'w-full flex-1' : 'w-full shrink-0'}
+      style={fit ? { minHeight: PLOT_STACK_MIN_PX, maxHeight: PLOT_STACK_MAX_PX } : undefined}
+      data-testid="monitoring-chart-frame">
       <svg
         viewBox={`0 0 ${W} ${totalH}`}
         width="100%"

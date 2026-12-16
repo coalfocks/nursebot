@@ -38,7 +38,7 @@ export default function Navbar() {
                 <span className="ml-2 text-lg font-semibold text-gray-900">NurseConnect</span>
               </Link>
             </div>
-            <div className="hidden sm:ml-6 sm:flex sm:space-x-8">
+            <div className="hidden md:ml-6 md:flex md:space-x-8">
               <Link
                 to="/emr"
                 className={`${
@@ -112,7 +112,7 @@ export default function Navbar() {
               )}
             </div>
           </div>
-          <div className="hidden sm:ml-6 sm:flex sm:items-center">
+          <div className="hidden md:ml-6 md:flex md:items-center">
             <div className="relative">
               <div className="flex items-center">
                 <Link
@@ -144,7 +144,7 @@ export default function Navbar() {
               </div>
             </div>
           </div>
-          <div className="-mr-2 flex items-center sm:hidden">
+          <div className="-mr-2 flex items-center md:hidden">
             <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               className="inline-flex items-center justify-center p-2 rounded-md text-gray-400 hover:text-gray-500 hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-500"
@@ -161,7 +161,7 @@ export default function Navbar() {
       </div>
 
       {mobileMenuOpen && (
-        <div className="sm:hidden">
+        <div className="md:hidden">
           <div className="pt-2 pb-3 space-y-1">
             <Link
               to="/emr"

@@ -1131,8 +1131,9 @@ export default function EmrDashboard() {
     void runVitalsWrite(draft, draft.pending, 'save', signal); // same request key: cannot duplicate
   };
 
+  const fitMonitor = !showAdminLayout && activeTab === 'monitoring' && monitoringTab;
   const content = selectedPatient ? (
-    <div className="medical-grid" style={{ minHeight: showAdminLayout ? 'calc(100vh - 64px)' : undefined }}>
+    <div className={fitMonitor ? 'medical-grid [&>.main-content]:flex [&>.main-content]:min-w-0 [&>.main-content]:flex-col' : 'medical-grid'} style={{ minHeight: showAdminLayout ? 'calc(100vh - 64px)' : undefined }}>
       <PatientSidebar key={directoryKey} selectedPatient={selectedPatient} onPatientSelect={pickChartFromSidebar} patients={sidebarPatients} />
 
       {/* Keyed by the per-chart scope: a chart change remounts the whole chart body (tab components' local drafts,
@@ -1141,14 +1142,16 @@ export default function EmrDashboard() {
         {/* Patient Header (sticky inside the scrolling chart column; scrolls away on short viewports, see learnerPatientBanner.ts) */}
         <div
           data-testid="emr-patient-header"
-          className={showAdminLayout ? 'bg-card border-b border-border p-6' : LEARNER_PATIENT_BANNER_CLASS}
+          className={showAdminLayout ? 'chart-summary bg-card border-b border-border p-6' : fitMonitor
+            ? `${LEARNER_PATIENT_BANNER_CLASS} shrink-0 lg:flex lg:items-center lg:justify-between lg:gap-3 lg:py-1.5 lg:[&>div]:mt-0`
+            : LEARNER_PATIENT_BANNER_CLASS}
         >
           <div className="flex items-center justify-between">
             <div className="min-w-0">
               <h1 className={showAdminLayout ? 'text-2xl font-bold text-foreground' : 'truncate text-lg font-bold sm:text-xl'}>
                 {selectedPatient.lastName}, {selectedPatient.firstName}
               </h1>
-              <div className={showAdminLayout ? 'flex items-center gap-4 mt-2 text-sm text-muted-foreground' : 'mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-sm text-slate-200'}>
+              <div className={showAdminLayout ? 'chart-demographics flex items-center gap-4 mt-2 text-sm text-muted-foreground' : 'mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-sm text-slate-200'}>
                 <span>MRN: {selectedPatient.mrn}</span>
                 {educatorAccess && <span>DOB: {new Date(selectedPatient.dateOfBirth).toLocaleDateString()}</span>}
                 <span className={showAdminLayout ? 'font-semibold text-foreground' : 'font-semibold text-white'}>Age: {patientAge ?? '—'}</span>
@@ -1162,9 +1165,9 @@ export default function EmrDashboard() {
                 </p>
               )}
               {(selectedPatient.roomChoices?.length ?? 0) > 1 && (
-                <div data-testid="emr-stage-choices" role="group" aria-label="Choose a stage" className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                <div data-testid="emr-stage-choices" role="group" aria-label="Choose a stage" className="chart-stages mt-2 flex flex-wrap items-center gap-2 text-sm">
                   <span className="text-muted-foreground">
-                    {selectedPatient.roomId ? 'Stage:' : 'This chart is shared by several stages. Choose a stage to see its standing orders (chart-level view until then):'}
+                    {selectedPatient.roomId ? 'Stage:' : 'Choose a stage to view its standing orders.'}
                   </span>
                   {selectedPatient.roomChoices?.map((choice) => (
                     <Button
@@ -1206,7 +1209,7 @@ export default function EmrDashboard() {
         </div>
 
         {/* Main Content Tabs */}
-        <div className={showAdminLayout ? 'p-6' : 'p-3 sm:p-6'}>
+        <div className={fitMonitor ? 'flex min-h-0 flex-1 flex-col px-3 py-1.5' : showAdminLayout ? 'chart-sections p-6' : 'p-3 sm:p-6'}>
           {testAssignmentPending ? (
             <div className="flex items-center justify-center p-8">
               <div className="text-center">
@@ -1214,7 +1217,7 @@ export default function EmrDashboard() {
               </div>
             </div>
           ) : (
-          <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+          <Tabs value={activeTab} onValueChange={setActiveTab} className={fitMonitor ? 'min-h-0 w-full flex-1 gap-1.5 [&>[role=tablist]]:shrink-0' : 'w-full'}>
             <TabsList
               aria-label="Chart sections"
               className={showAdminLayout ? (monitoringTab ? 'grid w-full grid-cols-8' : 'grid w-full grid-cols-7') : `flex h-auto w-full justify-start overflow-x-auto border border-border bg-muted md:grid ${monitoringTab ? 'md:grid-cols-8' : 'md:grid-cols-7'} [&>button]:shrink-0`}
@@ -1898,7 +1901,7 @@ export default function EmrDashboard() {
             </TabsContent>
 
             {monitoring.status === 'enabled' && (
-              <TabsContent value="monitoring" className="mt-6">
+              <TabsContent value="monitoring" className={fitMonitor ? 'min-h-0' : 'mt-6'}>
                 <EmrMonitoringTab attemptId={monitoring.attemptId} source={monitoring.source} clock={monitoring.clock} storage={window.localStorage} />
               </TabsContent>
             )}
@@ -2062,7 +2065,7 @@ export default function EmrDashboard() {
   );
 
   const adminShell = (
-    <AdminLayout>
+    <AdminLayout chartWorkspace>
       <div className="flex-1">{content}</div>
       {vitalsEditor && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">

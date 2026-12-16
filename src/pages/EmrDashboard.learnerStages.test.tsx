@@ -63,6 +63,7 @@ vi.mock('../components/Navbar', () => ({ default: () => null }));
 vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
 
 import EmrDashboard from './EmrDashboard';
+import { LEARNER_PATIENT_BANNER_CLASS } from '../features/emr/learnerPatientBanner';
 
 const SA = 'school-a';
 const base = (id: string, lastName: string, over: Partial<Patient> = {}): Patient => ({
@@ -112,6 +113,25 @@ beforeEach(()=>{
  api.getMarAssignmentContext.mockImplementation(async (id:string,_u:string,_r:string,_s:string,room:number)=>({assignmentId:id,patientId:'same-chart',roomId:room,schoolId:SA,status:id==='completed-retry'?'completed':'in_progress',caseVersion:'version'}));
 });
 describe('learner exact stage/attempt navigation',()=>{
+  it('preserves the short-height rule while compacting the patient header only on the monitor', async () => {
+    render(ui('/emr?roomId=60&assignmentId=attempt-B&tab=orders'));
+    await screen.findByTestId('orders-probe');
+    const banner = () => screen.getByTestId('emr-patient-header');
+    const openTab = (name: RegExp) => {
+      const tab = screen.getByRole('tab', { name });
+      fireEvent.mouseDown(tab, { button: 0 });
+      fireEvent.click(tab);
+    };
+    expect(banner().className).toBe(LEARNER_PATIENT_BANNER_CLASS);
+    openTab(/monitoring/i);
+    await screen.findByTestId('monitor-attempt');
+    expect(banner()).toHaveClass(...LEARNER_PATIENT_BANNER_CLASS.split(' '), 'lg:py-1.5');
+    expect(banner()).not.toHaveClass('chart-summary');
+    openTab(/vitals/i);
+    await screen.findByTestId('vitals-attempt');
+    expect(banner().className).toBe(LEARNER_PATIENT_BANNER_CLASS);
+  });
+
  it.each(['student','test_user'])('%s lists released A/B separately and pins selection in address, Orders and monitor',async role=>{
   auth.profile={...auth.profile,role};render(ui('/emr?tab=orders'));
   await screen.findByTestId('orders-probe');expect(screen.getAllByTestId('emr-patient-item')).toHaveLength(2);

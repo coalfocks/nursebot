@@ -75,13 +75,13 @@ function Landing({ kind }: { kind: string }) {
   return <p data-testid="landed">{kind}:{assignmentId}</p>;
 }
 
-function setup(role: Role, srv: ReturnType<typeof server>) {
+function setup(role: Role, srv: ReturnType<typeof server>, omitTranscript = false) {
   state.role = role;
   const resolve: TableResolver = (table, calls) => {
     switch (table) {
       case 'walkthrough_courses': return { data: [course], error: null };
       case 'walkthrough_course_items': return { data: items, error: null };
-      case 'walkthrough_videos': return { data: videos, error: null };
+      case 'walkthrough_videos': return { data: omitTranscript ? videos.map(video => ({ ...video, transcript: undefined })) : videos, error: null };
       case 'rooms': return { data: [{ id: ROOM_101, room_number: '101', is_active: true }], error: null };
       case 'student_room_assignments': return { data: srv.s.openAttemptId ? [{ id: srv.s.openAttemptId, room_id: ROOM_101, status: 'in_progress', completed_at: null, created_at: '2026-12-10' }] : [], error: null };
       case 'walkthrough_enrollments': return { data: [{ id: 'enr-1' }], error: null };
@@ -179,14 +179,30 @@ describe('Learning Library playback gate (mocked RPC)', () => {
     expect(within(card()).queryByRole('button', { name: /Start practice/ })).toBeNull();
   });
 
+  it('plays a video without a transcript, keeps six locked and unlocks only after the seventh plays', async () => {
+    const mock = setup('test_user', server('test_user', { covered: 6 }), true);
+    await screen.findByTestId('practice-locked');
+    await selectVideo(7);
+    const m = await media();
+    expect(screen.getByText('Transcript not available for this video.')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Playback unavailable' })).toBeDisabled();
+    await fire(m, 'canplay');
+    expect(screen.getByRole('button', { name: 'Acknowledge lesson' })).toBeEnabled();
+    expect(records(mock)).toEqual([]);
+    expect(within(card()).queryByRole('button', { name: 'Start practice' })).toBeNull();
+    await play(m, 10);
+    await waitFor(() => expect(records(mock)).toEqual([[SEVEN_VIDEO_IDS[6], 0, 10]]));
+    expect(await within(card()).findByRole('button', { name: 'Start practice' })).toBeEnabled();
+  });
+
   it.each(['student', 'test_user'] as const)('%s: acknowledgment alone never unlocks; real playback of the seventh video turns Locked into Start, which opens ONE attempt', async (role) => {
     const srv = server(role, { covered: 6 });
     const mock = setup(role, srv);
     await waitFor(() => expect(within(card()).getByTestId('practice-locked')).toBeInTheDocument());
     await selectVideo(7);
     const m = await media();
-    fireEvent.click(screen.getByRole('button', { name: /mark complete/ }));
-    await waitFor(() => expect(screen.getByRole('button', { name: /Completed/ })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge lesson' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Acknowledged' })).toBeDisabled());
     expect(records(mock)).toEqual([]);
     expect(within(card()).getByTestId('practice-locked-count')).toHaveTextContent('6 of 7 watched');
 
@@ -256,7 +272,7 @@ describe('Learning Library playback gate (mocked RPC)', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(mock.rpcLog.filter((c) => c.name === 'record_walkthrough_playback')).toHaveLength(1);
     expect(warn.mock.calls.filter(([message]) => String(message).includes('playback reporting is not available'))).toHaveLength(1);
-    fireEvent.click(screen.getByRole('button', { name: /mark complete/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge lesson' }));
     await waitFor(() => expect(mock.log.some((e) => e.table === 'walkthrough_progress' && e.calls.some(([method]) => method === 'upsert'))).toBe(true));
     expect(within(card()).queryByRole('button', { name: /Start practice/ })).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();

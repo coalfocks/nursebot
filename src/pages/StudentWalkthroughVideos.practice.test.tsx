@@ -86,7 +86,7 @@ describe('Learning Library: single shared practice card (mocked RPC/RLS)', () =>
     for (let n = 1; n <= 7; n += 1) {
       fireEvent.click(within(videoList()).getByText(`Video ${n}`, { selector: 'span' }));
       await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: `Video ${n}` })).toBeInTheDocument());
-      expect(screen.getByRole('button', { name: /mark complete|Completed/ })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Acknowledge lesson' })).toBeEnabled();
     }
   });
 
@@ -192,5 +192,21 @@ describe('Learning Library: single shared practice card (mocked RPC/RLS)', () =>
   it('Room 00 returned by a misconfigured server is never offered', async () => {
     setup('student', studentRpc({ available: true, roomId: 113, roomNumber: '00' }));
     await waitFor(() => expect(within(card()).getByText(PRACTICE_CARD_UNAVAILABLE_MESSAGE)).toBeInTheDocument());
+  });
+});
+
+describe('Published course with missing transcript metadata', () => {
+  it.each([undefined, null, '   '])('renders a locked seven-video course with transcript %s and no media', async transcript => {
+    const locked: Rpc = (name, args) => {
+      if (name === 'get_walkthrough_playback_progress') return { data: { covered: 6, total: 7, complete: false, videos: [] }, error: null };
+      return testRoomRpc({ role: 'test_user', available: true, roomId: ROOM_101, roomNumber: '101', locked: true, covered: 6, total: 7 })(name, args);
+    };
+    const mock = setup('test_user', locked, { walkthrough_videos: videos.map(video => ({ ...video, transcript })) });
+    expect(await screen.findByText(/no playable media or transcript/i)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Playback unavailable' })).toBeDisabled();
+    expect(within(videoList()).getAllByRole('listitem')).toHaveLength(7);
+    expect(within(card()).getByTestId('practice-locked-count')).toHaveTextContent('6 of 7 watched to the end');
+    expect(within(card()).queryByRole('button', { name: 'Start practice' })).toBeNull();
+    expect(mock.rpcLog.filter(call => call.name.startsWith('start_'))).toHaveLength(0);
   });
 });

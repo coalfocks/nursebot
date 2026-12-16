@@ -210,3 +210,123 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Use the chart column's available width, including in a split browser. */
+.admin-chart-shell > div {
+  min-width: 0;
+}
+.admin-chart-shell .medical-grid {
+  grid-template-columns: minmax(14rem, 17.5rem) minmax(0, 1fr);
+  min-width: 0;
+}
+.admin-chart-shell .main-content {
+  container: chart / inline-size;
+  min-width: 0;
+}
+.admin-chart-shell .chart-summary {
+  overflow-wrap: anywhere;
+}
+.admin-chart-shell .chart-summary > div,
+.admin-chart-shell .chart-demographics {
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+}
+.admin-chart-shell [aria-label="Chart sections"] {
+  display: flex;
+  flex-wrap: wrap;
+  height: auto;
+  gap: .25rem;
+}
+.admin-chart-shell [aria-label="Chart sections"] > button {
+  flex: 1 0 auto;
+  min-height: 2.25rem;
+}
+@container chart (max-width: 36rem) {
+  .admin-chart-shell .chart-summary,
+  .admin-chart-shell .chart-sections {
+    padding: .75rem;
+  }
+  .admin-chart-shell .chart-stages > span {
+    flex-basis: 100%;
+  }
+  .admin-chart-shell .chart-stages button {
+    flex: 1 0 auto;
+    min-height: 2.5rem;
+  }
+}
+@media screen and (max-width: 74rem) {
+  .admin-chart-shell .medical-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    height: calc(100dvh - 4rem);
+    min-height: 0 !important;
+  }
+  .admin-chart-shell .patient-sidebar {
+    padding: .5rem .75rem;
+    border-right: 0;
+    border-bottom: 1px solid hsl(var(--border));
+    height: auto;
+    min-width: 0;
+    max-height: 12rem;
+  }
+  .admin-chart-shell .patient-sidebar > div:first-child { margin-bottom: .5rem; }
+  .admin-chart-shell .patient-sidebar h2 { display: none; }
+  .admin-chart-shell .patient-sidebar > div:last-child {
+    display: flex;
+    gap: .5rem;
+    overflow: auto;
+    scroll-snap-type: x proximity;
+  }
+  .admin-chart-shell .patient-sidebar > div:last-child > * {
+    margin: 0;
+    flex: 0 0 min(90%, 18rem);
+    scroll-snap-align: start;
+  }
+}
+@media screen and (max-width: 56rem) {
+  .admin-chart-shell { flex-direction: column; }
+  .admin-chart-shell > aside {
+    width: 100%;
+    height: 3.25rem;
+    border-bottom: 1px solid #e2e8f0;
+    overflow-x: auto;
+  }
+  .admin-chart-shell > aside > div:first-child { display: none; }
+  .admin-chart-shell > aside nav { padding: .25rem; }
+  .admin-chart-shell > aside ul { display: flex; white-space: nowrap; }
+  .admin-chart-shell > aside nav li { margin: 0; }
+  .admin-chart-shell > aside nav a { min-height: 2.5rem; }
+  .admin-chart-shell > div > header { padding-inline: .75rem; height: 3.25rem; }
+  .admin-chart-shell > div > header h1 { font-size: 1rem; line-height: 1.15; }
+  .admin-chart-shell > div > header p { display: none; }
+  .admin-chart-shell .medical-grid { height: calc(100dvh - 6.5rem); }
+}
+.admin-chart-shell .patient-sidebar [data-patient-id] {
+  gap: .375rem;
+  padding: .5rem .625rem;
+  overflow-wrap: anywhere;
+}
+.admin-chart-shell .patient-sidebar [data-patient-id] > div {
+  flex-wrap: wrap;
+  gap: .25rem .5rem;
+  margin: 0;
+}
+.admin-chart-shell .patient-sidebar [data-patient-id] > div > span {
+  white-space: normal;
+  max-width: 100%;
+  height: auto;
+}
+@media screen and (max-width: 74rem) {
+  .admin-chart-shell .patient-sidebar > div:last-child {
+    min-height: 7.5rem;
+    flex: none;
+    align-items: flex-start;
+    overflow-y: auto;
+  }
+}
+@media screen and (max-width: 74rem) and (max-height: 37.5rem) {
+  .admin-chart-shell .medical-grid {
+    max-height: none;
+    min-height: 34rem !important;
+  }
+}

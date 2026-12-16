@@ -223,3 +223,23 @@ describe('Orders tab: Super Admin authoring unchanged', () => {
     expect(api.addOrder.mock.calls[0][0]).toMatchObject({ orderName: 'Place IV', assignmentId: null, overrideScope: 'baseline' });
   });
 });
+
+it('keeps lengthy instructions in labelled cells for current and completed orders', async () => {
+  const instructions = 'Line one\n' + 'x'.repeat(220) + '\nLast line';
+  const orders = [
+    order({ id: 'now', orderName: 'Current example', instructions }),
+    order({ id: 'old', orderName: 'Historical example', status: 'Completed', instructions }),
+  ];
+  await renderOrders({ profile: roles.adminOther, assignmentId: ATTEMPT, attempt: 'active' }, orders);
+  for (const item of orders) {
+    for (const title of screen.getAllByText(item.orderName)) {
+      expect(title.closest('td')).toHaveAttribute('data-label', 'Order');
+      const row = title.closest('tr')!;
+      const details = row.querySelector('td[data-label="Details"] .whitespace-pre-wrap');
+      expect(details?.textContent).toContain(instructions);
+      expect(row.querySelector('td[data-label="Status"]')).toHaveTextContent(item.status);
+    }
+  }
+  expectNoOrderControls();
+  expect(writeCount()).toBe(0);
+});

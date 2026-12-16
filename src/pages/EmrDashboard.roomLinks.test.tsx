@@ -158,6 +158,10 @@ describe('shared L&D charts: explicit stage choices (04 and 05, A-C)', () => {
     fireEvent.click(screen.getAllByTestId('emr-patient-item').find((el) => el.getAttribute('data-patient-id') === id)!);
     const group = await screen.findByTestId('emr-stage-choices');
     expect(group).toHaveTextContent(/choose a stage/i);
+    expect(group).toHaveClass('chart-stages');
+    const header = screen.getByTestId('emr-patient-header');
+    expect(header).toHaveClass('chart-summary', 'bg-card', 'border-b', 'border-border', 'p-6');
+    expect(header).not.toHaveClass('sticky');
     await openOrdersTab();
     expect(probe()).toHaveAttribute('data-room', 'none');
     for (const [k, st] of ['A', 'B', 'C'].entries()) {

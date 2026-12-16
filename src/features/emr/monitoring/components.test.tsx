@@ -462,3 +462,29 @@ describe('MonitoringAuthoring (Super Admin)', () => {
     expect(screen.queryByText('Fetal heart rate')).toBeNull(); expect(screen.queryByText('Contractions')).toBeNull();
   });
 });
+
+it('can review a selected earlier mark in full screen without changing the saved trace', async () => {
+  const { storage, clock, source, advance } = setup(defaultConfig({ stageDurationSec: 3600 }), 75);
+  render(<EmrMonitoringTab attemptId="att" source={source} clock={clock} storage={storage} tickMs={25} />);
+  await screen.findByTestId('monitoring-chart');
+  const add = (label: string) => {
+    fireEvent.change(screen.getByPlaceholderText('Time mark (optional note)'), { target: { value: label } });
+    fireEvent.click(screen.getByRole('button', { name: /Mark current time/ }));
+  };
+  add('First');
+  advance(780);
+  await waitFor(() => expect(screen.getByRole('button', { name: /Mark current time/ }).textContent).toContain('14:15'));
+  add('Second');
+  const saved = loadMarks('att', storage);
+  expect(saved.map(m => m.label)).toEqual(['First', 'Second']);
+  fireEvent.click(screen.getByTestId('monitor-fullscreen-toggle'));
+  const select = screen.getByRole('combobox', { name: 'Time marks' }) as HTMLSelectElement;
+  expect(select.value).toBe(saved[1].id);
+  fireEvent.change(select, { target: { value: saved[0].id } });
+  fireEvent.click(screen.getByRole('button', { name: 'View' }));
+  expect(await screen.findByRole('button', { name: 'Return to live' })).toBeTruthy();
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(select.value).toBe(saved[0].id);
+  expect(loadMarks('att', storage)).toEqual(saved);
+});

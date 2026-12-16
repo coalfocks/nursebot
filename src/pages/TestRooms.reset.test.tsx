@@ -68,6 +68,10 @@ vi.mock('../lib/supabase', () => {
   fake.reconcileEmpty = false;
           return { data: null, error: { message: 'synthetic readback failure' } };
         }
+        if (table === failListOnce && !single) {
+          failListOnce = '';
+          return { data: null, error: { message: 'synthetic list failure' } };
+        }
         const found = rows.filter((row) => matches(row, call.filters)).map((row) => ({ ...row }));
         return { data: single ? found[0] ?? null : found, error: null };
       }
@@ -178,7 +182,9 @@ const session = (id: string, room: number, status: string, extra: Partial<Row> =
   ...extra,
 });
 
+let failListOnce = '';
 const seed = () => {
+  failListOnce = '';
   fake.db = {
     rooms: [
       { id: 1, room_number: 'SYN-1', is_active: true },
@@ -691,4 +697,44 @@ describe('approved selected-attempt Clear', () => {
     expect(fake.rpcCalls.some((c) => c.name === 'start_learning_library_test_room_practice')).toBe(false);
     expect(creates()).toHaveLength(0);
   });
+});
+
+describe('sandbox catalog', () => {
+  it('combines specialty and stage, keeps practice separate and clears only filters', async () => {
+    fake.db.specialties = [{ id: 'ob', name: 'Obstetrics and Gynecology' }];
+    Object.assign(fake.db.rooms[1], { room_number: 'L&D 05 B', specialty_ids: ['ob'] });
+    Object.assign(fake.db.rooms[2], { room_number: 'L&D 05 C', specialty_id: 'ob' });
+    Object.assign(fake.db.rooms[3], { specialty_id: 'ob' });
+    const before = snapshot();
+    await renderPage();
+    const select = screen.getByRole('combobox', { name: 'Specialty' });
+    expect(select).toHaveValue('');
+    fireEvent.change(select, { target: { value: 'OB/GYN' } });
+    expect(screen.queryByRole('heading', { name: 'Room 101' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Room L&D 05 C' })).toBeInTheDocument();
+    const search = screen.getByRole('searchbox');
+    fireEvent.change(search, { target: { value: '5B' } });
+    expect(button('L&D 05 B', /Clear selected session/)).toBeEnabled();
+    expect(screen.queryByRole('heading', { name: 'Room L&D 05 C' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(select).toHaveValue('');
+    expect(search).toHaveValue('');
+    expect(screen.getByRole('heading', { name: 'Room 101' })).toBeInTheDocument();
+    expect(snapshot()).toBe(before);
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(writes()).toEqual([]);
+  });
+
+  it.each([['rooms', 'Retry rooms'], ['student_room_assignments', 'Retry sessions']])(
+    'retries failed %s without creating a replacement', async (table, label) => {
+      failListOnce = table;
+      const before = snapshot();
+      render(<MemoryRouter future={routerFuture}><TestRooms /></MemoryRouter>);
+      fireEvent.click(await screen.findByRole('button', { name: label }));
+      await waitFor(() => expect(button('SYN-1', /Continue session/)).toBeEnabled());
+      expect(writes()).toEqual([]);
+      expect(creates()).toEqual([]);
+      expect(snapshot()).toBe(before);
+    }
+  );
 });
