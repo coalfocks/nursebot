@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import AssignmentView from './AssignmentView';
 import AssignmentDebrief from './AssignmentDebrief';
 
@@ -30,6 +30,10 @@ vi.mock('../lib/roomHelpers', () => ({fetchSpecialtiesForRoom: async () => [{nam
 vi.mock('../lib/feedbackService', () => ({ generateFeedback: db.generate, isFeedbackDenied: () => false }));
 
 function shell() {
+  function List() {
+    const location = useLocation();
+    return <div data-testid="returned-list">{location.pathname}{location.search}</div>;
+  }
   function Moves() {
     const go = useNavigate();
     return <button onClick={() => go('/assignment/next')}>Next case</button>;
@@ -38,6 +42,7 @@ function shell() {
     <Moves /><Routes>
       <Route path="/assignment/:assignmentId" element={<AssignmentView />} />
       <Route path="/assignment/:assignmentId/feedback" element={<AssignmentDebrief />} />
+      <Route path="/assignments" element={<><List /><div>Returned to list</div></>} />
       <Route path="*" element={<div>Returned to list</div>} />
     </Routes>
   </MemoryRouter>;
@@ -226,3 +231,16 @@ it.each([{ nurse_feedback: {summary: 'Saved'} }, { feedback_debrief: {strengths:
     expect(db.generate).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  ['completed', '/assignments?view=completed'],
+  ['in_progress', '/assignments'],
+  ['bedside', '/assignments'],
+])('returns to the right list after viewing a %s case', async (status, url) => {
+  db.read.mockResolvedValueOnce(response('first', { status }));
+  await open();
+  fireEvent.click(screen.getByRole('button', { name: 'Back to assignments' }));
+  expect(screen.getByTestId('returned-list').textContent).toBe(url);
+  expect(db.write).not.toHaveBeenCalled();
+  expect(db.generate).not.toHaveBeenCalled();
+});

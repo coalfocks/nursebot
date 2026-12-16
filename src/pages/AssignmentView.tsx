@@ -278,7 +278,7 @@ function AttemptView({ assignmentId, ownerId }: { assignmentId: string; ownerId:
         caseContext={reviewedRoom ? caseContext : undefined}
         patient={casePatient}
         compact={compactViewport}
-        onBack={() => navigate('/assignments')}
+        onBack={() => navigate(assignment.status === 'completed' ? '/assignments?view=completed' : '/assignments')}
       />
       <main
         data-testid="case-workspace"

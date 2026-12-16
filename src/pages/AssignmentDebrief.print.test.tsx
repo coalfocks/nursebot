@@ -145,3 +145,36 @@ describe('Saved learner comments and order guidance', () => {
     expect(printSheet(container).textContent).toContain('Communication 3/5');
   });
 });
+
+describe('Repeated attempts and renumbered cases', () => {
+  afterEach(() => { cleanup(); window.history.replaceState(null, '', '/'); });
+
+  it.each(['/', '/?print=1'])('keeps the original case and completion time on %s', async path => {
+    window.history.replaceState(null, '', path);
+    const completedAt = '2026-12-09T17:01:00Z';
+    state.row = { ...base, room: { room_number: '999' }, scenario_baseline: { room_number: ' 210 ' },
+      completed_at: completedAt, communication_score: 0, mdm_score: 4 };
+    const { container } = await mount();
+    expect(container.textContent).not.toContain('Room 999');
+    expect(printSheet(container).textContent).toContain('Room 210');
+    expect(printSheet(container).querySelector('time')?.getAttribute('datetime')).toBe(completedAt);
+    expect(container.querySelectorAll('time')).toHaveLength(path === '/' ? 2 : 1);
+  });
+
+  it('keeps the saved date on an unscored sheet without fabricating a score', async () => {
+    state.row = { ...base, technical_incomplete: true, completed_at: '2026-12-09T17:01:00Z',
+      feedback_debrief: { reason: 'no_learner_activity' } };
+    const sheet = printSheet((await mount()).container);
+    expect(sheet.querySelector('time')?.textContent).toMatch(/Completed/);
+    expect(sheet.textContent).toContain('No score assigned');
+    expect(sheet.textContent).not.toContain('/5');
+  });
+
+  it('skips a malformed completion timestamp and uses the available room when the snapshot is blank', async () => {
+    state.row = { ...base, completed_at: 'invalid', scenario_baseline: { room_number: '  ' }, mdm_score: 3 };
+    const { container } = await mount();
+    expect(printSheet(container).textContent).toContain('Room 210');
+    expect(container.querySelector('time')).toBeNull();
+    expect(container.textContent).not.toContain('Invalid Date');
+  });
+});
