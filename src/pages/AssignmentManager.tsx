@@ -21,7 +21,24 @@ import { withTimeout } from '../lib/asyncTimeout';
 import { buildAssignmentByIdQuery, buildAssignmentListQuery } from '../lib/assignmentQueries';
 import { safeAnalyticsReturnPath } from '../lib/analyticsScope';
 import { downloadText, eventContent, eventLabel, formatEvidenceTime, manifestToCsv, type AssignmentEventManifest } from '../lib/assignmentEventManifest';
-import { getMissingAssignmentRows, type PendingAssignmentCreate } from '../lib/assignmentCreation';
+import {
+  PENDING_ASSIGNMENT_PLAN_VERSION,
+  getMarVersionMismatches,
+  getMissingAssignmentRows,
+  pendingAssignmentInsert,
+  pendingMaterializationArgs,
+  resolveRoomMarPlan,
+  readBackAssignmentVersions,
+  ASSIGNMENT_WRITE_CHUNK,
+  type AssignmentVersionRow,
+  type MarLookupRpc,
+  type PendingAssignmentCreate,
+  type RoomMarPlan,
+} from '../lib/assignmentCreation';
+
+// MAR lookup/materialization RPCs are not in the generated Database types.
+const assignmentRpc: MarLookupRpc = (name, args) =>
+  (supabase as unknown as { rpc: MarLookupRpc }).rpc(name, args);
 import { FeedbackSheet, feedbackSheetStyles, mapFeedbackSheet, renderFeedbackSheetHtml } from '../lib/feedbackSheet';
 import type { FeedbackSheetAssignment } from '../lib/feedbackSheet';
 import { clinicalTagKey, clinicalTagOptions, formatClinicalTags, hasClinicalTag, roomClinicalTags, type ClinicalRoomTagRelation } from '../lib/clinicalRoomTags';
@@ -69,7 +86,6 @@ const assignmentListClient = {
   from: (table: 'student_room_assignments') => supabase.from(table),
 };
 const CATALOG_PAGE_SIZE = 500;
-const ASSIGNMENT_BATCH_SIZE = 100;
 
 async function readCatalogPages<T extends { id: string | number }>(
   fetchPage: (start: number, end: number) => PromiseLike<{ data: T[] | null; error: unknown; count: number | null }>,
@@ -728,44 +744,67 @@ export default function AssignmentManager() {
   };
 
   const readBackCreatedAssignments = async (request: PendingAssignmentCreate, scope: RequestToken) => {
-    const existingIds = new Set<string>();
-    const ids = request.assignments.map((assignment) => assignment.id);
-    for (let start = 0; start < ids.length; start += ASSIGNMENT_BATCH_SIZE) {
-      if (!canContinueCreate(scope)) throw new Error('School selection changed.');
-      const batch = ids.slice(start, start + ASSIGNMENT_BATCH_SIZE);
-      // A server cap smaller than the write batch must not turn existing IDs into a retry.
-      const rows = await withTimeout(readCatalogPages<{ id: string }>((first, last) => {
+    // Keep both the request-size bound and exact pagination for lower PostgREST row caps.
+    const versions = await readBackAssignmentVersions(async (ids) => {
+      const data = await withTimeout(readCatalogPages<AssignmentVersionRow>((first, last) => {
         if (!canContinueCreate(scope)) throw new Error('School selection changed.');
         return supabase.from('student_room_assignments')
-          .select('id', { count: 'exact' })
-          .in('id', batch)
+          .select('id, case_key_version', { count: 'exact' })
+          .in('id', ids)
           .order('id')
           .range(first, last);
       }, 'Assignment verification is incomplete. Please retry.'), 'Checking assignments');
-      for (const row of rows) {
-        if (!batch.includes(row.id)) throw new Error('Unexpected assignment in verification.');
-        existingIds.add(row.id);
-      }
-    }
+      return { data, error: null };
+    }, request.assignments.map(row => row.id));
+    const existingIds = new Set(versions.keys());
     return {
       existingIds,
+      versions,
       missing: getMissingAssignmentRows(request.assignments, existingIds),
     };
   };
 
+  const createError = (code: string, message: string) => {
+    const error = new Error(message);
+    (error as Error & { code?: string }).code = code;
+    return error;
+  };
+
   const confirmAssignmentCreate = async (request: PendingAssignmentCreate, scope: RequestToken) => {
-    const { missing } = await readBackCreatedAssignments(request, scope);
-    for (let start = 0; start < missing.length; start += ASSIGNMENT_BATCH_SIZE) {
-      if (!canContinueCreate(scope)) throw new Error('School selection changed.');
-      const { error } = await withTimeout(supabase.from('student_room_assignments')
-        .insert(missing.slice(start, start + ASSIGNMENT_BATCH_SIZE)), 'Saving assignments');
-      if (error) throw error;
+    const beforeInsert = await readBackCreatedAssignments(request, scope);
+    if (request.planVersion === PENDING_ASSIGNMENT_PLAN_VERSION && getMarVersionMismatches(request.assignments, beforeInsert.versions).length) {
+      throw createError('ASSIGNMENT_MAR_VERSION_MISMATCH', 'A saved assignment has a different MAR version. Check it before resuming.');
+    }
+    if (beforeInsert.missing.length > 0) {
+      // A request persisted by an older build carries no frozen MAR plan. Never replay it unversioned.
+      if (request.planVersion !== PENDING_ASSIGNMENT_PLAN_VERSION) {
+        throw createError('ASSIGNMENT_CREATE_LEGACY_REQUEST', `An earlier unconfirmed request from a previous version has ${beforeInsert.missing.length} assignment(s) that were not created. Discard it and create them again so they keep their MAR history.`);
+      }
+      // Automatic MAR source: one transactional, request-id idempotent RPC per assignment.
+      for (const row of beforeInsert.missing.filter((assignment) => assignment.mar_source === 'automatic')) {
+        if (!canContinueCreate(scope)) throw new Error('School selection changed.');
+        const { error } = await withTimeout(assignmentRpc('create_assignment_with_mar_materialization', pendingMaterializationArgs(row)), 'Saving assignment history');
+        // MAR_ASSIGNMENT_ALREADY_EXISTS: committed by an earlier attempt whose response was lost; verified by the read-back below.
+        if (error && !/MAR_ASSIGNMENT_ALREADY_EXISTS/.test(error.message ?? '')) throw error;
+      }
+      // Manual packet (pinned case version -> frozen snapshot trigger) and no-MAR rows: direct inserts in batches of
+      // <=100 rows so a large bulk (e.g. 1,020 rows) never sends one oversized request body. Every row carries its
+      // pre-generated id, so if a later batch fails the retry reads back first and inserts only what is missing.
+      const direct = beforeInsert.missing.filter((assignment) => assignment.mar_source !== 'automatic');
+      for (let from = 0; from < direct.length; from += ASSIGNMENT_WRITE_CHUNK) {
+        if (!canContinueCreate(scope)) throw new Error('School selection changed.');
+        const { error } = await withTimeout(supabase.from('student_room_assignments')
+          .insert(direct.slice(from, from + ASSIGNMENT_WRITE_CHUNK).map(pendingAssignmentInsert)), 'Saving assignments');
+        if (error) throw error;
+      }
     }
     const afterInsert = await readBackCreatedAssignments(request, scope);
     if (afterInsert.missing.length > 0) {
-      const error = new Error('Assignment creation returned without confirming every requested assignment. The request is retained for a safe retry.');
-      (error as Error & { code?: string }).code = 'ASSIGNMENT_CREATE_UNCONFIRMED';
-      throw error;
+      throw createError('ASSIGNMENT_CREATE_UNCONFIRMED', 'Assignment creation returned without confirming every requested assignment. The request is retained for a safe retry.');
+    }
+    const mismatched = getMarVersionMismatches(request.assignments, afterInsert.versions);
+    if (request.planVersion === PENDING_ASSIGNMENT_PLAN_VERSION && mismatched.length > 0) {
+      throw createError('ASSIGNMENT_MAR_VERSION_MISMATCH', `Assignment ${mismatched[0].id} exists but is not pinned to its MAR version ${mismatched[0].case_key_version}. Nothing else was changed; inspect it before retrying.`);
     }
   };
 
@@ -791,10 +830,12 @@ export default function AssignmentManager() {
   const handleAssign = async () => {
     if (createLock.current || schoolLoading || createInFlight) return;
     createLock.current = true;
+    setCreateInFlight(true);
     try {
       await submitAssignments();
     } finally {
       createLock.current = false;
+      setCreateInFlight(false);
     }
   };
 
@@ -805,13 +846,11 @@ export default function AssignmentManager() {
       if (canContinueCreate(scope)) setCreateStatus({ kind: 'error', code, message, requestId: activeRequestId });
     };
 
-
     // An uncertain response owns its original rows. Read them back first;
     // never rebuild a request from editable form state or create duplicates.
     if (pendingAssignmentCreate) {
       const request = pendingAssignmentCreate;
       activeRequestId = request.requestId;
-      setCreateInFlight(true);
       setCreateStatus({ kind: 'info', code: 'ASSIGNMENT_CREATE_RETRYING', message: `Checking the original request before retrying ${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}…`, requestId: request.requestId });
       try {
         await confirmAssignmentCreate(request, scope);
@@ -820,8 +859,6 @@ export default function AssignmentManager() {
         console.error('Error retrying assignment creation:', error);
         const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'ASSIGNMENT_CREATE_RETRY_FAILED';
         fail(code, error instanceof Error ? error.message : 'The original creation request is still unconfirmed. Your draft is retained.');
-      } finally {
-        setCreateInFlight(false);
       }
       return;
     }
@@ -919,6 +956,16 @@ export default function AssignmentManager() {
       const windowEndUTC = windowEndUTCDate.toISOString();
 
       // Create N x M assignments (each student gets each room)
+      // Resolve each room's MAR source ONCE, read-only, before any write. Every lookup for every room completes
+      // before the first write; any lookup failure (incl. PGRST202) stops the whole run with nothing written.
+      setCreateStatus({ kind: 'info', code: 'MAR_HISTORY_CHECKING', message: `Checking MAR history for ${selectedRoomsData.length} case${selectedRoomsData.length === 1 ? '' : 's'}…` });
+      const marPlans = new Map<number, RoomMarPlan>();
+      for (const room of selectedRoomsData) {
+        if (!canContinueCreate(scope)) return;
+        marPlans.set(room.id, await resolveRoomMarPlan(assignmentRpc, room));
+      }
+      if (!canContinueCreate(scope)) return;
+
       const assignments: PendingAssignmentCreate['assignments'] = [];
       const requestId = crypto.randomUUID();
       activeRequestId = requestId;
@@ -961,32 +1008,37 @@ export default function AssignmentManager() {
           }
           const studentEffectiveDate = new Date(currentCaseMs);
 
+          const numericRoomId = parseInt(roomId, 10);
+          const marPlan = marPlans.get(numericRoomId);
+          if (!marPlan) {
+            throw Object.assign(new Error(`MAR_HISTORY_LOOKUP_FAILED: room ${roomId} has no checked MAR history. Nothing was created; your draft is retained.`), { code: 'MAR_HISTORY_LOOKUP_FAILED' });
+          }
           assignments.push({
             id: crypto.randomUUID(),
             student_id: studentId,
-            room_id: parseInt(roomId),
+            room_id: numericRoomId,
             assigned_by: user.id,
             status: 'assigned' as const,
             effective_date: studentEffectiveDate.toISOString(),
             window_start: windowStartUTC,
             window_end: windowEndUTC,
             school_id: assignmentSchoolId,
+            mar_source: marPlan.source,
+            case_key_version: marPlan.caseVersion,
+            mar_request_id: marPlan.source === 'automatic' ? crypto.randomUUID() : null,
           });
         }
       }
 
-      const request: PendingAssignmentCreate = { requestId, assignments };
+      const request: PendingAssignmentCreate = { requestId, planVersion: PENDING_ASSIGNMENT_PLAN_VERSION, assignments };
       persistPendingAssignmentCreate(request);
       setCreateStatus({ kind: 'info', code: 'ASSIGNMENT_CREATE_PENDING', message: `Creating ${request.assignments.length} assignment${request.assignments.length === 1 ? '' : 's'}…`, requestId });
-      setCreateInFlight(true);
       await confirmAssignmentCreate(request, scope);
       await finishConfirmedAssignmentCreate(request, scope);
     } catch (error) {
       console.error('Error assigning case:', error);
       const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'ASSIGNMENT_CREATE_FAILED';
       fail(code, error instanceof Error ? error.message : 'Could not confirm the assignments. Retry the original request to check which cases were saved.');
-    } finally {
-      setCreateInFlight(false);
     }
   };
 

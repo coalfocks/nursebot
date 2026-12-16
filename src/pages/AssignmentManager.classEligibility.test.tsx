@@ -52,7 +52,7 @@ vi.mock('../lib/supabase', () => ({ supabase: {
       if (table === 'profiles') data = mocks.profiles;
       if (table === 'rooms') data = mocks.rooms;
       if (table === 'schools') data = mocks.schools;
-      if (table === 'student_room_assignments') data = selected === 'id' ? mocks.inserted.map((row) => ({ id: row.id })) : [];
+      if (table === 'student_room_assignments') data = selected === 'id, case_key_version' ? mocks.inserted.map(row => ({ id: row.id, case_key_version: row.case_key_version ?? null })) : [];
       return Promise.resolve({ data, count:Array.isArray(data)?data.length:0, error: null }).then(resolve);
     };
     return query;
