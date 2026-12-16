@@ -29,6 +29,7 @@ create table public.student_room_assignments (
   room_id integer not null references public.rooms(id),
   status text, feedback_status text,
   communication_score numeric, mdm_score numeric, grade numeric,
+  technical_incomplete boolean not null default false,
   created_at timestamptz default now(),            -- nullable and NOT unique, as in production
   scoring_start_at timestamptz, case_started_at timestamptz, safety_result jsonb,
   completed_at timestamptz, feedback_generated_at timestamptz, case_difficulty text,
