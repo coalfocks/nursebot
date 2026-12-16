@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+import { FEEDBACK_WAIT_MS } from '../lib/feedbackStatusFallback';
 import { Award, Loader2 } from 'lucide-react';
 import type { Database } from '../lib/database.types';
 import { DENIED_RETRY_MESSAGE, DENIED_RETRY_TITLE, UNGRADED_TITLE, savedFeedbackState } from '../lib/feedbackDisplay';
@@ -17,6 +19,39 @@ interface FeedbackSidebarProps {
   retryDenied?: boolean;
 }
 
+function FeedbackWait({ assignment }: { assignment: Assignment }) {
+  const [started] = useState(() => {
+    const now = Date.now();
+    const completed = Date.parse(assignment.completed_at ?? '');
+    const updated = Date.parse(assignment.updated_at ?? '');
+    // An old case can have a recent retry. For legacy rows without a reliable
+    // completion date, bound the wait from the moment the panel first appears.
+    if (!Number.isFinite(completed)) return now;
+    return Math.min(now, Math.max(completed, Number.isFinite(updated) ? updated : completed));
+  });
+  const [delayed, setDelayed] = useState(() => Date.now() - started >= FEEDBACK_WAIT_MS);
+  useEffect(() => {
+    if (delayed) return;
+    const timer = window.setTimeout(() => setDelayed(true), Math.max(0, started + FEEDBACK_WAIT_MS - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [started, delayed]);
+
+  if (delayed) return (
+    <div role="status" className="space-y-2">
+      <h2 className="font-semibold text-slate-900">Feedback is delayed</h2>
+      <p className="text-sm text-slate-700">Your case is complete. You can leave this page and check again later. Checking for saved feedback won’t rescore your case.</p>
+    </div>
+  );
+  return (
+    <div role="status" className="flex items-center justify-center space-x-2">
+      <Loader2 aria-hidden="true" className="h-5 w-5 animate-spin text-blue-600" />
+      <p className="text-sm text-gray-600">
+        {assignment.feedback_status === 'pending' ? 'Generating feedback...' : 'Processing feedback...'}
+      </p>
+    </div>
+  );
+}
+
 export function FeedbackSidebar({ assignment, onRetryFeedback, onCheckFeedback, checking, retryingFeedback, readError, retryDenied }: FeedbackSidebarProps) {
   // Only show after explicit completion
   if (assignment.status !== 'completed') {
@@ -27,14 +62,7 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, onCheckFeedback, 
   if (!saved.review && !saved.gradeOnly && (assignment.feedback_status === 'pending' || assignment.feedback_status === 'processing')) {
     return (
       <div className="bg-white shadow rounded-lg p-6">
-        <div className="flex items-center justify-center space-x-2">
-          <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
-          <p className="text-sm text-gray-600">
-            {assignment.feedback_status === 'pending'
-              ? 'Generating feedback...'
-              : 'Processing feedback...'}
-          </p>
-        </div>
+        <FeedbackWait key={assignment.id} assignment={assignment} />
         {!readError && onCheckFeedback && <button type="button" onClick={onCheckFeedback} disabled={checking}
           className="mt-4 w-full rounded-md border border-blue-300 px-3 py-2 text-sm text-blue-700 print:hidden">
           {checking ? 'Checking…' : 'Check saved feedback'}

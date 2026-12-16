@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
   returnGaps: [] as unknown,
   failRead: false,
+  tagError: null as { code: string; message: string } | null,
+  hold: null as Promise<{ data: unknown; error: unknown }> | null,
   manifestId: 'synthetic-attempt-7',
   auth: { user: { id: 'synthetic-admin' }, profile: { id: 'synthetic-admin', role: 'school_admin', school_id: 'synthetic-school' }, activeSchoolId: null, setActiveSchoolId: vi.fn() },
 }));
@@ -24,9 +26,17 @@ vi.mock('../lib/supabase', () => ({ supabase: {
   functions: { invoke: vi.fn() },
   from: (table: string) => {
     const query: Record<string, unknown> = {};
-    const chain = (name: string) => (...args: unknown[]) => { mocks.calls.push([`${table}.${name}`, ...args]); return query; };
+    const filters: Record<string, unknown> = {};
+    let columns = '';
+    const chain = (name: string) => (...args: unknown[]) => { mocks.calls.push([`${table}.${name}`, ...args]);
+      if (name === 'eq') filters[String(args[0])] = args[1];
+      if (name === 'select') columns = String(args[0]);
+      return query; };
     ['select', 'eq', 'order', 'or', 'in', 'range', 'neq', 'is', 'limit'].forEach((name) => { query[name] = chain(name); });
-    query.maybeSingle = () => { mocks.calls.push([`${table}.maybeSingle`]); if (mocks.failRead) return Promise.reject(new Error('Synthetic read error')); return Promise.resolve({ data: mocks.byId, error: null }); };
+    query.maybeSingle = () => { mocks.calls.push([`${table}.maybeSingle`]); if (mocks.failRead) return Promise.reject(new Error('Synthetic read error')); if (mocks.hold) return mocks.hold;
+      if (columns.includes('room_clinical_tags') && mocks.tagError) return Promise.resolve({ data: null, error: mocks.tagError });
+      const listed = mocks.listed.find(row => row.id === filters.id && (!filters.school_id || row.school_id === filters.school_id));
+      return Promise.resolve({ data: mocks.byId ?? listed ?? null, error: null }); };
     query.then = (resolve: (value: unknown) => unknown) => Promise.resolve({ data: table === 'student_room_assignments' ? mocks.listed : [], count: table === 'student_room_assignments' ? mocks.listed.length : 0, error: null }).then(resolve);
     return query;
   },
@@ -49,7 +59,7 @@ const returnTo = '/admin/analytics?case=2&learner=synthetic-learner-7&time=6m';
 
 const requests = (name: string) => mocks.rpc.mock.calls.filter(([rpc]) => rpc === name);
 
-beforeEach(() => { mocks.returnGaps = []; mocks.failRead = false; mocks.manifestId = 'synthetic-attempt-7'; mocks.events = []; mocks.listed = [attempt('synthetic-attempt-7'), attempt('synthetic-attempt-8')]; mocks.byId = null; mocks.calls = []; mocks.rpc.mockReset(); });
+beforeEach(() => { mocks.hold = null; mocks.tagError = null; mocks.returnGaps = []; mocks.failRead = false; mocks.manifestId = 'synthetic-attempt-7'; mocks.events = []; mocks.listed = [attempt('synthetic-attempt-7'), attempt('synthetic-attempt-8')]; mocks.byId = null; mocks.calls = []; mocks.rpc.mockReset(); });
 
 describe('Analytics evidence deep link into the admin review flow', () => {
   it('opens the evidence timeline for the exact attempt and returns to Analytics with the same scope', async () => {
@@ -99,7 +109,7 @@ describe('Analytics evidence deep link into the admin review flow', () => {
     }
     expect(screen.getByLabelText('location')).toHaveTextContent(scope);
     expect(requests('get_assignment_event_manifest')).toHaveLength(1);
-    expect(requests('list_class_assignable_rooms')).toHaveLength(1);
+    expect(requests('list_class_assignable_rooms')).toHaveLength(0);
   });
 
   it('warns when saved scores coexist with a failed feedback job and never reruns it', async () => {
@@ -138,7 +148,7 @@ describe('Analytics evidence deep link into the admin review flow', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent('The linked attempt is not available');
       expect(screen.queryByRole('dialog', { name: /Assignment timeline/ })).toBeNull();
       expect(requests('get_assignment_event_manifest')).toHaveLength(1);
-      expect(requests('list_class_assignable_rooms')).toHaveLength(2);
+      expect(requests('list_class_assignable_rooms')).toHaveLength(0);
     } finally {
       mocks.auth.profile.school_id = originalSchool;
     }
@@ -240,3 +250,56 @@ describe('Shared teaching cases and linked review integrity',()=>{
   expect(within(modal).queryByText('Export timeline')).toBeNull()
  })
 })
+
+describe('Direct Analytics review without roster loading', () => {
+  it.each(['evidence', 'feedback'] as const)('opens only the selected %s under the signed-in school', async panel => {
+    renderAt(buildAttemptReviewPath('synthetic-attempt-7', panel, returnTo));
+    await screen.findByRole('dialog');
+    expect(mocks.calls.filter(([op]) => op.endsWith('.select')).map(([op]) => op)).toEqual(['student_room_assignments.select']);
+    expect(mocks.calls).toContainEqual(['student_room_assignments.eq', 'id', 'synthetic-attempt-7']);
+    expect(mocks.calls).toContainEqual(['student_room_assignments.eq', 'school_id', 'synthetic-school']);
+    expect(mocks.calls.some(([op]) => op.endsWith('.range'))).toBe(false);
+    expect(requests('list_class_assignable_rooms')).toHaveLength(0);
+    expect(screen.queryByRole('button', {name:'Assign Cases'})).toBeNull();
+    fireEvent.click(screen.getByRole('button', {name:'Close'}));
+    expect(await screen.findByRole('button', {name:'Assign Cases'})).toBeVisible();
+    expect(mocks.calls.some(([op]) => op === 'profiles.select')).toBe(true);
+  });
+
+  it('offers a scoped return during the very first read and ignores late responses', async () => {
+    let resolve!: (result: {data: unknown; error: unknown}) => void;
+    mocks.hold = new Promise(done => { resolve = done; });
+    renderAt(buildAttemptReviewPath('synthetic-attempt-7', 'evidence', returnTo));
+    expect(screen.getByText('Opening the linked attempt…')).toBeVisible();
+    fireEvent.click(screen.getByRole('link', { name: /Back to Analytics/ }));
+    expect(await screen.findByText('Analytics page')).toBeVisible();
+    resolve({ data: attempt('synthetic-attempt-7'), error: null });
+    await mocks.hold;
+    expect(requests('get_assignment_event_manifest')).toHaveLength(0);
+  });
+
+  it('shows visible tags on a completed linked feedback sheet', async () => {
+    const row = attempt('clinical');
+    mocks.byId = { ...row, room: { ...row.room, room_clinical_tags: { labels: ['Cardiology'] } } };
+    renderAt(buildAttemptReviewPath('clinical','feedback',returnTo));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Cardiology');
+  });
+
+  it('retries only the same scoped row when the optional tag relation is absent', async () => {
+    mocks.tagError = { code:'PGRST200', message:'room_clinical_tags is missing' };
+    renderAt(buildAttemptReviewPath('synthetic-attempt-8','feedback',returnTo));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('4/5');
+    expect(mocks.calls.filter(([op]) => op.endsWith('.eq'))).toEqual(Array(2).fill([
+      ['student_room_assignments.eq','id','synthetic-attempt-8'],
+      ['student_room_assignments.eq','school_id','synthetic-school'],
+    ]).flat());
+  });
+
+  it('does not retry on a permission error involving tags', async () => {
+    mocks.tagError = {code:'42501', message:'permission denied for room_clinical_tags'};
+    renderAt(buildAttemptReviewPath('synthetic-attempt-8','feedback',returnTo));
+    expect(await screen.findByRole('alert')).toHaveTextContent('not available');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.calls.filter(([op]) => op.endsWith('.maybeSingle'))).toHaveLength(1);
+  });
+});
