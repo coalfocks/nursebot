@@ -165,11 +165,14 @@ Deno.serve(async (req) => {
       const leniencyMultiplier = readRoomLeniencyMultiplier(room);
       const provenance = { assignment_id: assignment.id, attempt_id: assignment.id, rubric_version: FEEDBACK_RUBRIC_VERSION, case_key_version: key.version || CASE_KEY_VERSION, assessment_version: ASSESSMENT_VERSION, scoring_start_at: start?.scoring_start_at ?? null, source_event_ids: sourceEventIds };
       if (!start) {
+        // Missing baseline evidence cannot support comments or replace a prior review.
+        if (commentsOnly || hasSavedResult(assignment)) {
+          return { refusal: 'No first nurse page was recorded. Existing feedback and grades are unchanged.' };
+        }
         const result = { technical_incomplete: true, summary: 'This attempt is technically incomplete because no first nurse page was recorded. No learner score was assigned.', formative_notice: formativeNotice };
         const incompleteOutcome = await commitFeedback(client, assignmentId, 'incomplete',
           { ...provenance, technical_incomplete: true, result },
-          { feedback_status: 'completed', feedback_error: null, scoring_start_at: null, rubric_version: FEEDBACK_RUBRIC_VERSION, assessment_case_key_version: key.version || CASE_KEY_VERSION, assessment_version: ASSESSMENT_VERSION, source_event_ids: [], technical_incomplete: true, safety_result: null, feedback_debrief: result, nurse_feedback: result, communication_score: null, mdm_score: null, grade: null, feedback_generated_at: new Date().toISOString() },
-          explicitRerun);
+          { feedback_status: 'completed', feedback_error: null, scoring_start_at: null, rubric_version: FEEDBACK_RUBRIC_VERSION, assessment_case_key_version: key.version || CASE_KEY_VERSION, assessment_version: ASSESSMENT_VERSION, source_event_ids: [], technical_incomplete: true, safety_result: null, feedback_debrief: result, nurse_feedback: result, communication_score: null, mdm_score: null, grade: null, feedback_generated_at: new Date().toISOString() });
         if (!incompleteOutcome.committed) return declinedCommit(incompleteOutcome);
         return { runId: incompleteOutcome.run_id, promptVersion: null };
       }

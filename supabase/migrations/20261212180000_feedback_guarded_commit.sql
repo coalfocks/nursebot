@@ -22,8 +22,8 @@
 --     failed        refused when a saved result exists.
 --     pending       (the server marking a run as started, after caller authorization) refused when a saved result exists.
 --   An EXPLICIT write (p_overwrite = true) is only ever requested by generate-feedback after it has verified an
---   admin caller (or the service role) server-side; it may replace a saved result. The no-learner-activity path
---   never passes p_overwrite, so it can never null saved scores.
+--   admin caller (or the service role) server-side. Only a scored rerun may replace a saved result.
+--   Incomplete writes must preserve saved results even if an older caller requests an overwrite.
 --   comments_only merges the new comment fields into the CURRENT debrief (never a stale copy); generate-feedback
 --   only reaches it for a verified admin.
 -- Callers get {committed, reason, run_id}; "committed = false" never means an error.
@@ -95,13 +95,13 @@ begin
 
   if p_mode = 'incomplete' then
     v_reason := p_patch->'feedback_debrief'->>'reason';
-    if not p_overwrite and not v_has_scores and v_reason is not null and cur.feedback_status = 'completed'
+    if not v_has_scores and v_reason is not null and cur.feedback_status = 'completed'
        and cur.technical_incomplete and cur.feedback_debrief->>'reason' = v_reason then
       select id into v_run_id from public.feedback_assessment_runs
        where assignment_id = p_assignment_id order by created_at desc limit 1;
       return jsonb_build_object('committed', false, 'reason', 'already_recorded', 'run_id', v_run_id);
     end if;
-    if v_has_saved and not p_overwrite then
+    if v_has_saved then
       return jsonb_build_object('committed', false, 'reason', 'saved_result_kept', 'run_id', null);
     end if;
   end if;

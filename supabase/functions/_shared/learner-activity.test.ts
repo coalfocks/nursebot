@@ -1,10 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import { CONTROL, OPENER_ONLY } from '../../tests/feedback-harness/fixtures';
 import { buildEvidencePacket, resolveOrderAuthorship } from './althea-evidence-packet';
 import { filterTimelineToScoringWindow } from './assignment-timeline';
 import { manifestEventToEvaluationEntry } from './feedback-manifest';
 import { cutAtCompletion, hasLearnerActivity, instantNs, trustedLearnerNoteEventIds } from './learner-activity';
 import { hasMeaningfulEvidence } from './evaluation-scoring';
+
+// Keep these generated cases alongside the test, independent of the local replay harness.
+const message = (id: string, role: 'assistant' | 'student', second: number) => ({
+  event_id: 'chat:' + id,
+  event_type: role === 'assistant' ? 'nurse_message' : 'student_message',
+  actor: { role }, channel: 'nurse', content: { text: id },
+  links: { assignment_id: 'test-completed' },
+  occurred_at: new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString(),
+});
+const opener = message('opener', 'assistant', 1);
+const OPENER_ONLY = {
+  events: [opener],
+  scoring_boundary: { scoring_start_at: opener.occurred_at, first_page_event_id: opener.event_id },
+};
+const CONTROL = {
+  ...OPENER_ONLY,
+  events: [opener, message('question', 'student', 2), message('response', 'assistant', 3), message('plan', 'student', 4)],
+};
 
 // The same steps generate-feedback runs before the model call.
 const packetFor = (manifest: typeof CONTROL, progressNote = '') => {
@@ -17,20 +34,20 @@ const packetFor = (manifest: typeof CONTROL, progressNote = '') => {
 
 describe('learner activity gate', () => {
   it('Room 210 shape: the opener is a source event but not learner activity', () => {
-    const { scored, packet, progressNote } = packetFor(OPENER_ONLY as never);
-    expect(scored.map((entry) => entry.id)).toEqual(['chat:c529c74d-9246-4751-88e1-894b4b59c6c9']);
+    const { scored, packet, progressNote } = packetFor(OPENER_ONLY);
+    expect(scored.map((entry) => entry.id)).toEqual(['chat:opener']);
     expect(hasMeaningfulEvidence(packet.sourceEventIds)).toBe(true); // why the old guard let it through
     expect(hasLearnerActivity(packet, progressNote)).toBe(false);
   });
 
   it('a normal attempt with learner messages passes', () => {
-    const { packet, progressNote } = packetFor(CONTROL as never);
+    const { packet, progressNote } = packetFor(CONTROL);
     expect(packet.learnerCommunicationEventIds).toHaveLength(2);
     expect(hasLearnerActivity(packet, progressNote)).toBe(true);
   });
 
   it('a progress note alone is learner work', () => {
-    const { packet } = packetFor(OPENER_ONLY as never, 'Assessed confusion; checked glucose.');
+    const { packet } = packetFor(OPENER_ONLY, 'Assessed confusion; checked glucose.');
     expect(hasLearnerActivity(packet, 'Assessed confusion; checked glucose.')).toBe(true);
   });
 
