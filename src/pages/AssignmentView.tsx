@@ -177,11 +177,11 @@ function AttemptView({ assignmentId, ownerId }: { assignmentId: string; ownerId:
   const retryFeedback = async () => {
     if (!assignment || retryingFeedback || checking || assignment.feedback_status !== 'failed') return;
     const saved = savedFeedbackState(assignment);
-    if (saved.review || saved.gradeOnly) return;
+    if (!saved.retryable) return;
     setRetryingFeedback(true);
     clearDeniedRetry(ownerId, assignmentId);
     try {
-      await generateFeedback(assignmentId);
+      await generateFeedback(assignmentId, { ownerId, updatedAt: assignment.updated_at });
     } catch (error) {
       if (mounted.current && isFeedbackDenied(error)) recordDeniedRetry(ownerId, assignment);
     } finally {

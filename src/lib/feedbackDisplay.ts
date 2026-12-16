@@ -89,6 +89,7 @@ type SavedFeedback = UngradedSource & {
   clinical_reasoning_score?: unknown;
   feedback_status?: unknown;
   grade?: unknown;
+  nurse_feedback?: unknown;
 };
 
 export function savedFeedbackState(row: SavedFeedback) {
@@ -99,5 +100,10 @@ export function savedFeedbackState(row: SavedFeedback) {
     && Object.keys(debrief).length > 0;
   const ungraded = !scored && row.feedback_status === 'completed' ? ungradedExplanation(row) : null;
   const review = scored || !!ungraded || (row.feedback_status === 'completed' && detailed);
-  return { scored, ungraded, review, gradeOnly: !review && row.grade != null };
+  // A later failed status can coexist with an older saved assessment. Even a
+  // legacy record without displayable scores must be preserved on retry.
+  const retryable = row.feedback_status === 'failed' && row.technical_incomplete !== true
+    && row.grade == null && row.communication_score == null && row.mdm_score == null
+    && row.clinical_reasoning_score == null && debrief == null && row.nurse_feedback == null;
+  return { scored, ungraded, review, gradeOnly: !review && row.grade != null, retryable };
 }

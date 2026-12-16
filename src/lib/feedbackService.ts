@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { savedFeedbackState } from './feedbackDisplay';
 import { isFeedbackEligibleStatus } from './feedbackEligibility';
 
 export interface FeedbackResponse {
@@ -83,17 +84,36 @@ async function readOwnStatus(assignmentId: string): Promise<OwnStatus> {
   }
 }
 
-export async function generateFeedback(assignmentId: string): Promise<void> {
-  try {
-    const { data: assignment, error: assignmentError } = await supabase
-      .from('student_room_assignments')
-      .select('status')
-      .eq('id', assignmentId)
-      .maybeSingle();
+type LearnerRetry = { ownerId: string; updatedAt: string | null };
 
-    if (assignmentError) throw assignmentError;
-    if (!assignment || !isFeedbackEligibleStatus(assignment.status)) {
-      throw new Error('Cannot generate feedback until the assignment is completed');
+export async function generateFeedback(assignmentId: string, retry?: LearnerRetry): Promise<void> {
+  try {
+    if (retry) {
+      // A second tab or a delayed completion may have saved the review while the
+      // learner was looking at the error. Re-read the same failed attempt before
+      // requesting generation. The service still owns authorization and commit.
+      const { data: session } = await supabase.auth.getSession();
+      if (!retry.ownerId || session?.session?.user?.id !== retry.ownerId) return;
+      const { data, error } = await supabase.from('student_room_assignments')
+        .select('*')
+        .eq('id', assignmentId)
+        .eq('student_id', retry.ownerId)
+        .eq('status', 'completed')
+        .maybeSingle();
+      if (error) throw error;
+      if (!data || data.id !== assignmentId || data.student_id !== retry.ownerId
+        || data.status !== 'completed' || data.updated_at !== retry.updatedAt
+        || !savedFeedbackState(data).retryable) return;
+    } else {
+      const { data: assignment, error } = await supabase
+        .from('student_room_assignments')
+        .select('status')
+        .eq('id', assignmentId)
+        .maybeSingle();
+      if (error) throw error;
+      if (!assignment || !isFeedbackEligibleStatus(assignment.status)) {
+        throw new Error('Cannot generate feedback until the assignment is completed');
+      }
     }
 
     // No status writes from the browser. The function authorizes the caller first, then writes pending / failed / the result.

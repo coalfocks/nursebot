@@ -63,6 +63,16 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, onCheckFeedback, 
   // If we have feedback data, show it (even if status says failed)
   if (!saved.review && !saved.gradeOnly) {
     // No feedback data yet - show error if failed
+    if (assignment.feedback_status === 'failed' && !saved.retryable) {
+      return <section className="space-y-3 rounded-lg bg-white p-6 shadow">
+        <h2 className="font-semibold">Saved feedback</h2>
+        <p className="text-sm text-gray-700">This attempt has an earlier record. The full review is unavailable.</p>
+        {!readError && onCheckFeedback && <button type="button" onClick={onCheckFeedback} disabled={checking}
+          className="rounded border border-blue-300 px-3 py-2 text-sm text-blue-700 print:hidden">
+          {checking ? 'Checking…' : 'Check saved feedback'}
+        </button>}
+      </section>;
+    }
     if (assignment.feedback_status === 'failed') {
       return (
         <div className="bg-white shadow rounded-lg p-6" data-feedback-state={retryDenied ? 'retry-denied' : 'failed'}>

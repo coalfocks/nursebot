@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-type Row = { status: string; student_id: string; feedback_status: string | null; communication_score: number | null; mdm_score: number | null; grade: number | null };
+type Row = { id?: string; updated_at?: string; clinical_reasoning_score?: number; feedback_debrief?: unknown; nurse_feedback?: unknown; status: string; student_id: string; feedback_status: string | null; communication_score: number | null; mdm_score: number | null; grade: number | null };
 
 const state = vi.hoisted(() => ({
   row: null as unknown as Row,
@@ -174,5 +174,43 @@ describe('after a lost response (no HTTP response at all)', () => {
     state.row = row({ feedback_status: 'pending' });
     state.invoke = async () => httpError('Evaluation scoring timed out', 500);
     await expect(generateFeedback('a')).rejects.toThrow('timed out');
+  });
+});
+
+describe('learner retry after the failed case has been on screen', () => {
+  const retry = { ownerId: 'learner-1', updatedAt: '2026-12-15T00:00:00Z' };
+  const failed = { id: 'a', updated_at: retry.updatedAt };
+  it.each([
+    { feedback_status: 'processing' }, { feedback_status: 'completed' }, { communication_score: 0 },
+    { clinical_reasoning_score: 0 }, { mdm_score: 0 }, { grade: 0 }, { feedback_debrief: { strengths: ['Recorded.'] } },
+    { nurse_feedback: { summary: 'Saved' } }, { updated_at: '2026-12-15T00:01:00Z' },
+    { student_id: 'learner-2' }, { id: 'different' },
+  ])('does not submit over a changed or saved result %j', async patch => {
+    state.row = row({ ...failed, ...patch });
+    const invoke = vi.fn(async () => ok());
+    state.invoke = invoke;
+    await generateFeedback('a', retry).catch(() => undefined);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(state.writes).toBe(0);
+  });
+
+  it('does not submit for an account that signed out or switched', async () => {
+    state.row = row(failed);
+    state.userId = 'learner-2';
+    const invoke = vi.fn(async () => ok());
+    state.invoke = invoke;
+    await generateFeedback('a', retry).catch(() => undefined);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(state.writes).toBe(0);
+  });
+
+  it('allows the unchanged owner to retry a genuinely empty failure', async () => {
+    state.row = row(failed);
+    const invoke = vi.fn(async () => ok());
+    state.invoke = invoke;
+    await generateFeedback('a', retry);
+    expect(state.reads[0].filters).toContainEqual(['student_id', 'learner-1']);
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(state.writes).toBe(0);
   });
 });

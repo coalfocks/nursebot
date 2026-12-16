@@ -163,6 +163,7 @@ export function ChatInterface(props: ChatInterfaceProps) {
 function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, assignmentStatus, onOpenConsult, onPatientLoaded }: ChatInterfaceProps) {
   const navigate = useNavigate();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [nurseHistory, setNurseHistory] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [input, setInput] = useState('');
   const [nurseReplyError, setNurseReplyError] = useState<{ assignmentId: string; message: string } | null>(null);
   const [retryNurseTurn, setRetryNurseTurn] = useState<{ assignmentId: string; message: string; saved: boolean; studentMessageId?: string } | null>(null);
@@ -317,17 +318,18 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
   const fetchMessages = useCallback(async () => {
     if (!assignmentId) return;
 
+    setNurseHistory('loading');
     try {
-      console.log('Fetching messages');
-      const { data, error } = await supabase
-        .from('chat_messages')
-        .select('*')
-        .eq('assignment_id', assignmentId)
-        .order('created_at', { ascending: true });
-
-      if (error) throw error;
-      
-      if (data && data.length > 0) {
+      const { data, error } = await withTimeout(
+        supabase.from('chat_messages')
+          .select('*')
+          .eq('assignment_id', assignmentId)
+          .order('created_at', { ascending: true }),
+        'Nurse conversation',
+      );
+      if (error || !data) throw error ?? new Error('Missing nurse conversation');
+      setNurseHistory('ready');
+      if (data.length > 0) {
         console.log(`Found ${data.length} messages`);
         setMessages(data);
         messagesRef.current = data;
@@ -343,6 +345,7 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
         messagesRef.current = [];
       }
     } catch (error) {
+      setNurseHistory('failed');
       console.error('Error fetching messages:', error);
     }
   }, [assignmentId]);
@@ -1042,9 +1045,19 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[hsl(var(--background))] px-3 py-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[hsl(var(--ring))] sm:px-5 sm:py-5"
       >
         <div className="mx-auto max-w-4xl">
-          {timelineEntries.filter(e => e.kind === 'message').length === 0 && !isLoading && (
+          {reviewing && nurseHistory === 'failed' && (
+            <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+              Couldn’t load the saved nurse conversation.
+              <button type="button" className="ml-2 font-semibold underline" onClick={() => void fetchMessages()}>
+                Reload nurse conversation
+              </button>
+            </div>
+          )}
+          {(!reviewing || nurseHistory !== 'failed') && !timelineEntries.some(entry => entry.kind === 'message') && !isLoading && (
             <div className="rounded-xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
-              Chat messages will appear here.
+              {!reviewing ? 'Chat messages will appear here.' : nurseHistory === 'loading'
+                ? <span role="status">Loading nurse conversation…</span>
+                : 'No nurse messages were recorded for this attempt.'}
             </div>
           )}
 

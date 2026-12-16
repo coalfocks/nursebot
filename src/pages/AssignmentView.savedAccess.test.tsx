@@ -216,3 +216,13 @@ it('rejects a room that does not belong to the selected attempt', async () => {
   expect(screen.queryByText('Chat first')).toBeNull();
   expect(db.write).not.toHaveBeenCalled();
 });
+
+it.each([{ nurse_feedback: {summary: 'Saved'} }, { feedback_debrief: {strengths:['Saved comment']} }])(
+  'protects existing feedback when a later status says failed', async saved => {
+    db.read.mockResolvedValueOnce(response('first', {feedback_status:'failed', ...saved}));
+    await open();
+    expect(screen.queryByRole('button', {name:/retry feedback generation/i})).toBeNull();
+    expect(screen.getByRole('button', {name:'Check saved feedback'})).toBeTruthy();
+    expect(db.generate).not.toHaveBeenCalled();
+  },
+);

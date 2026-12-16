@@ -7,6 +7,8 @@ const { writes, dbState, invoke } = vi.hoisted(() => ({
   dbState: {
     status: 'in_progress',
     empty: false,
+    nurseRead: 'ready',
+    nurseReads: 0,
     noPatient: false,
     transcriptReads: 0,
     configReads: 0,
@@ -44,6 +46,11 @@ vi.mock('../lib/supabase', () => {
     api.single = () => { single = true; return api; };
     api.maybeSingle = api.single;
     api.then = (resolve: (value: unknown) => void) => {
+      if (table === 'chat_messages') {
+        dbState.nurseReads++;
+        if (dbState.nurseRead === 'error') return resolve({ data: null, error: { code: 'offline' } });
+        if (dbState.nurseRead === 'timeout') return;
+      }
       if (table === 'rooms') dbState.configReads++;
       if (table === 'patient_chat_messages') {
         dbState.transcriptReads++;
@@ -103,6 +110,8 @@ const renderChat = (props: Partial<React.ComponentProps<typeof ChatInterface>> =
 
 beforeEach(() => {
   dbState.empty = false;
+  dbState.nurseRead = 'ready';
+  dbState.nurseReads = 0;
   dbState.noPatient = false;
   dbState.transcriptReads = 0;
   dbState.configReads = 0;
@@ -124,6 +133,7 @@ describe('ChatInterface workspace layout', () => {
       renderChat({ assignmentStatus: status });
       await act(async () => { await vi.advanceTimersByTimeAsync(800); });
       expect(invoke).toHaveBeenCalledTimes(status === 'completed' ? 0 : 1);
+      if (status === 'completed') expect(screen.getByText('No nurse messages were recorded for this attempt.')).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }
@@ -400,4 +410,26 @@ it.each([true, false])('preserves both 402 speakers when an old chart is detache
   expect(screen.queryByRole('button', {name:'Send bedside question'})).toBeNull();
   expect(writes).toEqual([]);
   expect(invoke).not.toHaveBeenCalled();
+});
+
+it.each(['error', 'timeout'])('reloads only saved nurse messages after a completed-case %s', async mode => {
+  vi.useFakeTimers();
+  try {
+    dbState.status = 'completed';
+    dbState.nurseRead = mode;
+    renderChat({ assignmentStatus: 'completed' });
+    expect(screen.getByText('Loading nurse conversation…')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(21000); });
+    expect(screen.queryByText(/No nurse messages/)).toBeNull();
+    const configReads = dbState.configReads;
+    dbState.nurseRead = 'ready';
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reload nurse conversation' })); });
+    expect(screen.getByText('What are the vitals?')).toBeTruthy();
+    expect(dbState.nurseReads).toBe(2);
+    expect(dbState.configReads).toBe(configReads);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(writes).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
