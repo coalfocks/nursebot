@@ -31,6 +31,7 @@ vi.mock('../lib/labCatalog', () => ({ instantLabs: [], pendingLabs: [] }));
 import { openingLabSetsFromChart, projectOpeningLabHistory } from '../lib/openingLabHistory';
 import { buildLabDisplayColumns, buildLabTrends } from '../lib/labDisplayTime';
 import { LabResults } from './LabResults';
+import { supabase } from '../../../lib/supabase';
 
 const patient: Patient = {
   id: 'patient-1',
@@ -421,4 +422,124 @@ it.each([true,false])('distinguishes seven additional room results from typed he
     expect(/Collected/.test(cells[3].textContent??'')).toBe(linked);
     if(name==='Glucose')expect(cells[4]).toHaveTextContent(/104.*Collected.*Resulted/);
   }
+});
+
+// Super Admin authoring is separate from attempt review, including a preview as learner.
+describe('lab source boundaries', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    auth.superAdmin = true;
+    api.getRoomContext.mockResolvedValue({ data: null, error: null });
+    api.getOpeningLabHistory.mockResolvedValue(null);
+    api.listLabResults.mockResolvedValue(chart());
+  });
+
+  it.each([{ assignmentId: 'attempt-a' }, { studentView: true }, { assignmentId: 'attempt-a', studentView: true }])(
+    'keeps all lab authoring off review surfaces %o', async props => {
+      render(<LabResults patient={{ ...patient, roomId: 55 }} {...props} />);
+      await screen.findByText('WBC');
+      expect(screen.getByText('Potassium')).toBeVisible();
+      expect(screen.queryByRole('textbox', { name: /Lab set .* time/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Edit|Delete|Add Manual Lab|Add lab set/i })).toBeNull();
+      expect(screen.queryByText(/Review lab sources/)).toBeNull();
+    },
+  );
+
+  it('keeps orders, earlier stages and unresolved rows separate when preparing a new opening chart', async () => {
+    const sources = [
+      lab('before', 'Example opening', 1, { baselineRelativeOffsetHours: 8 }),
+      lab('earlier', 'Previous stage', 2, { overrideScope: 'room', roomId: 54 }),
+      lab('here', 'Current stage', 3, { overrideScope: 'room', roomId: 55 }),
+      lab('ordered', 'Ordered sample', 4, { overrideScope: 'room', roomId: 55, sourceOrderId: 'runtime' }),
+      lab('stale', 'Order with old label', 5, { sourceOrderId: 'runtime' }),
+      lab('uncertain', 'Not resulted', 0, { status: 'Pending' }),
+    ];
+    api.listLabResults.mockResolvedValue(sources);
+    render(<LabResults patient={{...patient, roomId: 55}} />);
+    await screen.findByText('Example opening');
+    for (const value of ['2 u', '4 u', '5 u']) {
+      expect(within(cellFor(value)).queryByRole('button', {name:'Delete'})).toBeNull();
+    }
+    expect(within(cellFor('3 u')).getByRole('button', {name:'Edit'})).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name:'Edit opening lab sets' }));
+    expect(await screen.findByDisplayValue('Example opening')).toBeVisible();
+    expect(screen.queryByDisplayValue('Ordered sample')).toBeNull();
+    expect(screen.queryByDisplayValue('Order with old label')).toBeNull();
+    const summary = screen.getByText(/Review lab sources/);
+    fireEvent.click(summary);
+    const details = within(summary.closest('details')!);
+    expect(details.getByText(/1 opening result/)).toHaveTextContent('5 separate results');
+    expect(details.getByText(/Previous stage/)).toHaveTextContent('Linked room');
+    expect(details.getByText(/Current stage/)).toHaveTextContent('Current room');
+    expect(details.getByText(/Order with old label/)).toHaveTextContent('Order result');
+    expect(details.getByText(/Not resulted/)).toHaveTextContent('Pending');
+    expect(api.saveOpeningLabHistory).not.toHaveBeenCalled();
+  });
+
+  it('does not copy a result tied to an order or an attempt into an opening set even with an old baseline label', () => {
+    const labs = [
+      lab('prior','Previous value',42,{}),
+      lab('order','Ordered',43,{sourceOrderId:'order-a'}),
+      lab('attempt','Attempt',44,{assignmentId:'attempt-a'}),
+    ];
+    expect(openingLabSetsFromChart(labs).flatMap(set=>set.results.map(row=>row.id))).toEqual(['prior']);
+    const grid=buildLabDisplayColumns(labs);
+    expect(grid.columns.filter(column=>column.isBaseline).flatMap(column=>column.labs.map(row=>row.id))).toEqual(['prior']);
+    expect(grid.keyByLabId.size).toBe(3);
+    const frozen = { ...labs[2], baselineSetId: 'saved-set' };
+    expect(buildLabDisplayColumns([frozen]).columns[0].isBaseline).toBe(true);
+    expect(openingLabSetsFromChart([frozen])).toEqual([]);
+  });
+
+  it('does not carry manual entry to a different chart', async () => {
+    const view=render(<LabResults patient={patient} />);
+    fireEvent.click(await screen.findByRole('button',{name:'Add Manual Lab'}));
+    const name=screen.getByPlaceholderText('e.g., Hemoglobin');
+    fireEvent.change(name,{target:{value:'For chart A'}});
+    view.rerender(<LabResults patient={{ ...patient, id:'patient-b' }} />);
+    fireEvent.click(await screen.findByRole('button',{name:'Add Manual Lab'}));
+    expect(screen.getByPlaceholderText('e.g., Hemoglobin')).toHaveValue('');
+  });
+});
+
+describe('lab edit confirmation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    auth.superAdmin = true;
+    api.getRoomContext.mockResolvedValue({data:null, error:null});
+    api.listLabResults.mockResolvedValue([lab('saved', 'Saved reading', 8, {recordVersion:7})]);
+  });
+
+  it('leaves the original row visible on a zero-row delete and checks the exact source before removing it', async () => {
+    const result = vi.fn().mockResolvedValueOnce({ data: null, error: null })
+      .mockResolvedValueOnce({ data: { id: 'saved', deleted_at:'2026-12-01T00:00:00Z' }, error: null });
+    const query = { update: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(),
+      is: vi.fn().mockReturnThis(), select: vi.fn().mockReturnThis(), maybeSingle: result };
+    vi.mocked(supabase.from).mockReturnValue(query as unknown as ReturnType<typeof supabase.from>);
+    render(<LabResults patient={patient} />);
+    fireEvent.click(await screen.findByRole('button', {name:'Delete'}));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not confirm');
+    expect(screen.getByText('Saved reading')).toBeVisible();
+    expect(query.eq).toHaveBeenCalledWith('patient_id',patient.id);
+    expect(query.eq).toHaveBeenCalledWith('record_version',7);
+    for (const key of ['source_order_id','room_id','assignment_id','deleted_at']) expect(query.is).toHaveBeenCalledWith(key,null);
+    fireEvent.click(screen.getByRole('button',{name:'Delete'}));
+    await waitFor(() => expect(screen.queryByText('Saved reading')).toBeNull());
+    expect(result).toHaveBeenCalledTimes(2);
+  });
+
+  it('discards a late generated panel when the user moves to another room on the same chart', async () => {
+    let finish!: () => void;
+    vi.mocked(supabase.functions.invoke).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({data:{labs:[]},error:null});
+    }));
+    const view = render(<LabResults patient={{...patient, roomId:31}} />);
+    fireEvent.change(await screen.findByPlaceholderText('Start typing a lab name'),{target:{value:'CBC'}});
+    fireEvent.click(screen.getByRole('button',{name:'Add lab set'}));
+    await waitFor(()=>expect(supabase.functions.invoke).toHaveBeenCalledTimes(1));
+    view.rerender(<LabResults patient={{...patient,roomId:32}} />);
+    await act(async()=>finish());
+    expect(await screen.findByPlaceholderText('Start typing a lab name')).toHaveValue('');
+    expect(api.addLabResults).not.toHaveBeenCalled();
+  });
 });

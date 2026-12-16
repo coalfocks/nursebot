@@ -145,7 +145,8 @@ describe('case history and study timing', () => {
     expect(cell('4.6 u').queryByText(/Collected|Resulted|2026|Unknown/)).toBeNull();
     expect(cell('5.9 u').getByText(/Collected/)).toBeVisible();
     expect(headers.join(' ')).not.toContain('Baseline');
-    if (!studentView) expect(screen.getAllByRole('textbox',{name:/Lab set [0-9]+ time/})).toHaveLength(1);
+    // Both views are reviewing an attempt. The standalone authoring chart above remains editable.
+    expect(screen.queryAllByRole('textbox',{name:/Lab set [0-9]+ time/})).toHaveLength(0);
   });
   it('keeps untimed room data separate when two stages use the same legacy date', async()=>{
     auth.superAdmin=false;

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
 import { Button } from './ui/Button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/Tabs';
@@ -40,7 +40,14 @@ interface LabResultsProps {
   studentView?: boolean;
 }
 
-export function LabResults({ patient, assignmentId, refreshToken, isSandbox, sandboxLabs, onSandboxLabsChange, studentView = false }: LabResultsProps) {
+export function LabResults(props: LabResultsProps) {
+  const { profile } = useAuthStore();
+  const key = JSON.stringify([profile?.id, profile?.role, props.patient.id, props.patient.roomId,
+    props.assignmentId, props.studentView, props.isSandbox]);
+  return <LabChart key={key} {...props} />;
+}
+
+function LabChart({ patient, assignmentId, refreshToken, isSandbox, sandboxLabs, onSandboxLabsChange, studentView = false }: LabResultsProps) {
   const [persistedLabs, setLabResults] = useState<LabResult[]>(sandboxLabs ?? []);
   const [admissionLabs, setAdmissionLabs] = useState<LabResult[]>([]);
   const [isLoadingAdmissionLabs, setIsLoadingAdmissionLabs] = useState(Boolean(patient.roomId && !isSandbox));
@@ -58,11 +65,20 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
   const [selectedTrendKey, setSelectedTrendKey] = useState('');
   const [labSaveError, setLabSaveError] = useState<string | null>(null);
   const { profile } = useAuthStore();
-  const canAuthor = isSuperAdmin(profile);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const canAuthor = isSuperAdmin(profile) && !studentView && !assignmentId && !patient.assignmentId;
   const incompleteLabRead = labLoadFailed || (admissionLoadFailed && !hasOpeningHistory);
   const [openingHistoryEditor, setOpeningHistoryEditor] = useState(false);
-  const canEditLoadedResults = canAuthor && !openingHistoryEditor && !isLoadingLabs && !isLoadingAdmissionLabs && !incompleteLabRead;
+  const [deletingLab, setDeletingLab] = useState(false);
+  const canEditLoadedResults = !deletingLab && canAuthor && !openingHistoryEditor && !isLoadingLabs && !isLoadingAdmissionLabs && !incompleteLabRead;
   const canEditSharedBaseline = canEditLoadedResults && !hasOpeningHistory;
+  const canCorrect = (lab: LabResult) => canEditLoadedResults && !lab.openingLab && !isSandbox
+    && !lab.assignmentId && !lab.sourceOrderId && lab.patientId === patient.id && persistedLabIds.has(lab.id)
+    && (lab.roomId == null ? isBaselineLab(lab) : lab.overrideScope === 'room' && lab.roomId === patient.roomId);
   const forceBaseline = canAuthor;
   const [openingHistorySaved, setOpeningHistorySaved] = useState(false);
   const [aiLabName, setAiLabName] = useState('');
@@ -197,7 +213,8 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
                 ...lab,
                 id: lab.id ?? `admission-${data.id}-${idx}`,
                 patientId: patient.id,
-                assignmentId: assignmentId ?? null,
+                // These are chart context entries, never results of an attempt order.
+                assignmentId: null,
                 roomId: patient.roomId ?? null,
                 overrideScope: 'baseline' as const,
                 baselineSetId: lab.baselineSetId ?? `admission:${data.id}`,
@@ -297,7 +314,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
 
   const saveBaselineOffset = async (set: BaselineLabSet) => {
     const draft = baselineOffsetDrafts[set.setKey];
-    if (draft === undefined) return;
+    if (!canEditSharedBaseline || draft === undefined) return;
     const parsed = parseBaselineOffsetInput(draft);
     if (!parsed.ok) {
       setBaselineOffsetErrors((current) => ({ ...current, [set.setKey]: parsed.error }));
@@ -361,6 +378,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
         emrApi.listOrders(patient.id, assignmentId, patient.roomId ?? null),
       ]);
 
+      if (!mounted.current) return;
       const tests = resolveLabTemplates(orderName);
       const requestedTests = tests.length ? tests : resolveLabTemplates('default');
 
@@ -409,6 +427,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
         },
       });
 
+      if (!mounted.current) return;
       if (aiResponse.error) {
         throw aiResponse.error;
       }
@@ -441,6 +460,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
               vitals,
             });
 
+      if (!mounted.current) return;
       const runTimestamp = new Date().toISOString();
       const generatedRows: LabResult[] = generatedLabs.map((lab, index) => ({
         id: (lab as { id?: string }).id ?? `lab-${Date.now()}-${index}`,
@@ -459,7 +479,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
         orderedBy: patient.attendingPhysician ?? 'Attending',
       }));
       const labsWithAssignment = target ? await target.stamp(generatedRows) : generatedRows;
-      if (!labsWithAssignment) return;
+      if (!mounted.current || !labsWithAssignment) return;
       if (isSandbox) {
         setLabResults((prev) => {
           const updated = [...labsWithAssignment, ...prev];
@@ -659,7 +679,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
   };
 
   const saveLabEdit = async () => {
-    if (!editingLab || isSandbox || !canEditLoadedResults || editingLab.openingLab) return;
+    if (!editingLab || !canCorrect(editingLab)) return;
     setIsSavingLabEdit(true);
     setLabSaveError(null);
     try {
@@ -694,19 +714,33 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
     }
   };
 
-  const handleDeleteLab = async (labId: string) => {
-    if (!canEditLoadedResults) return;
-    const deletedLab = persistedLabs.find((lab) => lab.id === labId);
+  const handleDeleteLab = async (lab: LabResult) => {
+    if (!canCorrect(lab) || isSavingLabEdit || editingLab || isGenerating || savingBaselineSet) return;
+    if (lab.recordVersion == null) {
+      setLabSaveError('Refresh this chart to verify the saved version before deleting.');
+      return;
+    }
+
     setLabSaveError(null);
-    if (!deletedLab || deletedLab.openingLab) return;
-    setLabResults((prev) => prev.filter((lab) => lab.id !== labId));
-    if (!isSandbox) {
-      const { error } = await supabase.from('lab_results').update({ deleted_at: new Date().toISOString() }).eq('id', labId);
-      if (error) {
-        console.error('Failed to delete lab', error);
-        setLabResults((prev) => [deletedLab, ...prev]);
-        setLabSaveError(`Could not delete lab: ${error.message}`);
+    setDeletingLab(true);
+    const unconfirmed = 'Could not confirm deletion. Refresh this chart before trying again.';
+    try {
+      let query = supabase.from('lab_results')
+        .update({ deleted_at: new Date().toISOString() })
+        .eq('id', lab.id).eq('patient_id', patient.id).eq('record_version', lab.recordVersion)
+        .is('assignment_id', null).is('source_order_id', null).is('deleted_at', null);
+      query = lab.roomId == null ? query.is('room_id', null) : query.eq('room_id', lab.roomId);
+      const { data, error } = await query.select('id,deleted_at').maybeSingle();
+      if (!mounted.current) return;
+      if (error || data?.id !== lab.id || !data.deleted_at) {
+        setLabSaveError(unconfirmed);
+        return;
       }
+      setLabResults(rows => rows.filter(row => row.id !== lab.id || row.recordVersion !== lab.recordVersion));
+    } catch {
+      if (mounted.current) setLabSaveError(unconfirmed);
+    } finally {
+      if (mounted.current) setDeletingLab(false);
     }
   };
 
@@ -772,7 +806,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
       )}
       {canAuthor && !assignmentId && !isSandbox && patient.roomId && (
         <div className="space-y-3">
-          <Button variant="outline" disabled={isLoadingLabs || isLoadingAdmissionLabs || incompleteLabRead || openingHistoryEditor || isGenerating || Boolean(editingLab) || showManualLabModal}
+          <Button variant="outline" disabled={deletingLab || isLoadingLabs || isLoadingAdmissionLabs || incompleteLabRead || openingHistoryEditor || isGenerating || Boolean(editingLab) || showManualLabModal}
             onClick={() => { setOpeningHistorySaved(false); setOpeningHistoryEditor(true); }}>
             Edit opening lab sets
           </Button>
@@ -972,7 +1006,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
                                             {lab.resultTime && ` • Resulted ${formatRuntimeLabTime(lab.resultTime)}`}
                                           </div>
                                         )}
-                                        {canEditLoadedResults && !lab.openingLab && persistedLabIds.has(lab.id) && (
+                                        {canCorrect(lab) && (
                                           <div className="flex items-center gap-2 text-xs text-muted-foreground">
                                             <button
                                               type="button"
@@ -986,7 +1020,8 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
                                             <button
                                               type="button"
                                               className="inline-flex items-center gap-1 text-red-600 hover:text-red-800"
-                                              onClick={() => void handleDeleteLab(lab.id)}
+                                              disabled={isSavingLabEdit || Boolean(editingLab) || isGenerating || Boolean(savingBaselineSet)}
+                                              onClick={() => void handleDeleteLab(lab)}
                                               title="Delete lab"
                                             >
                                               <Trash2 className="h-3 w-3" />
@@ -1221,7 +1256,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
                     orderedBy: patient.attendingPhysician ?? 'Manual Entry',
                   };
                   const stamped = target ? await target.stamp([draftLab]) : [draftLab];
-                  if (!stamped) return;
+                  if (!mounted.current || !stamped) return;
                   const [newLab] = stamped;
 
                   if (isSandbox) {

@@ -17,10 +17,13 @@ import { formatPriorOffsetHours } from './studentDisplayTime';
 
 export const MAX_BASELINE_OFFSET_HOURS = 720;
 
-export const isBaselineLab = (lab: Pick<LabResult, 'overrideScope'>) => (lab.overrideScope ?? 'baseline') === 'baseline';
+// A frozen baseline set may be attached to an attempt. A concrete order always
+// stays in the results timeline, even if it inherited a legacy baseline default.
+type TimingIdentity = Pick<LabResult, 'overrideScope' | 'roomId' | 'assignmentId' | 'sourceOrderId' | 'baselineSetId'>;
+export const isBaselineLab = (lab: TimingIdentity) =>
+  !lab.sourceOrderId && (lab.overrideScope ?? 'baseline') === 'baseline'
+    && (!lab.assignmentId || Boolean(lab.baselineSetId));
 
-/** Labs ordered during the simulation keep their own collection/result timing. */
-type TimingIdentity = Pick<LabResult, 'overrideScope' | 'roomId' | 'assignmentId' | 'sourceOrderId'>;
 export const isRoomHistory = (lab: TimingIdentity) =>
   lab.overrideScope === 'room' && lab.roomId != null && !lab.assignmentId && !lab.sourceOrderId;
 

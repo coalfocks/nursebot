@@ -3,7 +3,7 @@ import { Button } from './ui/Button';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
 import { emrApi } from '../lib/api';
 import { formatOffsetDraft, parseBaselineOffsetInput } from '../lib/labSets';
-import { openingLabSetsFromChart, type OpeningLabHistory, type OpeningLabReading, type OpeningLabSet } from '../lib/openingLabHistory';
+import { openingLabSetsFromChart, separateLabSource, type OpeningLabHistory, type OpeningLabReading, type OpeningLabSet } from '../lib/openingLabHistory';
 import type { LabResult } from '../lib/types';
 
 type DraftSet = Omit<OpeningLabSet, 'hoursPrior'> & { time: string };
@@ -40,6 +40,11 @@ export function OpeningLabSetsEditor({ roomId, roomLabel, patientId, currentLabs
   const [error, setError] = useState('');
   const [isPublishing, setIsPublishing] = useState(false);
   const currentRequest = useRef(0);
+  const separate = capturedChart.flatMap(lab => {
+    const source = separateLabSource(lab, roomId);
+    return source ? [{ lab, source }] : [];
+  });
+  const included = draft?.sets.reduce((total, set) => total + set.results.filter(row => row.testName.trim() && row.value.trim()).length, 0) ?? 0;
 
   useEffect(() => {
     let current = true;
@@ -126,6 +131,21 @@ export function OpeningLabSetsEditor({ roomId, roomLabel, patientId, currentLabs
         <p className="text-sm text-muted-foreground">
           These sets become the baseline lab columns for new attempts in this room. List case-labelled sets from oldest to newest.
         </p>
+        {draft && separate.length > 0 && (
+          <details className="mt-2 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm">
+            <summary className="cursor-pointer font-medium text-slate-800">
+              Review lab sources · {included} opening result{included === 1 ? '' : 's'} · {separate.length} separate result{separate.length === 1 ? '' : 's'}
+            </summary>
+            <p className="mt-2 text-slate-600">These results stay outside the opening sets. Publishing leaves their source records unchanged.</p>
+            <ul className="mt-2 max-h-64 divide-y divide-slate-200 overflow-auto" aria-label="Separate lab results">
+              {separate.map(({lab, source}) => (
+                <li key={lab.id} className="break-words py-2">
+                  {lab.testName} · {source}{lab.status !== 'Pending' && lab.value !== '' ? ' · ' + (lab.reportedValue ?? lab.value) + (lab.unit ? ' ' + lab.unit : '') : ''}
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
       </CardHeader>
       <CardContent>
         {!draft && !error && <p role="status">Loading lab sets…</p>}

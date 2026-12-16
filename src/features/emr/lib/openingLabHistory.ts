@@ -1,4 +1,4 @@
-import { groupBaselineLabSets } from './labSets';
+import { groupBaselineLabSets, isBaselineLab } from './labSets';
 import type { LabResult } from './types';
 
 export type OpeningLabReading = {
@@ -48,8 +48,19 @@ export function readOpeningLabHistory(value: unknown, patientId: string): Openin
   return { revision: history.revision, patientId, sets: history.sets };
 }
 
+export function separateLabSource(lab: LabResult, roomId?: number): string | null {
+  if (lab.assignmentId || lab.overrideScope === 'assignment') return 'Attempt result';
+  if (lab.sourceOrderId) return 'Order result';
+  if (!isBaselineLab(lab)) {
+    if (lab.roomId == null) return 'Unverified room';
+    return lab.roomId === roomId ? 'Current room' : 'Linked room';
+  }
+  if (lab.status === 'Pending') return 'Pending';
+  return null;
+}
+
 export function openingLabSetsFromChart(labs: LabResult[]): OpeningLabSet[] {
-  return groupBaselineLabSets(labs.filter((lab) => lab.status !== 'Pending')).map((set) => ({
+  return groupBaselineLabSets(labs.filter((lab) => !separateLabSource(lab))).map((set) => ({
     id: set.setId ?? crypto.randomUUID(),
     hoursPrior: set.offsetHours,
     timeLabel: set.labs[0]?.baselineTimeLabel,
