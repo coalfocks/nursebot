@@ -11,6 +11,11 @@ export type AssignmentCreateRow = {
   case_key_version: string;
 };
 
+export type PendingAssignmentCreate = {
+  requestId: string;
+  assignments: Omit<AssignmentCreateRow, 'case_key_version'>[];
+};
+
 export type AssignmentMaterializationRpcArgs = {
   p_request_id: string;
   p_assignment_id: string;
@@ -58,10 +63,10 @@ export const testUserAssignmentRpcArgs = (assignment: AssignmentCreateRow) => ({
   p_window_end: assignment.window_end,
 });
 
-export function getMissingAssignmentRows(
-  assignments: AssignmentCreateRow[],
+export function getMissingAssignmentRows<T extends { id: string }>(
+  assignments: T[],
   existingIds: ReadonlySet<string>,
-): AssignmentCreateRow[] {
+): T[] {
   return assignments.filter((assignment) => !existingIds.has(assignment.id));
 }
 

@@ -12,21 +12,20 @@ const ASSIGNMENT_LIST_SELECT = `
       id,
       room_number,
       specialty_id,
+      specialty_ids,
       difficulty_level,
       school_id
     )
   `;
 
+interface AssignmentListQuery extends PromiseLike<{ data: unknown; error: unknown; count: number | null }> {
+  eq(column: string, value: string | boolean): AssignmentListQuery;
+  range(start: number, end: number): AssignmentListQuery;
+  order(column: string, options: { ascending: boolean }): AssignmentListQuery;
+}
 type AssignmentQueryClient = {
-  from: (table: string) => {
-    select: (columns: string) => {
-      order: (column: string, options: { ascending: boolean }) => {
-        eq: (column: string, value: string | boolean) => unknown;
-        then: PromiseLike<unknown>['then'];
-      };
-      eq: (column: string, value: string | boolean) => unknown;
-      then: PromiseLike<unknown>['then'];
-    };
+  from(table: 'student_room_assignments'): {
+    select(columns: typeof ASSIGNMENT_LIST_SELECT, options: { count: 'exact' }): AssignmentListQuery;
   };
 };
 
@@ -40,12 +39,13 @@ export function buildAssignmentListQuery(
 ) {
   let query = client
     .from('student_room_assignments')
-    .select(ASSIGNMENT_LIST_SELECT)
+    .select(ASSIGNMENT_LIST_SELECT, { count: 'exact' })
     .eq('is_sandbox', false)
-    .order('created_at', { ascending: false });
+    .order('created_at', { ascending: false })
+    .order('id', { ascending: false });
 
   if (scopedSchoolId) {
-    query = query.eq('school_id', scopedSchoolId) as typeof query;
+    query = query.eq('school_id', scopedSchoolId);
   }
 
   return query;

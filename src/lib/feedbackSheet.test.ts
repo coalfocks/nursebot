@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { mapFeedbackSheet, renderFeedbackSheetHtml } from './feedbackSheet';
 
 describe('feedback sheet nullable score mapping', () => {
+  it('adds escaped clinical tags to the staff printout without replacing saved scores', () => {
+    const model = mapFeedbackSheet({ clinicalTags: ['Pulmonary', 'A  & B <target>', ' pulmonary ', ' '], communication_score: 3, mdm_score: 4 });
+    expect(model.clinicalTags).toEqual(['Pulmonary', 'A & B <target>']);
+    const html = renderFeedbackSheetHtml(model);
+    expect(html).toContain('Clinical tags');
+    expect(html).toContain('A &amp; B &lt;target&gt;');
+    expect(html).toContain('3/5');
+    expect(html).toContain('4/5');
+  });
   it('keeps observed zero distinct from unassessable components and dependent totals', () => {
     const model = mapFeedbackSheet({
       communication_score: null,
