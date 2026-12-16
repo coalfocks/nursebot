@@ -288,7 +288,7 @@ function AttemptView({ assignmentId, ownerId }: { assignmentId: string; ownerId:
         weight={casePatientWeight}
         onRetryWeight={retryCasePatientWeight}
         compact={compactViewport}
-        onBack={() => navigate('/assignments')}
+        onBack={() => navigate(assignment.status === 'completed' ? '/assignments?view=completed' : '/assignments')}
       />
       <main
         data-testid="case-workspace"
