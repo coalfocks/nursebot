@@ -98,3 +98,50 @@ describe('Direct feedback route', () => {
     expect(printSheet(container).textContent).toContain('Communication 4/5');
   });
 });
+
+describe('Saved learner comments and order guidance', () => {
+  afterEach(() => { cleanup(); window.history.replaceState(null, '', '/'); });
+
+  it.each(['/', '/?print=1'])('keeps complete saved comments and long required orders on %s', async path => {
+    window.history.replaceState(null, '', path);
+    const orders = 'Order ' + Array.from({ length: 24 }, (_, i) => 'synthetic panel ' + i).join(', ') + '.';
+    state.row = {
+      ...base, communication_score: 0, mdm_score: 4,
+      nurse_feedback: { clinical_reasoning: { strengths: ['Old strength'], areas_for_improvement: ['Old advice'] } },
+      feedback_debrief: {
+        case_key_version: 'case-key-v3-focused-goals',
+        case_goals: ['Recognize Synthetic cause.', 'MDM — Required orders. ' + orders, 'Confirm the plan with the nurse.'],
+        strengths: [{ text: 'Good call.' }, { text: 'Clear request. Confirmed the order.' }],
+        improvements: [{ text: 'Ask sooner.' }, { text: 'Name the reason for each order.' }],
+      },
+    };
+    const { container } = await mount();
+    const sheet = printSheet(container);
+    for (const text of ['Required orders', orders, 'Good call.', 'Clear request. Confirmed the order.', 'Ask sooner.', 'Name the reason for each order.']) {
+      expect(sheet.textContent).toContain(text);
+      if (path === '/') expect(container.textContent?.split(text)).toHaveLength(3);
+    }
+    expect(container.textContent).not.toMatch(/Old advice|Old strength/);
+    expect(sheet.textContent).toContain('Communication 0/5');
+    expect(sheet.textContent).toContain('Clinical Reasoning 4/5');
+  });
+
+  it('ignores malformed optional growth entries without losing the review or valid evidence', async () => {
+    state.row = { ...base, mdm_score: 4, feedback_debrief: {
+      growth_areas: [null, { title: 'Review timing', case_goal: { invalid: true },
+        evidence: [null, { label: {} }, { id: 'e1', label: 'Request sent to nurse' }] }],
+    } };
+    const { container } = await mount();
+    expect(printSheet(container).textContent).toContain('Request sent to nurse');
+    expect(printSheet(container).textContent).toContain('Clinical Reasoning 4/5');
+  });
+
+  it('respects explicitly empty comments and keeps service errors private', async () => {
+    state.row = { ...base, communication_score: 3, strengths: ['Old strength'], improvements: ['Old advice'],
+      feedback_debrief: { strengths: [], improvements: [], comment_error: 'private diagnostic' } };
+    const { container } = await mount();
+    expect(container.textContent).not.toMatch(/Old strength|Old advice|private diagnostic/);
+    expect(printSheet(container).textContent).toContain('Commentary unavailable');
+    expect(printSheet(container).textContent).toContain('Communication 3/5');
+  });
+});

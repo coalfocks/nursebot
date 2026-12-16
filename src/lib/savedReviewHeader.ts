@@ -14,7 +14,7 @@ export const nonEmpty = (value: unknown, keepEntriesIntact = false): string[] =>
       .replace(/do not disclose the target diagnosis or goals through nurse or patient conversation before case completion\.?/gi, '')
       .replace(/review the evidence-linked strengths and next steps below\.?/gi, '')
       .replace(/\s+/g, ' ').trim())
-      .filter((part) => part.length >= 12 && part.length <= 220 && !blocked.test(part));
+      .filter((part) => part.length >= 12 && (keepEntriesIntact || part.length <= 220) && !blocked.test(part));
     cleaned.push(...parts);
   }
   return Array.from(new Set(cleaned)).slice(0, 5);
