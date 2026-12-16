@@ -1,7 +1,7 @@
 import { clinicalTagKey, normalizeClinicalTag } from './clinicalRoomTags';
 import { reviewCounts, reviewKeys, reviewLabels } from './analyticsReview';
 import type { SheetData } from 'write-excel-file/browser';
-import { buildAttemptReviewPath } from './analyticsScope';
+import { analyticsFilterDate, buildAttemptReviewPath } from './analyticsScope';
 import { isAssessed, componentScoreFor, unscoredFeedbackReason, buildLearnerOverview, CASE_TIMING_EXCLUSION_LABELS, caseTimingFor, completionMinutesFor, computeDashboardMetrics, safetyFlagFor, SUBSCORE_DEFINITIONS, type AnalyticsRow, type CaseTimingExclusion, type SavedComment } from './analyticsMetrics';
 
 const timingStatus = (row: AnalyticsRow): string => {
@@ -9,6 +9,16 @@ const timingStatus = (row: AnalyticsRow): string => {
   if (!timing) return 'Not completed';
   return 'minutes' in timing ? 'Valid' : CASE_TIMING_EXCLUSION_LABELS[timing.excluded];
 };
+
+function domainSamples(row: AnalyticsRow): string {
+  if (row.status !== 'completed') return 'Excluded · incomplete attempt';
+  if (!isAssessed(row)) return 'Excluded · feedback ' + (row.feedbackStatus || 'missing');
+  const communication = Number.isFinite(row.communicationScore);
+  const reasoning = Number.isFinite(row.mdmScore);
+  if (communication && reasoning) return 'Both domains';
+  if (communication) return 'Communication only';
+  return reasoning ? 'Clinical reasoning only' : 'Excluded · no domain scores';
+}
 
 type ReviewLink = (id: string, panel?: 'evidence' | 'feedback') => string;
 
@@ -79,7 +89,8 @@ export function buildAnalyticsWorkbook(rows: AnalyticsRow[], origin: string, sco
     { sheet: 'Definitions', data: table(['Item', 'Definition'], [
       ['Scope', scope], ['Exported at', new Date().toISOString()],
       ['Completed cases with feedback', 'Completed attempts whose saved feedback status is completed, divided by all completed attempts.'],
-      ['Score samples', 'One distinct completed, assessed assignment per sample. Missing scores are excluded, not zero.'],
+      ['Filter date (UTC)', 'Uses completion when recorded and assignment creation otherwise. Assignment creation does not count as a start or completion time.'],
+      ['Score samples', 'Each domain average includes only completed attempts with completed feedback and a numeric score in that domain. The Domain averages column identifies which saved values count.'],
       ['Elapsed minutes (Complete − Case Start)', 'Complete minus Start (first case open), including pauses. Start (first case open) is a different field from First nurse page (scoring boundary), which only marks where scoring begins and is never used for elapsed time; same calculation as the dashboard. Attempts without a recorded Case Start, or with missing, invalid, or reversed timestamps, are excluded from averages and medians; see Timing status.'],
       ['Unavailable components', 'Components with no valid structured subscore are reported as unavailable, not zero, and are excluded from component averages.'],
       ['Cohort themes', 'Recurring behavior themes and component evidence are shown on the dashboard only and are not exported. The Learner overview sheet appears when the filtered scope is a single learner.'],
@@ -127,6 +138,12 @@ export async function buildAnalyticsXlsx(rows: AnalyticsRow[], origin: string, s
         values.push(!index ? 'Evaluation link' : record && isAssessed(record)
           ? origin + buildAttemptReviewPath(record.id, 'feedback', returnTo) : null);
         if (includeClinicalTags) values.push(index ? currentTags(record?.clinicalTags ?? []) : 'Current clinical tags');
+        // Append after all legacy columns so existing Excel formulas and review links stay in place.
+        if (!index) values.push('Filter date (UTC)', 'Date source', 'Domain averages');
+        else if (record) {
+          const { day, source } = analyticsFilterDate(record);
+          values.push(day, source, domainSamples(record));
+        }
       }
       const line = worksheet.addRow(values);
       if (!index) {
@@ -137,7 +154,7 @@ export async function buildAnalyticsXlsx(rows: AnalyticsRow[], origin: string, s
           cell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FF163958'}};
           cell.alignment = {vertical:'middle', wrapText:true};
           worksheet.getColumn(col).width = /^(Definition|Text|Safety rationale|Current clinical tags)$/.test(cell.text)
-            ? 68 : /^(Assignment ID|School|Case|Learner|Reason not scored|Item)$/.test(cell.text)
+            ? 68 : /^(Assignment ID|School|Case|Learner|Domain averages|Reason not scored|Item)$/.test(cell.text)
               ? 40 : Math.max(22, Math.min(34, cell.text.length + 5));
         });
         return;

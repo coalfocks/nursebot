@@ -257,6 +257,8 @@ describe('Analytics scope persistence and evidence routing', () => {
     expect(attemptsDetails).not.toHaveAttribute('open');
     fireEvent.click(within(shortcuts).getByRole('button', { name: 'Learner attempts and evidence (1)' }));
     expect(attemptsDetails).toHaveAttribute('open');
+    expect(within(attemptsDetails).getByText('Saved scores excluded from averages')).toBeVisible();
+    expect(within(attemptsDetails).getByText('4/5')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: /Synthetic Learner 2 · Room 305 · Feedback failed/ }));
     expect(await screen.findByText('Reviewing synthetic-attempt-1 (feedback)')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: 'Back to Analytics' }));

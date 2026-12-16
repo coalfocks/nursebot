@@ -5,7 +5,7 @@ import writeXlsxFile from 'write-excel-file/node';
 import { analyticsFixture, rawAnalyticsRecord } from '../test/analyticsFixture';
 import { createPagingMock, mockId } from '../test/postgrestPagingMock';
 import { fetchAnalyticsAttempts, mapAnalyticsRecord } from './analyticsFetch';
-import { buildAnalyticsWorkbook } from './analyticsExport';
+import { buildAnalyticsWorkbook, buildAnalyticsXlsx } from './analyticsExport';
 import { computeDashboardMetrics } from './analyticsMetrics';
 import { describeAnalyticsScope, formatScopeDescription, DEFAULT_ANALYTICS_SCOPE, filterAnalyticsRows, serializeAnalyticsScope } from './analyticsScope';
 
@@ -119,4 +119,31 @@ it('keeps the same UTC calendar day and IDs across the dashboard and Excel at mi
   expect(['A2','A3'].map(c=>attempts.getCell(c).value)).toEqual(['synthetic-attempt-1','synthetic-attempt-2']);
   expect(book.getWorksheet('Case performance')!.getCell('G2').value).toBe(metrics.assessedAssignments);
   expect(book.getWorksheet('Definitions')!.getCell('B2').value).toBe(description);
+});
+
+
+it('explains the UTC date and domain samples without changing stored scores or inventing completion times', async () => {
+  const attempts = [
+    analyticsFixture(0, { feedbackStatus: 'failed', completedAt: null, createdAt: '2026-11-30T20:00:00-07:00' }),
+    analyticsFixture(1, { communicationScore: 0, mdmScore: null, completedAt: '2026-12-01T02:00:00Z' }),
+    analyticsFixture(2, { completedAt: 'invalid', createdAt: '2026-12-01T01:00:00Z' }),
+  ];
+  const scoped = filterAnalyticsRows(attempts, { ...DEFAULT_ANALYTICS_SCOPE, time: 'custom', from: '2026-12-01', to: '2026-12-01' });
+  expect(scoped).toHaveLength(2);
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(await buildAnalyticsXlsx(scoped, 'https://example.test', 'One day'));
+  const sheet = book.getWorksheet('Learner attempts')!;
+  const cell = (n: number, title: string) => {
+    const index = (sheet.getRow(1).values as unknown[]).indexOf(title);
+    expect(index, title).toBeGreaterThan(0);
+    return sheet.getRow(n).getCell(index);
+  };
+  expect(cell(2, 'Filter date (UTC)').text).toBe('2026-12-01');
+  expect(cell(2, 'Date source').text).toBe('Assignment created');
+  expect(cell(2, 'Completed at').text).toBe('');
+  expect(cell(2, 'Communication (0-5)').value).toBe(4);
+  expect(cell(2, 'Domain averages').text).toBe('Excluded · feedback failed');
+  expect(cell(3, 'Date source').text).toBe('Completed');
+  expect(cell(3, 'Domain averages').text).toBe('Communication only');
+  expect(cell(3, 'Communication (0-5)').value).toBe(0);
 });

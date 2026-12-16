@@ -445,6 +445,11 @@ function Panel({ title, subtitle, children }: { title: string; subtitle: string;
 function EmptyState({ noData }: { noData: boolean }) { return <div role="status" className="rounded-2xl border border-slate-200 bg-white p-12 text-center"><FileText className="mx-auto h-8 w-8 text-slate-400" /><h2 className="mt-3 font-semibold text-slate-900">{noData ? 'No authorized attempts in this school scope yet' : 'No authorized attempts match these filters'}</h2><p className="mt-1 text-sm text-slate-600">{noData ? 'Analytics loaded successfully and returned no attempts. Choose another school or include test/sandbox data.' : 'Analytics loaded successfully. Try widening the date, case, or learner filters.'} Missing data is shown as unavailable, not as zero.</p></div>; }
 function FeedbackLabel({ row }: { row: AnalyticsRow }) {
   const reason = unscoredFeedbackReason(row);
+  if (!isAssessed(row) && [row.communicationScore, row.mdmScore].some(Number.isFinite)) {
+    return <>{row.feedbackStatus ?? 'missing'}
+      <span className="block text-xs font-medium text-amber-800">Saved scores excluded from averages</span>
+    </>;
+  }
   return reason ? <span>Not scored · {reason}</span> : <>{row.feedbackStatus ?? 'missing'}</>;
 }
 function LearnerTable({ rows, onOpen, returnedId, returnedRow }: { returnedId?: string; returnedRow: React.Ref<HTMLTableRowElement>; rows: AnalyticsRow[]; onOpen: (attemptId: string, panel?: AttemptReviewPanel) => void }) {

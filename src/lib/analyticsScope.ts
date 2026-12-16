@@ -101,6 +101,13 @@ export function matchesAnalyticsSpecialty(row: AnalyticsRow, specialty: string):
   return legacyNames.size === names.length && names.every((name) => legacyNames.has(name));
 }
 
+// A missing completion date falls back to assignment creation for filtering only.
+export function analyticsFilterDate(row: AnalyticsRow) {
+  const day = analyticsDay(row.completedAt ?? row.createdAt);
+  const source = !day ? 'Unavailable' : row.completedAt == null ? 'Assignment created' : 'Completed';
+  return { day, source };
+}
+
 /** The one row filter used by every metric, panel, and the Excel workbook. */
 export const filterAnalyticsRows = (rows: AnalyticsRow[], scope: AnalyticsScope, now: Date = new Date()): AnalyticsRow[] => {
   const from = effectiveFromDate(scope, now);
@@ -115,7 +122,7 @@ export const filterAnalyticsRows = (rows: AnalyticsRow[], scope: AnalyticsScope,
     if (scope.status !== 'all' && row.status !== scope.status) return false;
     if (scope.learnerId !== 'all' && row.studentId !== scope.learnerId) return false;
     if (!from && !to) return true;
-    const day = analyticsDay(row.completedAt ?? row.createdAt);
+    const { day } = analyticsFilterDate(row);
     if (!day) return false;
     if (from && day < from) return false;
     if (to && day > to) return false;
