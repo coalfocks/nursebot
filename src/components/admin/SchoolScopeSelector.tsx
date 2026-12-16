@@ -1,7 +1,8 @@
 import { useId } from 'react';
 import { useAuthStore } from '../../stores/authStore';
 import { hasAdminAccess, isSchoolAdmin, isSuperAdmin, isTestUser } from '../../lib/roles';
-import { getSchoolDisplayName, useSchools } from '../../hooks/useSchools';
+import { schoolChoice } from '../../lib/schoolChoice';
+import { useSchools } from '../../hooks/useSchools';
 
 interface SchoolScopeSelectorProps {
   className?: string;
@@ -32,7 +33,7 @@ export default function SchoolScopeSelector({ className = '', label = 'School' }
     return (
       <div className={`text-sm text-slate-600 ${className}`}>
         <span className="font-medium text-slate-900">{label}:</span>{' '}
-        {loading ? 'Loading school…' : selected ? getSchoolDisplayName(selected) : 'School unavailable'}
+        {loading ? 'Loading school…' : selected ? schoolChoice(selected, schools).label : 'School unavailable'}
         {notice}
       </div>
     );
@@ -61,7 +62,7 @@ export default function SchoolScopeSelector({ className = '', label = 'School' }
             {missing && <option value="" disabled>Selected school unavailable</option>}
             <option value="all">All schools</option>
             {schools.map(school => (
-              <option key={school.id} value={school.id}>{getSchoolDisplayName(school)}</option>
+              <option key={school.id} value={school.id}>{schoolChoice(school, schools).label}</option>
             ))}
           </>
         )}
