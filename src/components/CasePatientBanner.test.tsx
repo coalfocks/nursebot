@@ -35,10 +35,42 @@ describe('CasePatientBanner', () => {
     expect(screen.getByTestId('case-patient-banner').className).toContain('sticky');
   });
 
-  it('does not render fields the case does not have', () => {
+  it('shows explicit placeholders (never a guess) for a missing code status or weight', () => {
     render(<CasePatientBanner roomNumber="412" patient={{ ...patient, codeStatus: undefined, weightKg: undefined }} onBack={vi.fn()} />);
-    expect(screen.queryByText('Code')).toBeNull();
-    expect(screen.queryByText('Wt')).toBeNull();
+    expect(screen.getByTestId('banner-code-status')).toHaveTextContent('Not documented');
+    expect(screen.getByTestId('banner-code-status').className).not.toContain('amber');
+    expect(screen.getByTestId('banner-weight')).toHaveTextContent('Not recorded');
+    expect(screen.queryByText('Full Code')).toBeNull();
+  });
+
+  it('shows a stored "Full code" in canonical form without the non-Full-Code highlight', () => {
+    render(<CasePatientBanner roomNumber="00" patient={{ ...patient, codeStatus: 'Full Code' }} onBack={vi.fn()} />);
+    expect(screen.getByTestId('banner-code-status')).toHaveTextContent('Full Code');
+    expect(screen.getByTestId('banner-code-status').className).not.toContain('amber');
+  });
+
+  it('highlights a non-Full-Code status and keeps unknown authored text verbatim', () => {
+    const { unmount } = render(<CasePatientBanner roomNumber="412" patient={patient} onBack={vi.fn()} />);
+    expect(screen.getByTestId('banner-code-status').className).toContain('amber');
+    unmount();
+    render(<CasePatientBanner roomNumber="412" patient={{ ...patient, codeStatus: 'Comfort care' }} onBack={vi.fn()} />);
+    expect(screen.getByTestId('banner-code-status')).toHaveTextContent('Comfort care');
+  });
+
+  it('shows the resolved (charted) weight over the patient record and a neutral placeholder while loading', () => {
+    const { rerender } = render(<CasePatientBanner roomNumber="402" patient={{ ...patient, weightKg: 16.2 }} weight="loading" onBack={vi.fn()} />);
+    expect(screen.getByTestId('banner-weight')).toHaveTextContent('…');
+    expect(screen.queryByText('16.2 kg')).toBeNull(); // the record weight never flashes first
+    rerender(
+      <CasePatientBanner
+        roomNumber="402"
+        patient={{ ...patient, weightKg: 16.2 }}
+        weight={{ status: 'known', kg: 12, source: 'vitals', chartedAt: '2026-10-02T06:15:00Z', patientRecordKg: 16.2 }}
+        onBack={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('banner-weight')).toHaveTextContent('12 kg');
+    expect(screen.queryByText(/16\.2/)).toBeNull(); // the discrepancy note is educator-only (EMR header), not the learner banner
   });
 
   it('trims routine facts in compact mode, keeps the back action, and never hides allergies', () => {

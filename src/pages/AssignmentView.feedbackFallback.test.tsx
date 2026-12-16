@@ -45,6 +45,15 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-12T10:00:00Z')); calls.length = 0; channelHandlers = []; ownRow = base(); setVisibility('visible'); vi.spyOn(console, 'log').mockImplementation(() => {}); });
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
+  it('reopens the stored result after retrying a failed review from the patient banner view', async () => {
+    ownRow = { ...base(), feedback_status: 'failed', feedback_error: 'temporary failure' };
+    await mount();
+    ownRow = { ...base(), feedback_status: 'completed', communication_score: 4, mdm_score: 3 };
+    await act(async () => { screen.getByRole('button', { name: 'Retry feedback generation' }).click(); });
+    expect(screen.getByText('Your formative feedback is ready.')).toBeTruthy();
+    expect(calls.filter(c => c.op === 'generateFeedback')).toHaveLength(1);
+  });
+
   it.each(['in_progress', 'bedside'])('keeps specialty and difficulty out of %s', async status => {
     ownRow = { ...base(), status, feedback_status: null };
     await mount();

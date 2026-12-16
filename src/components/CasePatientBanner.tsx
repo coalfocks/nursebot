@@ -2,6 +2,8 @@ import type { ReactNode } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import type { Patient } from '../features/emr/lib/types';
 import { ageFromDateOfBirth } from '../lib/patientAge';
+import { codeStatusDisplay } from '../features/emr/lib/codeStatus';
+import { formatResolvedWeight, resolvePatientWeight, type ResolvedWeight } from '../features/emr/lib/patientWeight';
 
 export type CasePatientBannerProps = {
   roomNumber: string | number | null;
@@ -9,6 +11,14 @@ export type CasePatientBannerProps = {
   caseContext?: string;
   /** Patient already loaded by the case chat (no extra fetch). Omitted fields are not shown. */
   patient?: Patient | null;
+  /**
+   * Weight resolved for this attempt (resolvePatientWeight over the attempt's cutoff-filtered vitals). When omitted the
+   * banner falls back to the patient record weight only, never to a guess. 'loading' shows a neutral placeholder so
+   * the record weight never flashes before the charted weight arrives.
+   */
+  weight?: ResolvedWeight | 'loading' | null;
+  /** Re-read the chart's vitals; offered when the weight is 'unavailable' (the vitals read failed). */
+  onRetryWeight?: () => void;
   onBack: () => void;
   /** Single-line banner for short viewports (on-screen keyboard open). */
   compact?: boolean;
@@ -18,20 +28,29 @@ function Fact({
   label,
   children,
   emphasis = false,
+  muted = false,
   hideWhenCompact = false,
   compact = false,
+  valueTestId,
+  after,
 }: {
   label: string;
   children: ReactNode;
   emphasis?: boolean;
+  /** Placeholder value (not documented / not recorded). */
+  muted?: boolean;
   /** Dropped from the one-line compact banner. Safety facts (allergies) never set this. */
   hideWhenCompact?: boolean;
   compact?: boolean;
+  valueTestId?: string;
+  /** Rendered after the value (outside it), e.g. a Retry action. */
+  after?: ReactNode;
 }) {
   return (
     <div className={`${hideWhenCompact && compact ? 'hidden' : 'flex'} min-w-0 items-baseline gap-1`}>
       <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-300">{label}</dt>
-      <dd className={`truncate text-sm ${emphasis ? 'font-semibold text-amber-200' : 'text-white'}`}>{children}</dd>
+      <dd data-testid={valueTestId} className={`truncate text-sm ${emphasis ? 'font-semibold text-amber-200' : muted ? 'italic text-slate-300' : 'text-white'}`}>{children}</dd>
+      {after}
     </div>
   );
 }
@@ -39,12 +58,17 @@ function Fact({
 /**
  * Persistent learner case banner. Shows only data the case already has:
  * room/status/specialty from the assignment and, once ChatInterface has linked
- * the EMR patient, name, age/sex, MRN, code status, allergies and weight.
+ * the EMR patient, name, age/sex, MRN, code status, allergies and weight. Code status and weight are always shown
+ * once the patient is linked; missing values use an explicit placeholder ("Not documented" / "Not recorded").
  */
-export function CasePatientBanner({ roomNumber, statusBadge, caseContext, patient, onBack, compact = false }: CasePatientBannerProps) {
+export function CasePatientBanner({ roomNumber, statusBadge, caseContext, patient, weight, onRetryWeight, onBack, compact = false }: CasePatientBannerProps) {
   const age = ageFromDateOfBirth(patient?.dateOfBirth);
   const ageSex = [age !== null ? `${age}y` : null, patient?.gender ?? null].filter(Boolean).join(' ');
   const allergies = patient?.allergies?.filter((item) => item.trim()) ?? [];
+  const code = codeStatusDisplay(patient?.codeStatus);
+  const weightLoading = weight === 'loading';
+  const resolvedWeight =
+    weight && weight !== 'loading' ? weight : patient ? resolvePatientWeight({ patientWeightKg: patient.weightKg }) : null;
 
   return (
     <header
@@ -80,9 +104,9 @@ export function CasePatientBanner({ roomNumber, statusBadge, caseContext, patien
                 {patient.mrn}
               </Fact>
             )}
-            {patient?.codeStatus && (
-              <Fact label="Code" emphasis={patient.codeStatus !== 'Full Code'} hideWhenCompact compact={compact}>
-                {patient.codeStatus}
+            {patient && (
+              <Fact label="Code" emphasis={code.emphasis} muted={!code.documented} hideWhenCompact compact={compact} valueTestId="banner-code-status">
+                {code.label}
               </Fact>
             )}
             {patient && (
@@ -90,9 +114,28 @@ export function CasePatientBanner({ roomNumber, statusBadge, caseContext, patien
                 {allergies.length > 0 ? allergies.join(', ') : '—'}
               </Fact>
             )}
-            {typeof patient?.weightKg === 'number' && (
-              <Fact label="Wt" hideWhenCompact compact={compact}>
-                {patient.weightKg} kg
+            {patient && (
+              <Fact
+                label="Wt"
+                muted={weightLoading || resolvedWeight?.status !== 'known'}
+                hideWhenCompact
+                compact={compact}
+                valueTestId="banner-weight"
+                after={
+                  !weightLoading && resolvedWeight?.status === 'unavailable' && onRetryWeight ? (
+                    <button
+                      type="button"
+                      data-testid="banner-weight-retry"
+                      onClick={onRetryWeight}
+                      aria-label="Retry loading weight"
+                      className="shrink-0 rounded px-1 text-xs font-semibold text-white underline underline-offset-2 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                    >
+                      Retry
+                    </button>
+                  ) : undefined
+                }
+              >
+                {weightLoading ? '…' : formatResolvedWeight(resolvedWeight)}
               </Fact>
             )}
           </dl>

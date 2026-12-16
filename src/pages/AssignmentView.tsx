@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../stores/authStore';
 import { supabase } from '../lib/supabase';
@@ -16,6 +16,7 @@ import { useFeedbackStatusFallback, type FeedbackRow } from '../hooks/useFeedbac
 import { isAssignmentWindowOpen } from '../lib/assignmentWindow';
 import { CasePatientBanner } from '../components/CasePatientBanner';
 import { isCompactViewport, useVisualViewportHeight } from '../hooks/useVisualViewportHeight';
+import { useResolvedPatientWeight } from '../hooks/useResolvedPatientWeight';
 import type { Patient } from '../features/emr/lib/types';
 
 type Assignment = Database['public']['Tables']['student_room_assignments']['Row'] & {
@@ -27,6 +28,12 @@ type Assignment = Database['public']['Tables']['student_room_assignments']['Row'
 export default function AssignmentView() {
   const { assignmentId } = useParams<{ assignmentId: string }>();
   const { user } = useAuthStore();
+  return <AttemptView key={JSON.stringify([user?.id, assignmentId])} />;
+}
+
+function AttemptView() {
+  const { assignmentId } = useParams<{ assignmentId: string }>();
+  const { user } = useAuthStore();
   const navigate = useNavigate();
   
   const [loading, setLoading] = useState(true);
@@ -35,21 +42,92 @@ export default function AssignmentView() {
   const [retryingFeedback, setRetryingFeedback] = useState(false);
   const [casePatient, setCasePatient] = useState<Patient | null>(null);
   const compactViewport = isCompactViewport(useVisualViewportHeight());
+  // AttemptView remounts on either account or attempt change. Match the Vitals scope.
+  const { weight: casePatientWeight, retry: retryCasePatientWeight } = useResolvedPatientWeight(
+    assignment?.id === assignmentId ? casePatient : null,
+    assignment?.id,
+    assignment?.room?.id ?? null,
+  );
+
+  const ownerId = user?.id;
+  const active = useRef(false);
+  const fetchAssignment = useCallback(async () => {
+    if (!active.current || !assignmentId || !ownerId) return;
+    try {
+      const { data, error } = await supabase
+        .from('student_room_assignments')
+        .select(`
+          *,
+          student:student_id (
+            id,
+            full_name,
+            study_year
+          ),
+          room:room_id (
+            *
+          )
+        `)
+        .eq('id', assignmentId)
+        .single();
+
+      if (!active.current) return;
+      if (error) throw error;
+      if (!data) throw new Error('Assignment not found');
+
+      // Verify this assignment belongs to the current user
+      if (data.student_id !== ownerId) {
+        throw new Error('Unauthorized');
+      }
+
+      // Fetch specialties for the room
+      const pinnedRoom = resolveAssignmentRoom(data.room, data.scenario_baseline);
+      const roomWithSpecialties = {
+        ...pinnedRoom,
+        specialties: await fetchSpecialtiesForRoom(pinnedRoom),
+      };
+
+      const assignmentWithSpecialties = {
+        ...data,
+        room: roomWithSpecialties,
+      };
+
+      if (!active.current) return;
+      setAssignment(assignmentWithSpecialties);
+
+      // If status is 'assigned', update it to 'in_progress'
+      if (data.status === 'assigned' && isAssignmentWindowOpen(data)) {
+        const { error: updateError } = await supabase
+          .from('student_room_assignments')
+          .update({ status: 'in_progress' })
+          .eq('id', assignmentId);
+
+        if (!active.current) return;
+        if (updateError) throw updateError;
+        setAssignment({ ...assignmentWithSpecialties, status: 'in_progress' });
+      }
+
+    } catch (error) {
+      if (!active.current) return;
+      console.error('Error fetching assignment:', error);
+      navigate('/assignments');
+    } finally {
+      if (active.current) setLoading(false);
+    }
+  }, [assignmentId, navigate, ownerId]);
 
   useEffect(() => {
-    if (!user) {
+    if (!ownerId) {
       navigate('/login');
       return;
     }
-    
-    if (assignmentId) {
-      fetchAssignment();
-    }
-  }, [assignmentId, user]);
+    active.current = true;
+    void fetchAssignment();
+    return () => { active.current = false; };
+  }, [ownerId, navigate, fetchAssignment]);
 
   // Subscribe to assignment updates (for feedback generation)
   useEffect(() => {
-    if (!assignmentId || !assignment) return;
+    if (!assignmentId || assignment?.id !== assignmentId) return;
 
     const channel = supabase
       .channel(`assignment:${assignmentId}`)
@@ -84,65 +162,6 @@ export default function AssignmentView() {
     waiting: isWaitingForFeedback(assignment as { status?: string | null; feedback_status?: 'pending' | 'processing' | 'completed' | 'failed' | null } | null),
     onRow: (row: FeedbackRow) => setAssignment((prev) => mergeFeedbackRow(prev, row as Partial<Assignment> & { id: string }) as Assignment | null),
   });
-
-  const fetchAssignment = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('student_room_assignments')
-        .select(`
-          *,
-          student:student_id (
-            id,
-            full_name,
-            study_year
-          ),
-          room:room_id (
-            *
-          )
-        `)
-        .eq('id', assignmentId)
-        .single();
-
-      if (error) throw error;
-      if (!data) throw new Error('Assignment not found');
-
-      // Verify this assignment belongs to the current user
-      if (data.student_id !== user?.id) {
-        throw new Error('Unauthorized');
-      }
-
-      // Fetch specialties for the room
-      const pinnedRoom = resolveAssignmentRoom(data.room, data.scenario_baseline);
-      const roomWithSpecialties = {
-        ...pinnedRoom,
-        specialties: await fetchSpecialtiesForRoom(pinnedRoom),
-      };
-
-      const assignmentWithSpecialties = {
-        ...data,
-        room: roomWithSpecialties,
-      };
-
-      setAssignment(assignmentWithSpecialties);
-
-      // If status is 'assigned', update it to 'in_progress'
-      if (data.status === 'assigned' && isAssignmentWindowOpen(data)) {
-        const { error: updateError } = await supabase
-          .from('student_room_assignments')
-          .update({ status: 'in_progress' })
-          .eq('id', assignmentId);
-
-        if (updateError) throw updateError;
-        setAssignment({ ...assignmentWithSpecialties, status: 'in_progress' });
-      }
-
-    } catch (error) {
-      console.error('Error fetching assignment:', error);
-      navigate('/assignments');
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const retryFeedback = async () => {
     if (!assignmentId || retryingFeedback) return;
@@ -271,6 +290,8 @@ export default function AssignmentView() {
         statusBadge={getStatusBadge(assignment.status)}
         caseContext={assignment.id === assignmentId && assignment.status === 'completed' ? caseContext : undefined}
         patient={casePatient}
+        weight={casePatientWeight}
+        onRetryWeight={retryCasePatientWeight}
         compact={compactViewport}
         onBack={() => navigate('/assignments')}
       />

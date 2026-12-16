@@ -29,21 +29,27 @@ export function projectMedicationRows(
   search: string,
 ): MarMedicationRow[] {
   const grouped = new Map<string, { order?: MedicalOrder; administrations: MarAdministrationEvent[] }>();
-  events.forEach((event) => {
+  const normalizedSearch = search.trim().toLowerCase();
+  const matches = (name: string, category: MarAdministrationEvent['category']) =>
+    (categoryFilter === 'all' || category === categoryFilter) &&
+    (!normalizedSearch || name.toLowerCase().includes(normalizedSearch));
+
+  // Filter the medication as a unit. A filtered-out order must not reappear
+  // under an old administration name with different dose or route metadata.
+  const orderIds = new Set(orders.map(order => order.id));
+  for (const order of orders) {
+    if (matches(order.orderName, medicationOrderCategory(order))) {
+      grouped.set(order.id, { order, administrations: [] });
+    }
+  }
+  for (const event of events) {
     const key = event.orderId ?? `manual:${event.medicationName}`;
+    const knownOrder = event.orderId && orderIds.has(event.orderId);
+    if (knownOrder ? !grouped.has(key) : !matches(event.medicationName, event.category)) continue;
     const row = grouped.get(key) ?? { administrations: [] };
     row.administrations.push(event);
     grouped.set(key, row);
-  });
-  const normalizedSearch = search.trim().toLowerCase();
-  orders
-    .filter((order) => categoryFilter === 'all' || medicationOrderCategory(order) === categoryFilter)
-    .filter((order) => !normalizedSearch || order.orderName.toLowerCase().includes(normalizedSearch))
-    .forEach((order) => {
-      const row = grouped.get(order.id) ?? { administrations: [] };
-      row.order = order;
-      grouped.set(order.id, row);
-    });
+  }
 
   return Array.from(grouped.entries()).map(([key, row]) => {
     const category = row.order ? medicationOrderCategory(row.order) : row.administrations[0]?.category ?? 'scheduled';
