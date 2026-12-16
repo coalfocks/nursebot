@@ -1,10 +1,11 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient, type User } from "https://esm.sh/@supabase/supabase-js@2.45.4";
+import { directoryRows } from "../_shared/admin-directory.ts";
 import { corsHeaders } from "../_shared/cors.ts";
-import { normalizeSchoolInput } from "../_shared/school-input.ts";
+import { createSchoolWithAudit } from "../_shared/admin-school-create.ts";
 
 type ManagedRole = "student" | "school_admin";
-type Action = "list" | "create_school" | "invite" | "scope_update" | "disable" | "enable";
+type Action = "list" | "create_school" | "delete_school" | "invite" | "scope_update" | "disable" | "enable";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -18,18 +19,21 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 const cleanEmail = (value: unknown) => String(value ?? "").trim().toLowerCase();
 
+// Some Auth client versions omit this optional response field from User.
+const banEnd = (user?: (User & { banned_until?: string | null }) | null) => user?.banned_until;
+
 const safeUser = (user: User | undefined) => user ? {
   id: user.id,
   email: user.email,
   emailConfirmedAt: user.email_confirmed_at,
   lastSignInAt: user.last_sign_in_at,
   createdAt: user.created_at,
-  bannedUntil: user.banned_until,
+  bannedUntil: banEnd(user),
 } : null;
 
 const isManagedRole = (value: unknown): value is ManagedRole => value === "student" || value === "school_admin";
 
-async function requireSuperadmin(req: Request) {
+async function requireSuperadmin(req: Request): Promise<{ actor: User } | { error: Response }> {
   const token = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
   if (!token) return { error: json({ error: "Authentication required", code: "AUTH_REQUIRED" }, 401) };
   const authClient = createClient(supabaseUrl, Deno.env.get("SUPABASE_ANON_KEY") ?? serviceRoleKey, {
@@ -47,11 +51,17 @@ async function requireSuperadmin(req: Request) {
 
 async function listAllAuthUsers() {
   const users: User[] = [];
-  for (let page = 1; page <= 20; page += 1) {
+  const ids = new Set<string>();
+  for (let page = 1; ; page += 1) {
     const { data, error } = await adminClient.auth.admin.listUsers({ page, perPage: 1000 });
     if (error) throw error;
-    users.push(...data.users);
-    if (data.users.length < 1000) break;
+    for (const user of data.users) {
+      if (!user.id || ids.has(user.id)) throw new Error("Account directory changed. Please refresh.");
+      ids.add(user.id);
+      users.push(user);
+    }
+    if (!data.users.length && data.total > users.length) throw new Error("Account directory incomplete. Please refresh.");
+    if (data.users.length < 1000 && !(data.total > users.length)) break;
   }
   return users;
 }
@@ -75,47 +85,60 @@ Deno.serve(async (req) => {
     const action = (body.action ?? "list") as Action;
 
     if (action === "list") {
-      const [users, profilesResult, schoolsResult, auditResult] = await Promise.all([
+      const [users, profiles, schools, auditResult] = await Promise.all([
         listAllAuthUsers(),
-        adminClient.from("profiles").select("id, email, full_name, role, school_id, created_at, updated_at"),
-        adminClient.from("schools").select("id, name, slug").order("name"),
+        directoryRows((first, last) => adminClient.from("profiles")
+          .select("id, email, full_name, role, school_id, created_at, updated_at", { count: "exact" })
+          .order("id").range(first, last)),
+        directoryRows((first, last) => adminClient.from("schools")
+          .select("id, name, slug", { count: "exact" })
+          .order("name").order("id").range(first, last)),
         adminClient.from("admin_user_audit").select("id, actor_user_id, target_user_id, email, action, school_id, role, before_state, after_state, created_at").order("created_at", { ascending: false }).limit(200),
       ]);
-      if (profilesResult.error) throw profilesResult.error;
-      if (schoolsResult.error) throw schoolsResult.error;
       if (auditResult.error) throw auditResult.error;
-      const profileMap = new Map((profilesResult.data ?? []).map((profile) => [profile.id, profile]));
+      const profileMap = new Map(profiles.map((profile) => [profile.id, profile]));
       return json({
         users: users.map((user) => ({ auth: safeUser(user), profile: profileMap.get(user.id) ?? null })),
-        schools: schoolsResult.data ?? [],
+        schools,
         audit: auditResult.data ?? [],
       });
     }
 
     if (action === "create_school") {
-      const normalized = normalizeSchoolInput(body.name);
-      if (!normalized.ok) return json({ error: normalized.error, code: normalized.code }, 400);
-      const { name, slug } = normalized.value;
-      const { data: existingSchools, error: duplicateLookupError } = await adminClient
-        .from("schools").select("id, name, slug");
-      if (duplicateLookupError) throw duplicateLookupError;
-      if ((existingSchools ?? []).some((school) => school.slug === slug || school.name.trim().toLocaleLowerCase() === name.toLocaleLowerCase())) {
-        return json({ error: "A school with this name or URL slug already exists", code: "DUPLICATE_SCHOOL" }, 409);
-      }
+      // School row and audit row are written in ONE transaction (see migration
+      // 20261214200000_admin_create_school_atomic.sql). No invitation is sent here.
+      const result = await createSchoolWithAudit(adminClient, auth.actor.id, body.name);
+      return json(result.body, result.status);
+    }
 
-      const { data: school, error: createError } = await adminClient
-        .from("schools").insert({ name, slug }).select("id, name, slug").single();
-      if (createError) {
-        if (createError.code === "23505") return json({ error: "A school with this name or URL slug already exists", code: "DUPLICATE_SCHOOL" }, 409);
-        throw createError;
+    if (action === "delete_school") {
+      const schoolId = typeof body.school_id === "string" ? body.school_id.trim() : "";
+      if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(schoolId)) {
+        return json({ error: "Select a valid school.", code: "INVALID_SCHOOL" }, 400);
       }
-      try {
-        await audit(auth.actor.id, null, school.name, "create_school", school.id, null, null, { id: school.id, name: school.name, slug: school.slug });
-      } catch (auditError) {
-        await adminClient.from("schools").delete().eq("id", school.id);
-        throw auditError;
+      if (typeof body.expected_name !== "string" || !body.expected_name.trim() ||
+          typeof body.expected_slug !== "string" || !body.expected_slug.trim()) {
+        return json({ error: "Confirm the school name and slug before deleting.", code: "SCHOOL_CONFIRMATION_REQUIRED" }, 400);
       }
-      return json({ school, message: "School created" }, 201);
+      const { data: status, error } = await adminClient.rpc("delete_unused_school", {
+        p_actor_id: auth.actor.id,
+        p_school_id: schoolId,
+        p_expected_name: body.expected_name,
+        p_expected_slug: body.expected_slug,
+      });
+      if (error?.code === "42501") {
+        return json({ error: "Superadmin access required", code: "SUPERADMIN_REQUIRED" }, 403);
+      }
+      if (error) throw error;
+      if (status === "changed") {
+        return json({ error: "The school changed. Refresh the directory before confirming again.", code: "SCHOOL_CHANGED" }, 409);
+      }
+      if (status === "in_use") {
+        return json({ error: "This school still has linked records or is used by the application.", code: "SCHOOL_IN_USE" }, 409);
+      }
+      if (status === "not_found") return json({ deleted: false, status: "not_found", school_id: schoolId });
+      if (status !== "deleted") throw new Error("School deletion did not return a recognized status.");
+      return json({ deleted: true, school_id: schoolId });
     }
 
     if (action === "invite") {
@@ -180,7 +203,7 @@ Deno.serve(async (req) => {
       const { data: updatedAuth, error: authError } = await adminClient.auth.admin.updateUserById(targetId, { ban_duration: banDuration });
       if (authError) throw authError;
       if (action === "disable") await adminClient.auth.admin.signOut(targetId, "global");
-      await audit(auth.actor.id, targetId, targetProfile.email, action, targetProfile.school_id, targetProfile.role, before, { banned_until: updatedAuth.user?.banned_until ?? null });
+      await audit(auth.actor.id, targetId, targetProfile.email, action, targetProfile.school_id, targetProfile.role, before, { banned_until: banEnd(updatedAuth.user) ?? null });
       return json({ message: action === "disable" ? "Account disabled and sessions revoked" : "Account enabled", auth: safeUser(updatedAuth.user) });
     }
 
