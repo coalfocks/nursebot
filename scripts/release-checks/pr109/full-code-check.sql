@@ -4,6 +4,9 @@
 -- Include the single library practice case, 101. Exclude 00, 0101 and QA records.
 -- The link signature is a single SHA256 over the entire sorted roster.
 -- A successful result describes this snapshot only. It is not permission to apply an update.
+-- exact_links checks every room ID, canonical label and patient UUID. raw_roster
+-- independently checks every literal label as stored, including all spaces. Accept
+-- only the Dec 9 roster or its Dec 16 rendering with one final ASCII space in L&D 03.
 with expected(label, owner_state, extra) as (
   values
     ('101','same',0),
@@ -89,9 +92,14 @@ with expected(label, owner_state, extra) as (
     sum(actual_extra) as extra_reverse,
     count(*) filter (where actual_owner <> 'same' or actual_extra <> 0) as flagged_links,
     count(*) = 61 and count(distinct room_id) = 61
-      and encode(sha256(convert_to(string_agg(room_id::text || ':' || room_number || ':' || patient_id::text,
-         '|' order by room_id), 'UTF8')), 'hex') =
-        'c8f1ac3b2ec5187d0244498088b919046cdd9e5bf0dff62ca7ca9a14bf3e1795' as exact_links
+      and encode(sha256(convert_to(string_agg(room_id::text || ':' || label || ':' || patient_id::text,
+        '|' order by room_id), 'UTF8')), 'hex') = 'c8f1ac3b2ec5187d0244498088b919046cdd9e5bf0dff62ca7ca9a14bf3e1795' as exact_links,
+    case encode(sha256(convert_to(string_agg(room_id::text || ':' || room_number || ':' || patient_id::text,
+        '|' order by room_id), 'UTF8')), 'hex')
+      when 'c8f1ac3b2ec5187d0244498088b919046cdd9e5bf0dff62ca7ca9a14bf3e1795' then 'canonical'
+      when 'cc1852d602251387c66a5aef62ee9574b3ec7d844590e9ddc581416964dc0b4e' then 'L&D 03 trailing space'
+      else 'unrecognized'
+    end as raw_roster
   from scoped
 ), aliases as (
   select count(*) as other_links
@@ -155,6 +163,7 @@ mentions as (
 )
 select case
   when exact_links is not true or links <> 61 or charts <> 57 then 'STOP: links changed'
+  when raw_roster = 'unrecognized' then 'STOP: unrecognized labels'
   when inactive_or_missing <> 0 or other_links <> 0 then 'STOP: inactive, missing or shared elsewhere'
   when exception_changes <> 0 then 'STOP: review school or reverse links'
   when text_conflicts <> 0 or other_status <> 0 then 'STOP: review status conflict'
@@ -162,7 +171,7 @@ select case
   when eligible = 57 and blank_status = 57 then '57 blank, exact roster'
   else 'STOP: mixed status'
 end as status_check,
-  exact_links, links, charts, inactive_or_missing, other_links, exception_changes,
+  exact_links, raw_roster, links, charts, inactive_or_missing, other_links, exception_changes,
   unowned, different_owner, extra_reverse, flagged_links,
   blank_status, existing_full_code, other_status, text_conflicts, eligible
 from totals cross join aliases cross join counts;
