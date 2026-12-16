@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { Navigate, useParams, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../stores/authStore';
 import { supabase } from '../lib/supabase';
 import Navbar from '../components/Navbar';
@@ -10,7 +10,8 @@ import { ConsultantPortal } from '../components/ConsultantPortal';
 import type { Database } from '../lib/database.types';
 import { fetchSpecialtiesForRoom } from '../lib/roomHelpers';
 import { resolveAssignmentRoom } from '../lib/assignmentBaseline';
-import { generateFeedback } from '../lib/feedbackService';
+import { generateFeedback, isFeedbackDenied } from '../lib/feedbackService';
+import { clearDeniedRetry, isDeniedRetryCurrent, recordDeniedRetry, savedFeedbackState } from '../lib/feedbackDisplay';
 import { isWaitingForFeedback, mergeFeedbackRow } from '../lib/feedbackStatusFallback';
 import { useFeedbackStatusFallback, type FeedbackRow } from '../hooks/useFeedbackStatusFallback';
 import { isAssignmentWindowOpen } from '../lib/assignmentWindow';
@@ -19,37 +20,55 @@ import { isCompactViewport, useVisualViewportHeight } from '../hooks/useVisualVi
 import type { Patient } from '../features/emr/lib/types';
 
 type Assignment = Database['public']['Tables']['student_room_assignments']['Row'] & {
-  room: Database['public']['Tables']['rooms']['Row'] & {
-    specialties?: Database['public']['Tables']['specialties']['Row'][];
-  };
+  room: Database['public']['Tables']['rooms']['Row'];
 };
 
 export default function AssignmentView() {
   const { assignmentId } = useParams<{ assignmentId: string }>();
   const { user } = useAuthStore();
+  if (!user) return <Navigate to="/login" replace />;
+  if (!assignmentId) return <Navigate to="/assignments" replace />;
+  // Do not let the previous chart, patient, or feedback survive a route or account switch.
+  return <AttemptView key={JSON.stringify([user.id, assignmentId])} assignmentId={assignmentId} ownerId={user.id} />;
+}
+
+function AttemptView({ assignmentId, ownerId }: { assignmentId: string; ownerId: string }) {
   const navigate = useNavigate();
-  
+
   const [loading, setLoading] = useState(true);
   const [assignment, setAssignment] = useState<Assignment | null>(null);
+  // Labels belong to completed reviews only. Loading them must never delay the saved result.
+  const [caseContext, setCaseContext] = useState<string>();
+  const reviewedRoom = assignment?.status === 'completed' ? assignment.room : null;
+  useEffect(() => {
+    if (!reviewedRoom) {
+      setCaseContext(undefined);
+      return;
+    }
+    let current = true;
+    const difficulty = reviewedRoom.difficulty_level || 'Standard';
+    void fetchSpecialtiesForRoom(reviewedRoom).then(items => {
+      if (!current) return;
+      const label = items.map(item => item.name).join(', ');
+      setCaseContext(label ? `${label} - ${difficulty} difficulty` : `${difficulty} difficulty`);
+    }).catch(() => {
+      if (current) setCaseContext(`${difficulty} difficulty`);
+    });
+    return () => { current = false; };
+  }, [reviewedRoom]);
   const [consultantOpen, setConsultantOpen] = useState(false);
   const [retryingFeedback, setRetryingFeedback] = useState(false);
   const [casePatient, setCasePatient] = useState<Patient | null>(null);
   const compactViewport = isCompactViewport(useVisualViewportHeight());
+  const request = useRef(0);
+  const [checking, setChecking] = useState(false);
+  const [readError, setReadError] = useState(false);
+  const mounted = useRef(false);
 
-  useEffect(() => {
-    if (!user) {
-      navigate('/login');
-      return;
-    }
-    
-    if (assignmentId) {
-      fetchAssignment();
-    }
-  }, [assignmentId, user]);
-
+  const activeId = assignment?.id;
   // Subscribe to assignment updates (for feedback generation)
   useEffect(() => {
-    if (!assignmentId || !assignment) return;
+    if (assignmentId !== activeId) return;
 
     const channel = supabase
       .channel(`assignment:${assignmentId}`)
@@ -74,91 +93,98 @@ export default function AssignmentView() {
     return () => {
       channel.unsubscribe();
     };
-  }, [assignmentId, assignment?.id]);
+  }, [assignmentId, activeId]);
 
   // If the realtime update above is missed, re-read the same owner's row on a bounded backoff until feedback is terminal.
   // Read-only: no scorer call, no write. Stale answers are dropped by mergeFeedbackRow.
   useFeedbackStatusFallback({
     assignmentId,
-    ownerId: user?.id,
-    waiting: isWaitingForFeedback(assignment as { status?: string | null; feedback_status?: 'pending' | 'processing' | 'completed' | 'failed' | null } | null),
+    ownerId,
+    waiting: !checking && !(assignment && savedFeedbackState(assignment).scored) && isWaitingForFeedback(assignment as { status?: string | null; feedback_status?: 'pending' | 'processing' | 'completed' | 'failed' | null } | null),
     onRow: (row: FeedbackRow) => setAssignment((prev) => mergeFeedbackRow(prev, row as Partial<Assignment> & { id: string }) as Assignment | null),
   });
 
-  const fetchAssignment = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('student_room_assignments')
-        .select(`
-          *,
-          student:student_id (
-            id,
-            full_name,
-            study_year
-          ),
-          room:room_id (
-            *
-          )
-        `)
-        .eq('id', assignmentId)
-        .single();
-
-      if (error) throw error;
-      if (!data) throw new Error('Assignment not found');
-
-      // Verify this assignment belongs to the current user
-      if (data.student_id !== user?.id) {
-        throw new Error('Unauthorized');
-      }
-
-      // Fetch specialties for the room
-      const pinnedRoom = resolveAssignmentRoom(data.room, data.scenario_baseline);
-      const roomWithSpecialties = {
-        ...pinnedRoom,
-        specialties: await fetchSpecialtiesForRoom(pinnedRoom),
-      };
-
-      const assignmentWithSpecialties = {
-        ...data,
-        room: roomWithSpecialties,
-      };
-
-      setAssignment(assignmentWithSpecialties);
-
-      // If status is 'assigned', update it to 'in_progress'
-      if (data.status === 'assigned' && isAssignmentWindowOpen(data)) {
-        const { error: updateError } = await supabase
-          .from('student_room_assignments')
-          .update({ status: 'in_progress' })
-          .eq('id', assignmentId);
-
-        if (updateError) throw updateError;
-        setAssignment({ ...assignmentWithSpecialties, status: 'in_progress' });
-      }
-
-    } catch (error) {
-      console.error('Error fetching assignment:', error);
-      navigate('/assignments');
-    } finally {
+  const pendingTimeout = useRef<number>();
+  const cancelRead = useCallback(() => {
+    request.current++;
+    window.clearTimeout(pendingTimeout.current);
+  }, []);
+  const fetchAssignment = useCallback(async (initial = false) => {
+    if (!mounted.current) return;
+    cancelRead();
+    const id = request.current;
+    const current = () => mounted.current && id === request.current;
+    setReadError(false);
+    setChecking(true);
+    const timeout = window.setTimeout(() => {
+      if (!current()) return;
+      request.current++;
+      setReadError(true);
+      setChecking(false);
       setLoading(false);
+    }, 15000);
+    pendingTimeout.current = timeout;
+    try {
+      const { data, error, status } = await supabase.from('student_room_assignments')
+        .select('*, student:student_id (id, full_name, study_year), room:room_id (*)')
+        .eq('id', assignmentId).eq('student_id', ownerId).single();
+      if (!current()) return;
+      if (error && error.code !== 'PGRST116' && status !== 401 && status !== 403) throw error;
+      if (error || !data || data.id !== assignmentId || data.student_id !== ownerId
+        || !data.room || data.room.id !== data.room_id) {
+        navigate('/assignments', { replace: true });
+        return;
+      }
+
+      const row = { ...data, room: resolveAssignmentRoom(data.room, data.scenario_baseline) };
+      if (initial && data.status === 'assigned' && isAssignmentWindowOpen(data)) {
+        const { error: updateError } = await supabase.from('student_room_assignments')
+          .update({ status: 'in_progress' })
+          .eq('id', assignmentId).eq('student_id', ownerId).eq('status', 'assigned');
+        if (!current()) return;
+        if (updateError) throw updateError;
+        row.status = 'in_progress';
+      }
+      setAssignment(prev => prev ? mergeFeedbackRow(prev, row) : row);
+    } catch {
+      if (current()) setReadError(true);
+    } finally {
+      window.clearTimeout(timeout);
+      if (current()) {
+        setLoading(false);
+        setChecking(false);
+      }
     }
-  };
+  }, [assignmentId, ownerId, navigate, cancelRead]);
+
+  useEffect(() => {
+    mounted.current = true;
+    void fetchAssignment(true);
+    return () => {
+      mounted.current = false;
+      cancelRead();
+    };
+  }, [fetchAssignment, cancelRead]);
 
   const retryFeedback = async () => {
-    if (!assignmentId || retryingFeedback) return;
+    if (!assignment || retryingFeedback || checking || assignment.feedback_status !== 'failed') return;
+    const saved = savedFeedbackState(assignment);
+    if (!saved.retryable) return;
     setRetryingFeedback(true);
+    clearDeniedRetry(ownerId, assignmentId);
     try {
-      await generateFeedback(assignmentId);
-      await fetchAssignment();
+      await generateFeedback(assignmentId, { ownerId, updatedAt: assignment.updated_at });
     } catch (error) {
-      console.error('Feedback retry failed', error);
-      await fetchAssignment();
+      if (mounted.current && isFeedbackDenied(error)) recordDeniedRetry(ownerId, assignment);
     } finally {
-      setRetryingFeedback(false);
+      if (mounted.current) {
+        await fetchAssignment();
+        if (mounted.current) setRetryingFeedback(false);
+      }
     }
   };
 
-  const getStatusBadge = (status: string) => {
+  const getStatusBadge = (status: string | null) => {
     switch (status) {
       case 'assigned':
         return (
@@ -205,31 +231,17 @@ export default function AssignmentView() {
   }
 
   if (!assignment) {
-    return (
-      <div className="min-h-screen bg-gray-100">
-        <Navbar />
-        <div className="max-w-7xl mx-auto py-6 sm:px-6 lg:px-8">
-          <div className="px-4 sm:px-0">
-            <div className="text-center">
-              <h2 className="text-lg font-medium text-gray-900">Assignment not found</h2>
-              <p className="mt-1 text-sm text-gray-500">
-                The assignment you're looking for doesn't exist or you don't have access to it.
-              </p>
-              <button
-                onClick={() => navigate('/assignments')}
-                className="mt-4 inline-flex items-center px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
-              >
-                <ArrowLeft className="w-4 h-4 mr-2" />
-                Back to Assignments
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
+    return <><Navbar /><main className="mx-auto max-w-3xl p-8">
+      <p role="alert">We couldn’t load this case.</p>
+      <button type="button" className="mr-4 underline" onClick={() => {
+        setLoading(true);
+        void fetchAssignment(true);
+      }}>Reload case</button>
+      <button type="button" onClick={() => navigate('/assignments')}>Back to assignments</button>
+    </main></>;
   }
 
-  const assignmentUpcoming = ['assigned', 'in_progress', 'bedside'].includes(assignment.status) && !isAssignmentWindowOpen(assignment);
+  const assignmentUpcoming = ['assigned', 'in_progress', 'bedside'].includes(assignment.status ?? '') && !isAssignmentWindowOpen(assignment);
   if (assignmentUpcoming) {
     return (
       <div className="min-h-screen bg-gray-100">
@@ -251,12 +263,6 @@ export default function AssignmentView() {
     );
   }
 
-  const caseContext = `${
-    assignment.room.specialties && assignment.room.specialties.length > 0
-      ? assignment.room.specialties.map(s => s.name).join(', ')
-      : 'General Practice'
-  } - ${assignment.room.difficulty_level || 'Standard'} difficulty`;
-  const feedbackReady = assignment.status === 'completed' && (assignment as Assignment & { feedback_status?: string | null }).feedback_status === 'completed';
   const showSidebar = assignment.status === 'completed';
 
   return (
@@ -269,7 +275,7 @@ export default function AssignmentView() {
       <CasePatientBanner
         roomNumber={assignment.room.room_number}
         statusBadge={getStatusBadge(assignment.status)}
-        caseContext={assignment.id === assignmentId && assignment.status === 'completed' ? caseContext : undefined}
+        caseContext={reviewedRoom ? caseContext : undefined}
         patient={casePatient}
         compact={compactViewport}
         onBack={() => navigate('/assignments')}
@@ -279,19 +285,15 @@ export default function AssignmentView() {
         className={`mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col gap-3 sm:px-6 sm:py-4 lg:px-8 ${showSidebar ? 'lg:grid lg:grid-cols-3 lg:grid-rows-[minmax(0,1fr)] lg:gap-6' : ''}`}
       >
         <div className="flex min-h-0 flex-1 flex-col gap-3 lg:col-span-2">
-          {feedbackReady && (
-            <div className="mx-2 mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-sky-300 bg-sky-50 p-3 sm:mx-0 sm:mt-0">
-              <p className="text-sm text-sky-950">Your formative feedback is ready.</p>
-              <button type="button" onClick={() => navigate(`/assignment/${assignment.id}/feedback`)} className="rounded-md bg-sky-800 px-3 py-2 text-sm font-medium text-white hover:bg-sky-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-800 focus-visible:ring-offset-2">Review your feedback</button>
-            </div>
-          )}
+          {/* The review entry point lives only in the feedback card (FeedbackSidebar): one button, state-aware
+              (graded / not scored / failed / refused retry). A second banner button here duplicated it. */}
           <div className="min-h-0 flex-1">
             <ChatInterface
               assignmentId={assignment.id}
               roomNumber={assignment.room.room_number}
               roomId={assignment.room.id}
               scenarioBaseline={assignment.scenario_baseline}
-              assignmentStatus={assignment.status}
+              assignmentStatus={assignment.status ?? undefined}
               onOpenConsult={() => setConsultantOpen(true)}
               onPatientLoaded={setCasePatient}
             />
@@ -299,13 +301,20 @@ export default function AssignmentView() {
         </div>
 
         {showSidebar && (
-          <aside aria-label="Case feedback" className="max-h-[40%] shrink-0 space-y-4 overflow-y-auto px-2 pb-2 sm:px-0 lg:max-h-none lg:min-h-0">
+          <aside aria-label="Case feedback" data-print="keep" className="max-h-[40%] shrink-0 space-y-4 overflow-y-auto px-2 pb-2 sm:px-0 lg:max-h-none lg:min-h-0 print:max-h-none print:overflow-visible">
             {/* Show feedback sidebar when completed */}
-            <FeedbackSidebar assignment={assignment} onRetryFeedback={retryFeedback} retryingFeedback={retryingFeedback} />
+            {readError && <div role="alert" className="rounded-md bg-white p-3 text-sm">
+              Couldn’t refresh the saved result. <button className="underline" type="button"
+                onClick={() => void fetchAssignment()}>Reload saved feedback</button>
+            </div>}
+            <FeedbackSidebar assignment={assignment} onRetryFeedback={retryFeedback}
+              onCheckFeedback={() => void fetchAssignment()} checking={checking}
+              readError={readError} retryingFeedback={retryingFeedback || checking}
+              retryDenied={!retryingFeedback && isDeniedRetryCurrent(ownerId, assignment)} />
           </aside>
         )}
       </main>
-      {assignment && <ConsultantPortal assignmentId={assignment.id} open={consultantOpen} onClose={() => setConsultantOpen(false)} />}
+      {assignment && <ConsultantPortal assignmentId={assignment.id} readOnly={showSidebar} open={consultantOpen} onClose={() => setConsultantOpen(false)} />}
     </div>
   );
-} 
+}

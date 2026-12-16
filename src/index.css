@@ -9,6 +9,12 @@
     display: none !important;
   }
 
+  /* The case-page feedback card keeps its status text in print (score state, the
+   * "not scored" explanation, a refused retry); its buttons are print:hidden. */
+  aside[data-print="keep"] {
+    display: block !important;
+  }
+
   body {
     background: white !important;
   }
