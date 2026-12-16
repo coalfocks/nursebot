@@ -99,6 +99,7 @@ export default function AdminAnalytics() {
         // Every authorized attempt exactly once (keyset paging + exact-count check); throws rather than return a partial set.
         const { rows: raw, caseStartAvailable, clinicalTagsAvailable } = await fetchAnalyticsAttempts(supabase as unknown as AnalyticsFetchClient, { schoolId: scopedSchoolId, includeTest, signal, onPage: watchRequest });
         if (signal.aborted) return;
+        // Test users can also have non-sandbox attempts. Apply the same scope to every selector and report.
         const eligible = includeTest ? raw : raw.filter(item => !item.is_sandbox && item.student?.role !== 'test_user');
         const specialtyIds = specialtyIdsFor(eligible);
         const specialtyMap = new Map<string, string>();
