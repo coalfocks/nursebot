@@ -1,0 +1,106 @@
+import '@testing-library/jest-dom/vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router-dom';
+import MyCases from './MyCases';
+import StudentDashboard from './StudentDashboard';
+
+const db = vi.hoisted(() => ({
+  user: 'owner', select: vi.fn(), eq: vi.fn(), status: vi.fn(), effective: vi.fn(), read: vi.fn(),
+}));
+vi.mock('../stores/authStore', () => ({ useAuthStore: () => ({ user: { id: db.user } }) }));
+vi.mock('../components/Navbar', () => ({ default: () => null }));
+vi.mock('../lib/roomHelpers', () => ({ fetchSpecialtiesForRoom: async () => [{ name: 'Internal Medicine' }] }));
+vi.mock('../lib/supabase', () => ({ supabase: {
+  from: () => {
+    const q = {
+      select: db.select, eq: db.eq, in: db.status, or: db.effective, range: (offset: number, end: number) => ({abortSignal: () => db.read(offset, end)}), order: () => q,
+    };
+    return q;
+  },
+} }));
+
+const card = (status: string, number: string, start: string | null = null) => ({
+  id: status, status, window_start: start, saved_number: number,
+  room: { room_number: '999', difficulty_level: 'Advanced', specialty: { name: 'Internal Medicine' } },
+});
+beforeEach(() => {
+  vi.resetAllMocks();
+  db.user = 'owner';
+  for (const fn of [db.select, db.eq, db.status, db.effective]) fn.mockReturnThis();
+});
+afterEach(cleanup);
+
+it('opens the overview for assigned rooms, resumes bedside and keeps case clues out of the cards', async () => {
+  db.read.mockResolvedValueOnce({ data: [card('assigned', '204')], count: 2 })
+    .mockResolvedValueOnce({ data: [card('bedside', '402')], count: 2 });
+  render(<MemoryRouter><StudentDashboard /></MemoryRouter>);
+  expect(await screen.findByRole('link', { name: /Room 204.*Open case/i })).toHaveAttribute('href', '/assignment/assigned');
+  expect(screen.getByRole('link', { name: /Room 402.*Resume case/i })).toHaveAttribute('href', '/assignment/bedside');
+  expect(screen.queryByText(/Internal Medicine|Advanced|999|Open nurse chat/)).toBeNull();
+  expect(db.select.mock.calls[0][0]).not.toMatch(/\*|prompt|difficulty|specialt|diagnosis/);
+  expect(db.eq).toHaveBeenCalledWith('is_sandbox', false);
+  expect(db.eq).toHaveBeenCalledWith('student_id', 'owner');
+  expect(db.status).toHaveBeenCalledWith('status', ['assigned', 'in_progress', 'bedside']);
+  expect(db.effective).toHaveBeenCalledWith(expect.stringMatching(/^effective_date.is.null,effective_date.lte\./));
+  expect(db.read.mock.calls[1][0]).toBe(1);
+});
+it('shows the schedule and preserves completed feedback and download access', async () => {
+  db.read.mockResolvedValue({ data: [
+    card('assigned', '210', '2099-01-01T00:00:00Z'),
+    { ...card('completed', '401'), room: null },
+    { ...card('in_progress', ''), saved_number: null },
+  ], count: 3 });
+  render(<MemoryRouter><MyCases /></MemoryRouter>);
+  expect(await screen.findByText('Room 210')).toBeVisible();
+  expect(screen.getByText(/Scheduled/)).toBeVisible();
+  expect(screen.queryByRole('link', {name: /210/})).toBeNull();
+  expect(screen.getByText('Room 999')).toBeVisible();
+  expect(screen.queryByText(/Advanced|Medicine|Urgent Response Needed|General Practice/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', {name: /Completed/}));
+  expect(screen.getByText('Room 401')).toBeVisible();
+  expect(screen.getByRole('link', { name: /401/ })).toHaveAttribute('href', '/assignment/completed');
+  expect(screen.getByRole('button', {name: /Download Feedback/i})).toBeEnabled();
+});
+it('distinguishes a failed load from an empty list and allows retry', async () => {
+  db.read.mockResolvedValueOnce({error:new Error('private error')}).mockResolvedValueOnce({data:[],count:0});
+  render(<MemoryRouter><StudentDashboard /></MemoryRouter>);
+  expect(await screen.findByRole('alert')).not.toHaveTextContent('private error');
+  fireEvent.click(screen.getByRole('button',{name:/retry/i}));
+  expect(await screen.findByText(/No active cases/i)).toBeVisible();
+});
+it('ignores late results from the previous user', async () => {
+  let finish!: (value: unknown) => void;
+  db.read.mockReturnValueOnce(new Promise(resolve => {finish = resolve;}))
+    .mockResolvedValueOnce({data:[card('assigned','201')],count:1});
+  const ui = () => <MemoryRouter><MyCases /></MemoryRouter>;
+  const {rerender} = render(ui());
+  db.user = 'second';
+  rerender(ui());
+  expect(await screen.findByText('Room 201')).toBeVisible();
+  await act(async () => finish({data:[card('assigned','204')],count:1}));
+  expect(screen.queryByText('Room 204')).toBeNull();
+  expect(screen.getByText('Room 201')).toBeVisible();
+});
+it('makes the scheduled link available only once the start is reached', async () => {
+  vi.useFakeTimers();
+  try {
+    const start = new Date(Date.now() + 5000).toISOString();
+    db.read.mockResolvedValueOnce({data:[card('assigned','301', start)],count:1});
+    await act(async () => { render(<MemoryRouter><StudentDashboard /></MemoryRouter>); });
+    expect(screen.getByText('Scheduled')).toBeVisible();
+    act(() => { vi.advanceTimersByTime(4999); });
+    expect(screen.queryByRole('link',{name:/301/})).toBeNull();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(screen.getByRole('link',{name:/301/})).toHaveAttribute('href','/assignment/assigned');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('withholds a partial list when assignments change between pages', async () => {
+  db.read.mockResolvedValue({ data: [card('assigned', '204')], count: 2 });
+  render(<MemoryRouter><StudentDashboard /></MemoryRouter>);
+  expect(await screen.findByRole('alert')).toBeVisible();
+  expect(screen.queryByText('Room 204')).toBeNull();
+  expect(db.read).toHaveBeenCalledTimes(2);
+});
