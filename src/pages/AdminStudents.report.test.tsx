@@ -59,6 +59,7 @@ function fixture(fault=''){
       in:(field:string,values:string[])=>{if(field==='student_id')seen.push(values);return q},
       abortSignal:()=>{
         const data=table==='profiles'?[person('A'),person('B'),person('C')]:
+          fault==='scores'?[attempt('210'),{...attempt('211'),saved_number:'210',communication_score:-1,mdm_score:9}]:
           !details?[attempt('210'),attempt('211','B'),attempt('212','C')]:
           fault==='foreign'?[{...attempt('210'),school_id:'other'}]:
           fault==='sandbox'?[{...attempt('210'),is_sandbox:true}]:
@@ -104,4 +105,23 @@ it.each(['foreign','missing','sandbox','old'])('blocks partial or invalid report
   const dialog=await screen.findByRole('dialog');
   await within(dialog).findByRole('alert');
   expect(within(dialog).queryByRole('button',{name:'Print or save PDF'})).toBeNull();
+});
+it('distinguishes failed feedback from a completed review with no grade',()=>{
+  const ungraded={...attempt('210'),communication_score:null,mdm_score:null,technical_incomplete:true};
+  const r=reportFor(person('A'),[{...ungraded,feedback_status:'failed'},ungraded]);
+  expect(r.cases.map(c=>c.label)).toEqual(['Feedback unavailable','No score assigned']);
+  expect(r.communication.n).toBe(0);
+  expect(r.strengths).toHaveLength(0);
+});
+it('uses the same valid score range on the roster and in print, including zero',async()=>{
+  fixture('scores');render(page());await select('A');
+  const row=screen.getByRole('checkbox',{name:'Select Learner A'}).closest('tr')!;
+  expect(within(row).getByText('2.00')).toBeVisible();
+  fireEvent.click(screen.getByRole('button',{name:'Preview summaries (1)'}));
+  const dialog=await screen.findByRole('dialog');
+  await within(dialog).findByText('0.00 / 5');
+  expect(within(dialog).getByText('4.00 / 5')).toBeVisible();
+  expect(within(dialog).getByText('Classroom cases at the current school')).toBeVisible();
+  expect(within(dialog).getAllByText('2 attempts')).toHaveLength(2);
+  expect(within(dialog).getAllByText('Room 210')).toHaveLength(2);
 });
