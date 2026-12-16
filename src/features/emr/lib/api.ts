@@ -1849,21 +1849,22 @@ export const emrApi = {
     const targetRooms = await getRoomLineage(roomId);
     let query = marSupabase
       .from('mar_administration_events')
-      .select('*')
+      .select('*', { count: 'exact' })
       .eq('patient_id', patientId)
       .is('deleted_at', null);
-    if (assignmentId) query = query.or(`assignment_id.eq.${assignmentId},assignment_id.is.null`);
+    if (assignmentId) query = query.eq('assignment_id', assignmentId);
     else query = query.is('assignment_id', null);
     if (caseVersion) query = query.eq('case_version', caseVersion);
-    const { data, error } = await query
+    if (targetRooms?.length) query = query.in('room_id', targetRooms);
+    const { data, error, count } = await query
       .order('relative_offset_hours', { ascending: true })
       .order('administered_at', { ascending: true });
-    if (error) {
-      console.error('Error fetching MAR history', error);
+    if (error || !Array.isArray(data) || count !== data.length) {
+      if (error) console.error('Error fetching MAR history', error);
       onError?.('Unable to load MAR history. Refresh the chart and try again.');
       return [];
     }
-    return (data ?? []).map((row: MarAdministrationEventRow) => mapMarEvent(row)).filter((event: MarAdministrationEvent) => {
+    return data.map((row: MarAdministrationEventRow) => mapMarEvent(row)).filter((event: MarAdministrationEvent) => {
       if (!roomId) return event.assignmentId === (assignmentId ?? null);
       return (targetRooms ?? [roomId]).includes(event.roomId) && event.assignmentId === (assignmentId ?? null);
     });
@@ -2051,11 +2052,11 @@ export const emrApi = {
       p_room_id: roomId,
       p_assignment_id: assignmentId,
     });
-    if (error) {
-      console.error('Error fetching MAR revision', error);
-      return 0;
+    const revision = Number(data ?? 0);
+    if (error || !Number.isSafeInteger(revision) || revision < 0) {
+      throw new Error('The saved MAR revision could not be verified.');
     }
-    return Number(data ?? 0);
+    return revision;
   },
 
   async addOrder(order: MedicalOrder, roomId?: number | null): Promise<MedicalOrder | null> {
