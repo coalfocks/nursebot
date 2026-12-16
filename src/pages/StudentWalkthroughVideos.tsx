@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, ChevronLeft, ChevronRight, Film, Loader2, Lock, RefreshCw } from 'lucide-react';
+import { CheckCircle2, ChevronLeft, ChevronRight, Film, Loader2, RefreshCw } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../stores/authStore';
 import { supabase } from '../lib/supabase';
@@ -20,6 +20,11 @@ type Progress = Database['public']['Tables']['walkthrough_progress']['Row'];
 
 export default function StudentWalkthroughVideos() {
   const { user, profile } = useAuthStore();
+  return <LibrarySession key={JSON.stringify([user?.id, profile?.role, profile?.school_id])} />;
+}
+
+function LibrarySession() {
+  const { user, profile } = useAuthStore();
   const [course, setCourse] = useState<Course | null>(null);
   const [items, setItems] = useState<Item[]>([]);
   const [videos, setVideos] = useState<Video[]>([]);
@@ -36,6 +41,8 @@ export default function StudentWalkthroughVideos() {
   const practiceRole: PracticeRole | null = profile?.role === 'test_user' || profile?.role === 'student' ? profile.role : null;
   const [practice, setPractice] = useState<PracticeCard | null>(null);
   const [practiceLoadError, setPracticeLoadError] = useState('');
+  const [playbackUnavailable, setPlaybackUnavailable] = useState(false);
+  const playbackRead = useRef(0);
   const [playback, setPlayback] = useState<PlaybackProgress | null>(null);
   const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null);
   const practiceLoading = useRef<Promise<PracticeCard | null> | null>(null);
@@ -44,11 +51,17 @@ export default function StudentWalkthroughVideos() {
   /** Per-video playback coverage (locked-state copy). Missing RPC / errors leave it unknown; never throws. */
   const refreshPlayback = useCallback(async () => {
     if (!practiceRole) return null;
+    const request = ++playbackRead.current;
     try {
       const next = await loadPlaybackProgress(supabase);
+      if (request !== playbackRead.current) return null;
+      setPlaybackUnavailable(!next || !next.total);
       setPlayback(next);
       return next;
     } catch (progressError) {
+      if (request !== playbackRead.current) return null;
+      setPlayback(null);
+      setPlaybackUnavailable(true);
       console.warn('Video playback progress could not be checked', progressError);
       return null;
     }
@@ -159,7 +172,7 @@ export default function StudentWalkthroughVideos() {
   };
   // ONE shared practice card for the library (not per video). Test users open
   // /assignment/:id exactly as before; standard learners open the owned /practice/:id route.
-  const practiceCard = practiceRole ? <LibraryPracticeCard card={practice} loadError={practiceLoadError} onRetryLoad={() => void loadPractice()} onStart={startPractice} onOpen={(id) => navigate(practiceAttemptPath(practiceRole, id))} onFailure={() => void loadPractice()} onStarted={() => announcePracticeStarted()} progress={playback} displayTitle={displayWalkthroughTitle} /> : null;
+  const practiceCard = (evidence: PlaybackProgress | null) => practiceRole ? <LibraryPracticeCard card={practice} loadError={practiceLoadError} onRetryLoad={() => void loadPractice()} onStart={startPractice} onOpen={(id) => navigate(practiceAttemptPath(practiceRole, id))} onFailure={() => void loadPractice()} onStarted={() => announcePracticeStarted()} progress={evidence} displayTitle={displayWalkthroughTitle} /> : null;
 
   const orderedVideos = useMemo(() => items.map((item) => videos.find((video) => video.id === item.video_id && video.version === item.video_version)).filter(Boolean) as Video[], [items, videos]);
   const requiredItems = useMemo(() => items.filter((item) => item.required), [items]);
@@ -216,9 +229,89 @@ export default function StudentWalkthroughVideos() {
 
   if (loading) return <><Navbar /><div className="flex min-h-[70vh] items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-blue-600" /></div></>;
   if (error) return <><Navbar /><main className="mx-auto max-w-2xl p-6"><div className="rounded-lg border border-red-200 bg-red-50 p-5"><h1 className="font-semibold text-red-900">Learning Library could not load</h1><p className="mt-2 text-sm text-red-800">{error}</p><button type="button" onClick={() => void load()} className="mt-4 inline-flex items-center rounded-md bg-red-700 px-3 py-2 text-sm font-medium text-white"><RefreshCw className="mr-2 h-4 w-4" />Retry</button></div></main></>;
-  if (!course || orderedVideos.length === 0) return <><Navbar /><main className="mx-auto max-w-3xl space-y-6 p-6"><div className="rounded-lg border border-dashed bg-white p-10 text-center"><Film className="mx-auto h-10 w-10 text-blue-600" /><h1 className="mt-4 text-xl font-semibold">Learning Library</h1><p className="mt-2 text-sm text-slate-600">No learning course is published for this role yet. Your assigned cases remain available.</p><Link to="/dashboard" className="mt-5 inline-block text-sm font-semibold text-blue-700 underline">Continue to dashboard</Link></div>{practiceCard}</main></>;
+  if (!course || orderedVideos.length === 0) return <><Navbar /><main className="mx-auto max-w-3xl space-y-6 p-6"><div className="rounded-lg border border-dashed bg-white p-10 text-center"><Film className="mx-auto h-10 w-10 text-blue-600" /><h1 className="mt-4 text-xl font-semibold">Learning Library</h1><p className="mt-2 text-sm text-slate-600">No learning course is published for this role yet. Your assigned cases remain available.</p><Link to="/dashboard" className="mt-5 inline-block text-sm font-semibold text-blue-700 underline">Continue to dashboard</Link></div>{practiceCard(playback)}</main></>;
   const currentItem = items.find((item) => item.video_id === video?.id && item.video_version === video?.version);
   const isRequired = Boolean(currentItem?.required);
   const progressTotal = requiredItems.length;
-  return <><Navbar /><main className="min-h-[calc(100vh-4rem)] bg-slate-50 p-4 sm:p-6"><div className="mx-auto max-w-6xl space-y-6"><div className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-sm font-semibold uppercase tracking-wide text-blue-700">{isTestUser(profile) ? 'Test Room Library' : 'Student Learning Library'}</p><h1 className="mt-1 text-2xl font-bold text-slate-900">{course.title}</h1><p className="mt-1 text-sm text-slate-600">{course.description || 'Complete the required videos before opening assigned cases.'}</p></div><div className="text-sm font-medium text-slate-700">{completedCount} of {progressTotal} required videos acknowledged</div></div><div className="h-2 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${progressTotal ? (completedCount / progressTotal) * 100 : 0}%` }} /></div>{courseComplete && <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900"><CheckCircle2 className="mr-2 inline h-5 w-5" />Required videos acknowledged.{practice?.state.kind === 'locked' ? ' Watch every video to the end to unlock the practice case.' : ''}<Link to="/dashboard" className="ml-2 font-semibold underline">Open dashboard</Link></div>}{!courseComplete && course.is_mandatory === false && <div className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">This is an optional preview. It does not lock assigned cases.</div>}<div className="grid gap-6 lg:grid-cols-[260px_1fr]"><ol className="space-y-2" aria-label="Course videos">{orderedVideos.map((entry, index) => { const entryItem = items.find((item) => item.video_id === entry.id && item.video_version === entry.version); return <li key={`${entry.id}-${entry.version}`}><button type="button" onClick={() => setCurrent(index)} className={`flex w-full items-center gap-3 rounded-lg border p-3 text-left text-sm ${current === index ? 'border-blue-400 bg-blue-50 text-blue-900' : 'border-slate-200 bg-white text-slate-700'}`}><span className="flex h-7 w-7 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold">{completed(entry) ? <CheckCircle2 className="h-4 w-4 text-emerald-600" /> : index > current && entryItem?.required ? <Lock className="h-4 w-4 text-slate-400" /> : index + 1}</span><span className="flex-1">{displayWalkthroughTitle(entry.title)}</span>{entryItem?.required ? <span className="text-[11px] font-semibold uppercase text-slate-500">Required</span> : <span className="text-[11px] font-semibold uppercase text-blue-600">Optional</span>}</button></li>; })}</ol><section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Video {current + 1} of {orderedVideos.length}{isRequired ? ' • Required' : ' • Optional example'}</p><h2 className="mt-1 text-xl font-semibold text-slate-900">{displayWalkthroughTitle(video.title)}</h2><p className="mt-2 text-sm text-slate-600">{video.learning_objective || video.description || 'Review this workflow before beginning a case.'}</p></div><Film className="h-8 w-8 text-blue-600" aria-hidden="true" /></div>{url ? <video ref={setVideoElement} className="mt-5 w-full rounded-lg bg-black" controls playsInline src={url} aria-label={displayWalkthroughTitle(video.title)} onCanPlay={() => setPlaybackReady(true)} onError={handleVideoError}>{captionUrl && <track kind="captions" src={captionUrl} />}</video> : <div className="mt-5 rounded-lg bg-slate-100 p-10 text-center text-sm text-slate-600">{mediaError || 'Video playback is loading…'}</div>}{mediaError && url && <p role="alert" className="mt-3 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800">{mediaError}</p>}<div className="mt-5 rounded-lg border border-slate-200 bg-slate-50 p-4"><h3 className="font-medium text-slate-900">Transcript / captions</h3><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">{transcript || 'Transcript not available for this video.'}</p></div><p className="mt-4 text-xs text-slate-500">You can acknowledge a lesson once the video loads or a transcript is available. Only video playback counts toward practice access.</p><div className="mt-5 flex flex-wrap justify-between gap-3"><button type="button" disabled={current === 0} onClick={() => setCurrent((value) => value - 1)} className="inline-flex items-center rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-40"><ChevronLeft className="mr-1 h-4 w-4" />Previous</button><button type="button" disabled={saving || completed(video) || (!playbackReady && !transcript)} onClick={() => void acknowledge()} className="inline-flex items-center rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">{saving ? 'Saving…' : completed(video) ? 'Acknowledged' : (!playbackReady && !transcript) ? 'Playback unavailable' : 'Acknowledge lesson'}<CheckCircle2 className="ml-2 h-4 w-4" /></button><button type="button" disabled={current >= orderedVideos.length - 1} onClick={() => setCurrent((value) => value + 1)} className="inline-flex items-center rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-40">Next<ChevronRight className="ml-1 h-4 w-4" /></button></div></section></div>{practiceCard}</div></main></>;
+  const byVersion = new Map(playback?.videos.map(row => [`${row.videoId}:${row.videoVersion}`, row]));
+  const lessons = orderedVideos.map(entry => {
+    const key = `${entry.id}:${entry.version}`;
+    return { entry, key, required: requiredVideoIds.has(key), watched: byVersion.get(key)?.watchedToEnd };
+  });
+  // The course and playback lists are separate reads. Do not advertise a stale total
+  // while a video is being replaced or a version is absent from this learner's list.
+  const watchedCount = lessons.filter(lesson => lesson.watched).length;
+  const verified = playback && playback.total > 0 && playback.total === lessons.length
+    && playback.total === items.length && playback.total === playback.videos.length
+    && byVersion.size === playback.total && lessons.every(lesson => lesson.watched !== undefined)
+    && watchedCount === playback.covered;
+  return <>
+    <Navbar />
+    <main className="min-h-[calc(100vh-4rem)] bg-slate-50 p-4 sm:p-6">
+      <div className="mx-auto max-w-6xl space-y-5">
+        <header>
+          <p className="text-sm font-semibold uppercase tracking-wide text-blue-700">
+            {isTestUser(profile) ? 'Test Room Library' : 'Student Learning Library'}
+          </p>
+          <h1 className="mt-1 text-2xl font-bold text-slate-900">{course.title}</h1>
+          {course.description && <p className="mt-1 text-sm text-slate-600">{course.description}</p>}
+        </header>
+        <div className="flex flex-wrap items-start gap-x-8 gap-y-4 rounded-xl border border-slate-200 bg-white p-4 text-sm">
+          {verified ? <section className="min-w-0 flex-1 basis-72" aria-label="Practice progress">
+            <p className="font-semibold text-slate-900" aria-live="polite">
+              {watchedCount} of {lessons.length} videos watched for practice
+            </p>
+            <div role="progressbar" aria-label="Videos watched for practice" aria-valuemin={0}
+              aria-valuemax={lessons.length} aria-valuenow={watchedCount}
+              className="mt-2 h-2 overflow-hidden rounded-full bg-slate-200">
+              <div className="h-full rounded-full bg-emerald-600 transition-all"
+                style={{ width: `${watchedCount / lessons.length * 100}%` }} />
+            </div>
+            <p className="mt-2 text-slate-600">
+              {watchedCount === lessons.length ? 'All videos watched. See the practice case below.'
+                : 'Watch each video to the end, including any optional course lessons.'}
+            </p>
+          </section> : practiceRole && (playback || playbackUnavailable) ? <div className="flex-1 basis-64">
+            <p role="status">Video progress needs a refresh.</p>
+            <button type="button" onClick={() => { if (playback) { setCurrent(0); void load(); } void loadPractice(); }} className="mt-2 font-semibold text-blue-700 underline">
+              Refresh video progress
+            </button>
+          </div> : null}
+          <section className="min-w-0 flex-1 basis-64" aria-label="Course acknowledgments">
+            <p className="font-semibold text-slate-900">{completedCount} of {progressTotal} required videos acknowledged</p>
+            <p className="mt-1 text-slate-600">Acknowledging a lesson records your course progress. Only playback counts toward practice.</p>
+            {course.is_mandatory === false && <p className="mt-1 text-slate-600">This is an optional preview. It does not lock assigned cases.</p>}
+            {courseComplete && <Link to="/dashboard" className="mt-2 inline-block font-semibold text-blue-700 underline">Open dashboard</Link>}
+          </section>
+        </div>
+        <div className="grid gap-6 lg:grid-cols-[18rem_minmax(0,1fr)]">
+          <ol className="space-y-2" aria-label="Course videos">
+            {lessons.map(({ entry, key, required, watched }, index) => (
+              <li key={key}>
+                <button type="button" onClick={() => setCurrent(index)} aria-current={current === index ? 'step' : undefined}
+                  className={`flex w-full items-start gap-3 rounded-lg border p-3 text-left text-sm ${current === index
+                    ? 'border-blue-400 bg-blue-50 text-blue-900' : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300'}`}>
+                  <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold">
+                    {watched ? <CheckCircle2 className="h-5 w-5 text-emerald-700" /> : index + 1}
+                  </span>
+                  <span className="flex min-w-0 grow flex-col">
+                    <span className="block flex-1 break-words font-medium">{displayWalkthroughTitle(entry.title)}</span>
+                    <span className="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs text-slate-600">
+                      {watched !== undefined && <span className={watched ? 'font-semibold text-emerald-700' : 'font-medium text-amber-800'}>
+                        {watched ? 'Watched' : 'Watch for practice'}
+                      </span>}
+                      {!required && <span>Optional for course</span>}
+                      {completed(entry) ? <span>Acknowledged</span> : required ? <span>Required for course</span> : null}
+                    </span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ol>
+          <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Video {current + 1} of {orderedVideos.length}{isRequired ? ' • Required' : ' • Optional for course'}</p><h2 className="mt-1 text-xl font-semibold text-slate-900">{displayWalkthroughTitle(video.title)}</h2><p className="mt-2 text-sm text-slate-600">{video.learning_objective || video.description || 'Review this workflow before beginning a case.'}</p></div><Film className="h-8 w-8 text-blue-600" aria-hidden="true" /></div>{url ? <video ref={setVideoElement} className="mt-5 w-full rounded-lg bg-black" controls playsInline src={url} aria-label={displayWalkthroughTitle(video.title)} onCanPlay={() => setPlaybackReady(true)} onError={handleVideoError}>{captionUrl && <track kind="captions" src={captionUrl} />}</video> : <div className="mt-5 rounded-lg bg-slate-100 p-10 text-center text-sm text-slate-600">{mediaError || 'Video playback is loading…'}</div>}{mediaError && url && <p role="alert" className="mt-3 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800">{mediaError}</p>}<div className="mt-5 rounded-lg border border-slate-200 bg-slate-50 p-4"><h3 className="font-medium text-slate-900">Transcript / captions</h3><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">{transcript || 'Transcript not available for this video.'}</p></div><p className="mt-4 text-xs text-slate-500">You can acknowledge a lesson once the video loads or a transcript is available. Only video playback counts toward practice access.</p><div className="mt-5 flex flex-wrap justify-between gap-3"><button type="button" disabled={current === 0} onClick={() => setCurrent((value) => value - 1)} className="inline-flex items-center rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-40"><ChevronLeft className="mr-1 h-4 w-4" />Previous</button><button type="button" disabled={saving || completed(video) || (!playbackReady && !transcript)} onClick={() => void acknowledge()} className="inline-flex items-center rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">{saving ? 'Saving…' : completed(video) ? 'Acknowledged' : (!playbackReady && !transcript) ? 'Playback unavailable' : 'Acknowledge lesson'}<CheckCircle2 className="ml-2 h-4 w-4" /></button><button type="button" disabled={current >= orderedVideos.length - 1} onClick={() => setCurrent((value) => value + 1)} className="inline-flex items-center rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-40">Next<ChevronRight className="ml-1 h-4 w-4" /></button></div></section>
+        </div>
+        {practiceCard(verified || !playback?.videos.length ? playback : null)}
+      </div>
+    </main>
+  </>;
 }

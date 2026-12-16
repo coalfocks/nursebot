@@ -1124,6 +1124,213 @@ export type Database = {
   }
   public: {
     Tables: {
+      walkthrough_videos: {
+        Row: {
+          audience: 'admin' | 'student' | 'test_room' | 'both'
+          captions_path: string | null
+          created_at: string
+          created_by: string | null
+          description: string
+          duration_seconds: number | null
+          id: string
+          learning_objective: string
+          onboarding_eligible: boolean
+          processing_status: string
+          status: string
+          thumbnail_path: string | null
+          title: string
+          topic: string
+          transcript: string
+          updated_at: string
+          version: number
+          video_path: string | null
+        }
+        Insert: {
+          audience?: 'admin' | 'student' | 'test_room' | 'both'
+          captions_path?: string | null
+          created_at?: string
+          created_by?: string | null
+          description?: string
+          duration_seconds?: number | null
+          id?: string
+          learning_objective?: string
+          onboarding_eligible?: boolean
+          processing_status?: string
+          status?: string
+          thumbnail_path?: string | null
+          title: string
+          topic: string
+          transcript?: string
+          updated_at?: string
+          version?: number
+          video_path?: string | null
+        }
+        Update: {
+          audience?: 'admin' | 'student' | 'test_room' | 'both'
+          captions_path?: string | null
+          created_at?: string
+          created_by?: string | null
+          description?: string
+          duration_seconds?: number | null
+          id?: string
+          learning_objective?: string
+          onboarding_eligible?: boolean
+          processing_status?: string
+          status?: string
+          thumbnail_path?: string | null
+          title?: string
+          topic?: string
+          transcript?: string
+          updated_at?: string
+          version?: number
+          video_path?: string | null
+        }
+        Relationships: []
+      }
+      walkthrough_courses: {
+        Row: {
+          audience: 'admin' | 'student' | 'test_room' | 'both'
+          created_at: string
+          created_by: string | null
+          description: string
+          id: string
+          is_mandatory: boolean
+          status: string
+          title: string
+          updated_at: string
+          version: number
+        }
+        Insert: {
+          audience?: 'admin' | 'student' | 'test_room' | 'both'
+          created_at?: string
+          created_by?: string | null
+          description?: string
+          id?: string
+          is_mandatory?: boolean
+          status?: string
+          title: string
+          updated_at?: string
+          version?: number
+        }
+        Update: {
+          audience?: 'admin' | 'student' | 'test_room' | 'both'
+          created_at?: string
+          created_by?: string | null
+          description?: string
+          id?: string
+          is_mandatory?: boolean
+          status?: string
+          title?: string
+          updated_at?: string
+          version?: number
+        }
+        Relationships: []
+      }
+      walkthrough_course_items: {
+        Row: {
+          course_id: string
+          course_version: number
+          id: string
+          position: number
+          required: boolean
+          video_id: string
+          video_version: number
+        }
+        Insert: {
+          course_id: string
+          course_version: number
+          id?: string
+          position: number
+          required?: boolean
+          video_id: string
+          video_version: number
+        }
+        Update: {
+          course_id?: string
+          course_version?: number
+          id?: string
+          position?: number
+          required?: boolean
+          video_id?: string
+          video_version?: number
+        }
+        Relationships: []
+      }
+      walkthrough_enrollments: {
+        Row: {
+          completed_at: string | null
+          course_id: string
+          course_version: number
+          created_at: string
+          id: string
+          last_position_seconds: number
+          last_video_id: string | null
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          completed_at?: string | null
+          course_id: string
+          course_version: number
+          created_at?: string
+          id?: string
+          last_position_seconds?: number
+          last_video_id?: string | null
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          completed_at?: string | null
+          course_id?: string
+          course_version?: number
+          created_at?: string
+          id?: string
+          last_position_seconds?: number
+          last_video_id?: string | null
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      walkthrough_progress: {
+        Row: {
+          completed_at: string | null
+          completion_method: string
+          enrollment_id: string
+          id: string
+          last_activity_at: string
+          position_seconds: number
+          user_id: string
+          video_id: string
+          video_version: number
+          watched_intervals: Json
+        }
+        Insert: {
+          completed_at?: string | null
+          completion_method?: string
+          enrollment_id: string
+          id?: string
+          last_activity_at?: string
+          position_seconds?: number
+          user_id: string
+          video_id: string
+          video_version: number
+          watched_intervals?: Json
+        }
+        Update: {
+          completed_at?: string | null
+          completion_method?: string
+          enrollment_id?: string
+          id?: string
+          last_activity_at?: string
+          position_seconds?: number
+          user_id?: string
+          video_id?: string
+          video_version?: number
+          watched_intervals?: Json
+        }
+        Relationships: []
+      }
       case_blueprints: {
         Row: {
           admission_exam: string | null

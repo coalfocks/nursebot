@@ -156,7 +156,7 @@ export function AdminOnboarding() {
   const [items, setItems] = useState<Item[]>([]);
   const [videos, setVideos] = useState<Video[]>([]);
   const [current, setCurrent] = useState(0);
-  const [progress, setProgress] = useState<Progress[]>([]);
+  const [progress, setProgress] = useState<Array<Pick<Progress, 'video_id' | 'video_version' | 'completed_at'>>>([]);
   const [signedUrl, setSignedUrl] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   useEffect(() => { void (async () => { const c = await supabase.from('walkthrough_courses').select('*').eq('status', 'published').eq('is_mandatory', true).in('audience', ['admin', 'both']).order('updated_at', { ascending: false }).limit(1).maybeSingle(); setCourse(c.data); if (!c.data) return; const [i, v, p] = await Promise.all([supabase.from('walkthrough_course_items').select('*').eq('course_id', c.data.id).eq('course_version', c.data.version).order('position'), supabase.from('walkthrough_videos').select('*').in('audience', ['admin', 'both']).eq('status', 'published'), user ? supabase.from('walkthrough_progress').select('*').eq('user_id', user.id) : Promise.resolve({ data: [] as Progress[] })]); setItems(i.data ?? []); setVideos(v.data ?? []); setProgress(p.data ?? []); })(); }, [user]);

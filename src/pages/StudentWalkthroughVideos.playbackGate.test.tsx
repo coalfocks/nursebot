@@ -8,11 +8,11 @@ import { SEVEN_VIDEO_IDS, mockClient, type TableResolver } from '../test/practic
 // per docs/learning-library-playback-gate-db.md) credits reported intervals and
 // locks the single practice card until all seven current videos are covered.
 
-const state = vi.hoisted(() => ({ client: null as unknown, role: 'student' }));
+const state = vi.hoisted(() => ({ client: null as unknown, role: 'student', learner: 'learner-1' }));
 vi.mock('../lib/supabase', () => ({ get supabase() { return state.client; } }));
 vi.mock('../components/Navbar', () => ({ default: () => null }));
 vi.mock('../stores/authStore', () => ({
-  useAuthStore: () => ({ user: { id: 'learner-1' }, profile: { id: 'learner-1', role: state.role, school_id: 'school-1', learner_program: 'medical' } }),
+  useAuthStore: () => ({ user: { id: state.learner }, profile: { id: state.learner, role: state.role, school_id: 'school-1', learner_program: 'medical' } }),
 }));
 
 import StudentWalkthroughVideos from './StudentWalkthroughVideos';
@@ -150,11 +150,86 @@ async function selectVideo(n: number) {
 
 describe('Learning Library playback gate (mocked RPC)', () => {
   beforeEach(() => {
-    state.client = null; wallOffset = 0;
+    state.client = null; state.learner = 'learner-1'; wallOffset = 0;
     vi.spyOn(Date, 'now').mockImplementation(() => realNow() + wallOffset);
   });
   afterEach(() => { vi.restoreAllMocks(); });
 
+  it.each(['student', 'test_user'] as const)('%s shows watched and acknowledged independently through the seventh video', async role => {
+    const mock = setup(role, server(role, { covered: 6 }));
+    const meter = () => screen.getByRole('progressbar', { name: 'Videos watched for practice' });
+    await waitFor(() => expect(meter()).toHaveAttribute('aria-valuenow', '6'));
+    expect(meter()).toHaveAttribute('aria-valuemax', '7');
+    const lessons = () => within(videoList()).getAllByRole('button');
+    expect(lessons()[0]).toHaveTextContent('Watched');
+    expect(lessons()[0]).not.toHaveTextContent('Acknowledged');
+    expect(lessons()[6]).toHaveTextContent('Watch for practice');
+    expect(lessons()[6]).toHaveTextContent('Optional for course');
+    expect(videoList().querySelector('.lucide-lock')).toBeNull();
+    await selectVideo(7);
+    expect(lessons()[6]).toHaveAttribute('aria-current', 'step');
+    const m = await media();
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge lesson' }));
+    await waitFor(() => expect(lessons()[6]).toHaveTextContent('Acknowledged'));
+    expect(lessons()[6]).toHaveTextContent('Watch for practice');
+    expect(lessons()[6]).not.toHaveTextContent('Watched');
+    expect(meter()).toHaveAttribute('aria-valuenow', '6');
+    expect(records(mock)).toHaveLength(0);
+    expect(within(card()).queryByRole('button', { name: 'Start practice' })).toBeNull();
+    await play(m, 10);
+    await waitFor(() => expect(meter()).toHaveAttribute('aria-valuenow', '7'));
+    expect(lessons()[6]).toHaveTextContent('Watched');
+    expect(lessons()[6]).toHaveTextContent('Acknowledged');
+    expect(await within(card()).findByRole('button', { name: 'Start practice' })).toBeEnabled();
+  });
+
+  it('removes watched indicators and the available practice action on learner switch', async () => {
+    const srv = server('student', { covered: 7 });
+    const { view } = setup('student', srv);
+    expect(await within(await screen.findByTestId('library-practice-card')).findByRole('button', { name: 'Start practice' })).toBeEnabled();
+    srv.seconds.clear();
+    state.learner = 'learner-2';
+    view.rerender(page());
+    expect(screen.queryByRole('button', { name: 'Start practice' })).toBeNull();
+    await waitFor(() => expect(screen.getByRole('progressbar', { name: 'Videos watched for practice' })).toHaveAttribute('aria-valuenow', '0'));
+    expect(within(videoList()).queryByText('Watched')).toBeNull();
+    expect(within(card()).getByTestId('practice-locked-count')).toHaveTextContent('0 of 7 watched');
+    expect(srv.s.creates).toBe(0);
+  });
+
+  it('never gives the current version credit from a previous recording', async () => {
+    const srv = server('student', { covered: 6 });
+    let mismatch = true;
+    const read = srv.rpc;
+    srv.rpc = (name, args) => {
+      const result = read(name, args);
+      if (name === 'get_walkthrough_playback_progress' && mismatch && result.data && 'videos' in result.data && result.data.videos?.length) {
+        result.data.videos[0].videoVersion = 2;
+      }
+      return result;
+    };
+    setup('student', srv);
+    await waitFor(() => expect(within(videoList()).getAllByRole('button')[1]).toHaveTextContent('Watched'));
+    expect(within(videoList()).getAllByRole('button')[0]).not.toHaveTextContent('Watched');
+    expect(screen.queryByRole('progressbar', { name: 'Videos watched for practice' })).toBeNull();
+    expect(screen.getByText('Video progress needs a refresh.')).toBeVisible();
+    expect(within(card()).queryByText('Watched to the end')).toBeNull();
+    mismatch = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh video progress' }));
+    expect(await screen.findByRole('progressbar', { name: 'Videos watched for practice' })).toHaveAttribute('aria-valuenow', '6');
+    expect(within(videoList()).getAllByRole('button')[0]).toHaveTextContent('Watched');
+  });
+
+  it('keeps acknowledgments distinct when playback evidence is unavailable', async () => {
+    setup('student', server('student', { gateDeployed: false }));
+    await screen.findByRole('list', { name: 'Course videos' });
+    await selectVideo(7);
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge lesson' }));
+    await waitFor(() => expect(within(videoList()).getAllByRole('button')[6]).toHaveTextContent('Acknowledged'));
+    expect(within(videoList()).queryByText('Watched')).toBeNull();
+    expect(screen.queryByRole('progressbar', { name: 'Videos watched for practice' })).toBeNull();
+    expect(within(card()).queryByRole('button', { name: 'Start practice' })).toBeNull();
+  });
   it.each(['student', 'test_user'] as const)('%s: the single practice card renders BELOW the seven videos and the player', async (role) => {
     setup(role, server(role, { covered: 7 }));
     await waitFor(() => expect(within(card()).getByRole('button', { name: 'Start practice' })).toBeEnabled());
