@@ -954,6 +954,7 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
         role: 'student',
         content: question,
       });
+      if (reviewingRef.current) return;
       if (saveQuestionError && saveQuestionError.code !== '23505') throw saveQuestionError;
       const { data, error } = await supabase.functions.invoke<{ message: string; role?: 'patient' | 'caregiver' | null }>('patient-chat', {
         body: {
@@ -966,6 +967,7 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
         },
       });
 
+      if (reviewingRef.current) return;
       if (error) throw error;
       if (!data?.message) throw new Error('Patient response missing');
       const reply = readBedsideMessage(
@@ -977,10 +979,12 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
       pendingQuestion.current = null;
       setBedsideInput('');
     } catch (error) {
+      if (reviewingRef.current) return;
       console.error('Error in bedside patient chat:', error);
       setBedsideMessages((prev) => prev.filter((message, index) => !(index === prev.length - 1 && message.role === 'student' && message.content === question)));
       setBedsideInput(question);
       const errorSuffix = await getPatientChatErrorSuffix(error);
+      if (reviewingRef.current) return;
       setBedsideError(`Patient conversation could not be loaded. Check your connection and Retry.${errorSuffix}`);
     } finally {
       sendingQuestion.current = false;
@@ -1290,7 +1294,7 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
                       </div>
                     ))
                   )}
-                  {isPatientReplying && (
+                  {!reviewing && isPatientReplying && (
                     <div className="mr-8 rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-500">
                       {canAddressCaregiver ? 'Waiting for a bedside reply…' : `${getBedsideSpeakerLabel(bedsideConfig.speaker)} is answering…`}
                     </div>

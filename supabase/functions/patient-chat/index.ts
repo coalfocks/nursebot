@@ -35,6 +35,9 @@ const jsonResponse = (body: Record<string, unknown>, status = 200) =>
     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   });
 
+const closedConversation = () =>
+  jsonResponse({ error: 'This bedside conversation is read-only.' }, 409);
+
 const requestLeaseMs = 60_000;
 
 type PatientChatRequest = {
@@ -208,12 +211,13 @@ Deno.serve(async (req) => {
         // Keep this projection compatible with production schemas that do not
         // yet have the optional dedicated mode column. Structured mode is
         // resolved from the pinned nested/legacy configuration instead.
-        'scenario_baseline, room:room_id(emr_context, patient_conversation_prompt, patient_conversation_enabled, patient_participation_reason, patient_speaker_type)',
+        'status, completed_at, scenario_baseline, room:room_id(emr_context, patient_conversation_prompt, patient_conversation_enabled, patient_participation_reason, patient_speaker_type)',
       )
       .eq('id', payload.assignmentId)
       .eq('student_id', authData.user.id)
       .maybeSingle();
     if (assignmentError) throw assignmentError;
+    if (!assignment || assignment.status === 'completed' || assignment.completed_at) return closedConversation();
     const room = Array.isArray(assignment?.room) ? assignment.room[0] : assignment?.room;
     const pinnedRoom = resolvePinnedRoom(room as PatientChatRoom | null, assignment?.scenario_baseline);
     const config = resolvePatientChatConfig(pinnedRoom);
@@ -285,6 +289,19 @@ Deno.serve(async (req) => {
 
       const message = completion.choices[0].message?.content?.trim() ?? '';
       if (!message) throw new Error('Patient response was empty');
+
+      // The learner may have completed the case while the model was replying.
+      const { data: current, error: readError } = await supabaseAdmin
+        .from('student_room_assignments')
+        .select('status, completed_at')
+        .eq('id', payload.assignmentId)
+        .eq('student_id', authData.user.id)
+        .maybeSingle();
+      if (readError) throw readError;
+      if (!current || current.status === 'completed' || current.completed_at) {
+        await markRequestFailed(requestId);
+        return closedConversation();
+      }
 
       const role = resolvePatientReplySpeaker(config.speaker, message, config.prompt);
       const { error: replySaveError } = await supabaseAdmin.from('patient_chat_messages').insert({

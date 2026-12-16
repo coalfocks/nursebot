@@ -313,6 +313,43 @@ describe('Bedside request scope', () => {
     expect(ids[2]).not.toBe(ids[0]);
   });
 
+  it.each(['reply', 'failure'])('keeps saved history intact after a late bedside %s', async outcome => {
+    let settle!: () => void;
+    invoke.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settle = () => {
+        if (outcome === 'reply') resolve({ data: { role: 'caregiver', message: 'Caregiver: A sip.' }, error: null });
+        else reject(new Error('Late network error'));
+      };
+    }));
+    const page = (assignmentStatus: 'in_progress' | 'completed') => (
+      <MemoryRouter>
+        <ChatInterface assignmentId="a-1" roomId={12} roomNumber="402"
+          assignmentStatus={assignmentStatus} scenarioBaseline={baseline} />
+      </MemoryRouter>
+    );
+    const view = render(page('in_progress'));
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Bedside' }));
+    const input = await screen.findByLabelText('Ask the patient or caregiver a question');
+    const question = 'What did he drink?';
+    fireEvent.change(input, { target: { value: question } });
+    fireEvent.submit(input.closest('form')!);
+    await waitFor(() => expect(invoke).toHaveBeenCalledOnce());
+
+    dbState.status = 'completed';
+    dbState.bedside = [
+      { role: 'patient', content: 'Earlier saved reply.' },
+      { role: 'student', content: question },
+    ];
+    if (outcome === 'reply') dbState.bedside.push({ role: 'caregiver', content: 'Caregiver: A sip.' });
+    view.rerender(page('completed'));
+    await screen.findByText('Earlier saved reply.');
+    expect(screen.queryByText('Waiting for a bedside reply…')).toBeNull();
+    await act(async () => { settle(); });
+    expect(screen.getAllByText(question)).toHaveLength(1);
+    expect(screen.queryAllByText('A sip.')).toHaveLength(outcome === 'reply' ? 1 : 0);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
   it('clears a caregiver conversation and draft when navigating to the next assignment', async () => {
     dbState.bedside = [{ role: 'caregiver', content: 'Earlier case.' }];
     const page = (id: string) => <MemoryRouter>
