@@ -76,3 +76,16 @@ describe('school scope label', () => {
     expect(screen.queryByRole('combobox')).toBeNull();
   });
 });
+
+it('distinguishes campuses with the same display name and preserves the actual selection', async () => {
+  db.query.mockResolvedValueOnce({ data: [
+    { id: 's1', name: 'West', display_name: 'College', slug: 'west' },
+    { id: 's2', name: 'East', display_name: 'COLLEGE ', slug: 'east' },
+  ], error: null });
+  render(<SchoolScopeSelector />);
+  const picker = screen.getByRole('combobox');
+  await waitFor(() => expect(picker).toHaveDisplayValue('College (west)'));
+  expect(screen.getByRole('option', { name: 'COLLEGE (east)' })).toHaveValue('s2');
+  fireEvent.change(picker, { target: { value: 's2' } });
+  expect(db.setActiveSchoolId).toHaveBeenCalledWith('s2');
+});

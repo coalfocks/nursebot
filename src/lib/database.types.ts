@@ -2055,6 +2055,8 @@ export type Database = {
       schools: {
         Row: {
           created_at: string
+          display_name: string | null
+          enabled_programs: string[]
           id: string
           name: string
           slug: string
@@ -2062,6 +2064,8 @@ export type Database = {
         }
         Insert: {
           created_at?: string
+          display_name?: string | null
+          enabled_programs?: string[]
           id?: string
           name: string
           slug: string
@@ -2069,6 +2073,8 @@ export type Database = {
         }
         Update: {
           created_at?: string
+          display_name?: string | null
+          enabled_programs?: string[]
           id?: string
           name?: string
           slug?: string
