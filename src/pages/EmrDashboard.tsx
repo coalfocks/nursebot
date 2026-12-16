@@ -69,6 +69,7 @@ import { useEmrMonitoring } from '../features/emr/monitoring/useEmrMonitoring';
 import { resolveEmrTab } from '../features/emr/lib/emrTabs';
 import { datetimeLocalToUtc } from '../features/emr/lib/labDisplayTime';
 import { normalizeTemperatureC } from '../features/emr/lib/temperature';
+import { formatCalendarDate } from '../lib/adminPatients';
 import { ageFromDateOfBirth } from '../lib/patientAge';
 import { LEARNER_PATIENT_BANNER_CLASS } from '../features/emr/learnerPatientBanner';
 
@@ -257,7 +258,7 @@ export default function EmrDashboard() {
   const overviewVitals = overviewVitalsState?.key === vitalsKey ? overviewVitalsState.vital : null;
   // One resolved weight for the header (admin + learner): the shared, cutoff-scoped vitals read for this chart, the same
   // entry the Vitals tab shows. A failed read is "Unavailable" + Retry (never the patient record).
-  const { weight: headerWeight, retry: retryHeaderWeight } = useResolvedPatientWeight(
+  const { weight: headerWeight, retry: retryHeaderWeight, bmi: patientBMI } = useResolvedPatientWeight(
     selectedPatient,
     effectiveAssignmentId,
     selectedPatient?.roomId ?? null,
@@ -302,16 +303,6 @@ export default function EmrDashboard() {
   );
   const [roomMeta, setRoomMeta] = useEpochState<RoomMeta | null>(chartDraftRef, chartDraftKey, null);
   const patientAge = useMemo(() => ageFromDateOfBirth(selectedPatient?.dateOfBirth), [selectedPatient?.dateOfBirth]);
-
-  const headerWeightKg = headerWeight && headerWeight !== 'loading' && headerWeight.status === 'known' ? headerWeight.kg : null;
-  const patientBMI = useMemo(() => {
-    if (!headerWeightKg || !selectedPatient?.gender) return null;
-    
-    // Estimate height based on gender (average adult heights)
-    const avgHeightM = selectedPatient.gender === 'Male' ? 1.75 : 1.62;
-    const bmi = headerWeightKg / (avgHeightM * avgHeightM);
-    return Math.round(bmi * 10) / 10;
-  }, [headerWeightKg, selectedPatient?.gender]);
 
   const isAdminViewer = hasAdminAccess(profile);
   const sidebarPatients =
@@ -1185,7 +1176,7 @@ export default function EmrDashboard() {
               </h1>
               <div className={showAdminLayout ? 'chart-demographics flex items-center gap-4 mt-2 text-sm text-muted-foreground' : 'mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-sm text-slate-200'}>
                 <span>MRN: {selectedPatient.mrn}</span>
-                {educatorAccess && <span>DOB: {new Date(selectedPatient.dateOfBirth).toLocaleDateString()}</span>}
+                {educatorAccess && <span>DOB: {formatCalendarDate(selectedPatient.dateOfBirth)}</span>}
                 <span className={showAdminLayout ? 'font-semibold text-foreground' : 'font-semibold text-white'}>Age: {patientAge ?? '—'}</span>
                 <span data-testid="emr-header-weight" className={showAdminLayout ? 'font-semibold text-foreground' : 'font-semibold text-white'}>
                   Wt: {headerWeight === 'loading' ? '…' : formatResolvedWeight(headerWeight)}

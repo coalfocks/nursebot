@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
+import { calculateBmi, validateChartMeasurements } from '../features/emr/lib/chartValidation';
+import { compareVitalsLatestFirst } from '../features/emr/lib/vitalSelection';
 import {
   acquireChartVitals,
   chartVitalsKey,
@@ -14,6 +16,8 @@ import type { Patient } from '../features/emr/lib/types';
 export type ResolvedPatientWeightState = {
   /** null = no chart; 'loading' = reading; { status: 'unavailable' } = the read failed (show Retry). */
   weight: ResolvedWeight | 'loading' | null;
+  /** Requires a measured height from this same chart and attempt. */
+  bmi: number | null;
   /** Re-read this chart's vitals (shared: recovers the banner, the EMR header and the Vitals tab together). */
   retry: () => void;
 };
@@ -54,5 +58,12 @@ export function useResolvedPatientWeight(
 ): ResolvedPatientWeightState {
   const { read, retry } = useChartVitalsRead(patient?.id ?? null, assignmentId, patient?.roomId ?? roomId ?? null);
   const weight = read === null ? null : resolveWeightFromRead(patient?.weightKg ?? null, read);
-  return { weight, retry };
+  const height = read?.status === 'ok'
+    ? read.rows.filter(row => row.height != null).sort(compareVitalsLatestFirst)[0]?.height
+    : undefined;
+  const bmi = weight && weight !== 'loading' && weight.status === 'known' && height != null
+    && validateChartMeasurements({ heightCm: height }).length === 0
+    ? calculateBmi(weight.kg, height)
+    : null;
+  return { weight, retry, bmi };
 }

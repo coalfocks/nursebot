@@ -95,6 +95,26 @@ beforeEach(() => {
 afterEach(() => resetChartVitalsForTests());
 
 describe('EMR header weight: failed read vs confirmed empty', () => {
+  it('shows the same calendar DOB as the patient directory', async () => {
+    renderDashboard();
+    await waitFor(() => expect(headerWeight()).toBe('Wt: 12 kg'));
+    const expected = new Date(Date.UTC(2000, 0, 1)).toLocaleDateString(undefined, { timeZone: 'UTC' });
+    expect(screen.getByText('DOB: ' + expected)).toBeInTheDocument();
+  });
+
+  it('does not infer height or BMI from gender when height was never charted', async () => {
+    renderDashboard();
+    await waitFor(() => expect(headerWeight()).toBe('Wt: 12 kg'));
+    expect(screen.getByText('BMI: —')).toBeInTheDocument();
+  });
+
+  it('uses charted height in centimeters with the visible chart weight', async () => {
+    serverRows.pA = [{ ...vital('m1', PA, 12), height: 100 }];
+    renderDashboard();
+    await waitFor(() => expect(headerWeight()).toBe('Wt: 12 kg'));
+    expect(screen.getByText('BMI: 12')).toBeInTheDocument();
+  });
+
   it('failed read: Unavailable (not the 16.2 kg record) with Retry; Retry recovers the charted 12 kg', async () => {
     down.pA = true;
     renderDashboard();
