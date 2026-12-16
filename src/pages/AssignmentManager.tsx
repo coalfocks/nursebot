@@ -679,12 +679,20 @@ export default function AssignmentManager() {
     const ids = request.assignments.map((assignment) => assignment.id);
     for (let start = 0; start < ids.length; start += ASSIGNMENT_BATCH_SIZE) {
       if (!canContinueCreate(scope)) throw new Error('School selection changed.');
-      const { data, error } = await withTimeout(supabase
-        .from('student_room_assignments')
-        .select('id')
-        .in('id', ids.slice(start, start + ASSIGNMENT_BATCH_SIZE)), 'Checking assignments');
-      if (error) throw error;
-      for (const row of data ?? []) existingIds.add(row.id);
+      const batch = ids.slice(start, start + ASSIGNMENT_BATCH_SIZE);
+      // A server cap smaller than the write batch must not turn existing IDs into a retry.
+      const rows = await withTimeout(readCatalogPages<{ id: string }>((first, last) => {
+        if (!canContinueCreate(scope)) throw new Error('School selection changed.');
+        return supabase.from('student_room_assignments')
+          .select('id', { count: 'exact' })
+          .in('id', batch)
+          .order('id')
+          .range(first, last);
+      }, 'Assignment verification is incomplete. Please retry.'), 'Checking assignments');
+      for (const row of rows) {
+        if (!batch.includes(row.id)) throw new Error('Unexpected assignment in verification.');
+        existingIds.add(row.id);
+      }
     }
     return {
       existingIds,
@@ -923,7 +931,7 @@ export default function AssignmentManager() {
     } catch (error) {
       console.error('Error assigning case:', error);
       const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'ASSIGNMENT_CREATE_FAILED';
-      fail(code, error instanceof Error ? error.message : 'Assignment creation failed; no confirmation was received. Your draft is retained.');
+      fail(code, error instanceof Error ? error.message : 'Could not confirm the assignments. Retry the original request to check which cases were saved.');
     } finally {
       setCreateInFlight(false);
     }
