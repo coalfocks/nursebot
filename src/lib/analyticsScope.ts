@@ -1,3 +1,4 @@
+import { clinicalTagKey, normalizeClinicalTag } from './clinicalRoomTags';
 import { inReview, reviewLabels, reviewKeys, type ReviewFocus } from './analyticsReview';
 // Educator Analytics scope: one definition of "what the screen is showing", stored in URL search params so the
 // same scope survives refresh, opening evidence, and coming back. The page, the scope summary, and the Excel export
@@ -14,6 +15,7 @@ export type AnalyticsScope = {
   from: string;
   to: string;
   specialty: string;
+  clinicalTag: string;
   caseId: string;
   status: string;
   learnerId: string;
@@ -22,7 +24,7 @@ export type AnalyticsScope = {
   focus: ReviewFocus;
 };
 
-export const DEFAULT_ANALYTICS_SCOPE: AnalyticsScope = { time: 'all', from: '', to: '', specialty: 'all', caseId: 'all', status: 'all', learnerId: 'all', includeTest: false, minTheme: 3, focus: 'all' };
+export const DEFAULT_ANALYTICS_SCOPE: AnalyticsScope = { time: 'all', from: '', to: '', specialty: 'all', clinicalTag: '', caseId: 'all', status: 'all', learnerId: 'all', includeTest: false, minTheme: 3, focus: 'all' };
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const date = (value: string | null) => {
@@ -41,6 +43,7 @@ export const parseAnalyticsScope = (params: URLSearchParams): AnalyticsScope => 
     from: date(params.get('from')),
     to: date(params.get('to')),
     specialty: text(params.get('specialty')),
+    clinicalTag: normalizeClinicalTag(params.get('tag') ?? ''),
     caseId: text(params.get('case')),
     status: status && (ANALYTICS_STATUSES as readonly string[]).includes(status) ? status : 'all',
     learnerId: text(params.get('learner')),
@@ -58,6 +61,7 @@ export const serializeAnalyticsScope = (scope: AnalyticsScope, schoolId: string 
   if (scope.time === 'custom' && scope.from) params.set('from', scope.from);
   if (scope.time === 'custom' && scope.to) params.set('to', scope.to);
   if (scope.specialty !== 'all') params.set('specialty', scope.specialty);
+  if (scope.clinicalTag) params.set('tag', scope.clinicalTag);
   if (scope.caseId !== 'all') params.set('case', scope.caseId);
   if (scope.status !== 'all') params.set('status', scope.status);
   if (scope.learnerId !== 'all') params.set('learner', scope.learnerId);
@@ -101,7 +105,9 @@ export function matchesAnalyticsSpecialty(row: AnalyticsRow, specialty: string):
 export const filterAnalyticsRows = (rows: AnalyticsRow[], scope: AnalyticsScope, now: Date = new Date()): AnalyticsRow[] => {
   const from = effectiveFromDate(scope, now);
   const to = effectiveToDate(scope, now);
+  const topic = clinicalTagKey(scope.clinicalTag || '');
   return rows.filter((row) => {
+    if (topic && !row.clinicalTags?.some((tag) => clinicalTagKey(tag) === topic)) return false;
     if (!scope.includeTest && row.studentRole === 'test_user') return false;
     if (!inReview(row, scope.focus)) return false;
     if (!matchesAnalyticsSpecialty(row, scope.specialty)) return false;
@@ -130,6 +136,7 @@ export const describeAnalyticsScope = (scope: AnalyticsScope, labels: ScopeLabel
     ['School', labels.schoolName],
     ['Dates', dates],
     ['Specialty', scope.specialty === 'all' ? 'All specialties' : scope.specialty],
+    ...(scope.clinicalTag ? [['Clinical tag', scope.clinicalTag] as [string, string]] : []),
     ['Case', scope.caseId === 'all' ? 'All cases' : `Room ${labels.caseLabel ?? scope.caseId}`],
     ['Learner', scope.learnerId === 'all' ? 'All learners' : labels.learnerName ?? 'Learner not found in this scope'],
     ['Status', scope.status === 'all' ? 'All statuses' : scope.status.replace('_', ' ')],

@@ -2311,6 +2311,11 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      get_completed_assignment_clinical_tags: { Args: { p_assignment_id: string }; Returns: string[] }
+      save_room_clinical_tags: {
+        Args: { p_room_id: number; p_labels: string[]; p_expected_labels: string[] }
+        Returns: string[]
+      }
       delete_simulation_patient: {
         Args: { p_patient_id: string; p_expected_school_id: string | null; p_confirmation: string | null }
         Returns: Json
