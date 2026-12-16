@@ -765,16 +765,18 @@ export const emrApi = {
     const ids = Array.from(new Set(rows.map((r) => r.id).filter(Boolean)));
     const byId = new Map<string, Patient>();
     for (let i = 0; i < ids.length; i += DIRECTORY_ID_CHUNK) {
-      const { data, error } = await supabase
+      const { data, error, count } = await supabase
         .from('patients')
-        .select('*, room:room_id(id, room_number)')
+        .select('*', { count: 'exact' })
         .in('id', ids.slice(i, i + DIRECTORY_ID_CHUNK))
         .is('deleted_at', null);
       if (error) throw new Error(error.message || 'Failed to load patients.');
-      for (const row of data ?? []) {
-        const patient = mapPatient(row);
-        const roomData = row.room as { id: number; room_number: string } | null;
-        if (roomData?.room_number) patient.room = roomData.room_number;
+      if (!Array.isArray(data) || (count != null && count !== data.length)) {
+        throw new Error('Incomplete patient list. Reload the directory.');
+      }
+      // The reverse link can be stale, even when no active room is authorized.
+      for (const row of data) {
+        const patient = mapPatient({ ...row, room_id: null });
         byId.set(patient.id, patient);
       }
     }
@@ -794,12 +796,14 @@ export const emrApi = {
       const byLabel = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
       for (let i = 0; i < toResolve.length; i += DIRECTORY_ID_CHUNK) {
         const chunk = toResolve.slice(i, i + DIRECTORY_ID_CHUNK);
-        const { data, error } = await supabase
+        const { data, error, count } = await supabase
           .from('rooms')
-          .select('id, room_number, patient_id, school_id, available_school_ids, is_active, school:school_id(name)')
+          .select('id, room_number, patient_id, school_id, available_school_ids, is_active, school:school_id(name)', { count: 'exact' })
           .in('patient_id', chunk);
         // Fail closed like the rest of the directory: a failed link lookup must not pass as "no room".
-        if (error || !Array.isArray(data)) throw new Error(error?.message || 'Failed to load room links.');
+        if (error || !Array.isArray(data) || (count != null && count !== data.length)) {
+          throw new Error(error?.message || 'Incomplete room links. Reload the directory.');
+        }
         const linked = new Map<string, Array<{ id: number; label: string }>>();
         for (const raw of data as unknown as Array<Omit<EmrRoomScope, 'school_name'> & { school?: { name?: string | null } | null }>) {
           const room: EmrRoomScope = {
@@ -831,12 +835,13 @@ export const emrApi = {
             if (found.length === 1) {
               patient.roomId = found[0].id;
               patient.room = found[0].label;
-            } else if (duplicated.length) {
-              patient.roomId = null;
-              patient.room = expectedSorted.join(' / ');
-              patient.roomStagesUnverified = `more than one room is labelled ${duplicated.join(', ')}`;
+            } else {
+              patient.roomStagesUnverified = duplicated.length
+                ? `more than one room is labelled ${duplicated[0]}`
+                : `room ${expectedSorted[0]} could not be found`;
+              if (duplicated.length || !patient.room) patient.room = expectedSorted[0];
             }
-            continue; // none found: unchanged (as before)
+            continue;
           }
           // Shared chart: patients.room_id (maybe just one stage) is never a default.
           patient.roomId = null;

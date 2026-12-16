@@ -1,8 +1,10 @@
+import { createClient } from '@supabase/supabase-js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AdminPatientsError,
   createRequestSequencer,
   fetchAdminPatients,
+  fetchTeachingChartIds,
   formatRoomLabels,
   sharingBadge,
 } from './adminPatients';
@@ -57,12 +59,66 @@ describe('sharingBadge / read-only flags', () => {
 });
 
 describe('fetchAdminPatients', () => {
+  function pagedClient(lastPage: string[], total = 3) {
+    const requests: URL[] = [];
+    const client = createClient('https://simulation.invalid', 'test-key', {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      global: {
+        fetch: async (input, init) => {
+          const url = new URL(String(input));
+          requests.push(url);
+          const offset = Number(url.searchParams.get('offset'));
+          const page = offset === 0 ? ['p1', 'p2'] : lastPage;
+          const count = offset === 0 ? 3 : total;
+          const exact = new Headers(init?.headers).get('prefer')?.includes('count=exact');
+          return new Response(JSON.stringify(page.map((id) => row({ id }))), {
+            status: 206,
+            headers: { 'Content-Range': `${offset}-${offset + page.length - 1}/${exact ? count : '*'}` },
+          });
+        },
+      },
+    });
+    return { client, requests };
+  }
+
+  it('reads past a low server row cap, with a stable tie-breaker for matching patient names', async () => {
+    const { client, requests } = pagedClient(['p3']);
+    const charts = await fetchAdminPatients('school-a', client);
+    expect(charts.map((chart) => chart.id)).toEqual(['p1', 'p2', 'p3']);
+    expect(requests.map((url) => url.searchParams.get('offset'))).toEqual(['0', '2']);
+    for (const url of requests) expect(url.searchParams.get('order')).toBe('last_name.asc,first_name.asc,id.asc');
+  });
+
+  it('rejects incomplete, overlapping or changing pages instead of showing partial charts', async () => {
+    for (const { client } of [pagedClient([]), pagedClient(['p2']), pagedClient(['p3'], 4)]) {
+      await expect(fetchAdminPatients('school-a', client)).rejects.toBeInstanceOf(AdminPatientsError);
+    }
+  });
+
+  it('rejects global or foreign-owned rows in a scoped response, but accepts shared teaching charts', async () => {
+    for (const access of ['all', 'owned']) {
+      const rpc = async () => ({ data: [row({ access, school_id: 'school-b' })], error: null });
+      await expect(fetchAdminPatients('school-a', { rpc })).rejects.toBeInstanceOf(AdminPatientsError);
+    }
+    const rpc = async () => ({ data: [row({ access: 'shared', school_id: 'school-b' })], error: null });
+    expect(await fetchAdminPatients('school-a', { rpc })).toMatchObject([{ id: 'p1', editable: false }]);
+  });
+
+  it('keeps teaching flags beyond a server limit without accepting unrelated ids', async () => {
+    const ids = Array.from({ length: 251 }, (_, i) => 'id-' + i);
+    const rpc = async (_fn: string, args: Record<string, unknown>) => ({
+      data: [...(args.p_patient_ids as string[]).slice(0, 200), 'unrelated'],
+      error: null,
+    });
+    expect(await fetchTeachingChartIds(ids, { rpc })).toEqual(new Set(ids));
+  });
+
   it('sends only the requested school id to the server RPC', async () => {
     const rpc = vi.fn(async () => ({ data: [row()], error: null }));
     await fetchAdminPatients('school-a', { rpc });
-    expect(rpc).toHaveBeenCalledWith('admin_list_school_patients', { p_school_id: 'school-a' });
+    expect(rpc).toHaveBeenCalledWith('admin_list_school_patients', { p_school_id: 'school-a' }, { count: 'exact' });
     await fetchAdminPatients(null, { rpc });
-    expect(rpc).toHaveBeenLastCalledWith('admin_list_school_patients', { p_school_id: null });
+    expect(rpc).toHaveBeenLastCalledWith('admin_list_school_patients', { p_school_id: null }, { count: 'exact' });
   });
 
   it('fails closed: shared rows are read-only even if the payload claims editable', async () => {

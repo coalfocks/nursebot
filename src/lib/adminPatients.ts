@@ -27,8 +27,14 @@ export interface AdminPatientRow {
 
 export const ADMIN_PATIENTS_RPC = 'admin_list_school_patients';
 
-type RpcResult = { data: unknown; error: { message?: string; code?: string } | null };
-type RpcClient = { rpc: (fn: string, args: Record<string, unknown>) => PromiseLike<RpcResult> };
+type RpcResult = { count?: number | null; data: unknown; error: { message?: string; code?: string } | null };
+interface DirectoryQuery extends PromiseLike<RpcResult> {
+  order(column: string): DirectoryQuery;
+  range(start: number, end: number): DirectoryQuery;
+}
+type RpcClient = {
+  rpc(fn: string, args: Record<string, unknown>, options?: { count: 'exact' }): PromiseLike<RpcResult> | DirectoryQuery;
+};
 
 const ACCESS = new Set<AdminPatientAccess>(['owned', 'shared', 'all']);
 
@@ -63,10 +69,37 @@ const normalizeRow = (raw: unknown): AdminPatientRow => {
 };
 
 export async function fetchAdminPatients(schoolId: string | null, client: RpcClient = supabase as unknown as RpcClient) {
-  const { data, error } = await client.rpc(ADMIN_PATIENTS_RPC, { p_school_id: schoolId });
-  if (error) throw new AdminPatientsError(error.message ?? 'Failed to load patients.', error.code ?? null);
-  if (!Array.isArray(data)) throw new AdminPatientsError('Unexpected patients response.', null);
-  return data.map(normalizeRow);
+  const rows: AdminPatientRow[] = [];
+  const seen = new Set<string>();
+  const incomplete = () => new AdminPatientsError('Patient list changed or is incomplete. Reload the directory.', null);
+  let total: number | undefined;
+  do {
+    const query = client.rpc(ADMIN_PATIENTS_RPC, { p_school_id: schoolId }, { count: 'exact' });
+    // A PostgREST server can cap a page below our requested size. Plain RPC adapters
+    // return the whole array and cannot fetch additional ranges.
+    const pageable = 'range' in query && 'order' in query;
+    const { data, error, count } = await (pageable
+      ? query.order('last_name').order('first_name').order('id').range(rows.length, rows.length + 499)
+      : query);
+    if (error) throw new AdminPatientsError(error.message ?? 'Failed to load patients.', error.code ?? null);
+    if (!Array.isArray(data)) throw new AdminPatientsError('Unexpected patients response.', null);
+    const expected = pageable ? count : (count ?? data.length);
+    if (expected == null || !Number.isSafeInteger(expected) || expected < 0) throw incomplete();
+    total ??= expected;
+    if (expected !== total || rows.length + data.length > total || (!data.length && rows.length < total)) throw incomplete();
+    for (const raw of data) {
+      const patient = normalizeRow(raw);
+      if (!patient.id.trim() || seen.has(patient.id)) throw incomplete();
+      if (schoolId && (patient.access === 'all' ||
+        (patient.access === 'owned' && patient.school_id != null && patient.school_id !== schoolId))) {
+        throw new AdminPatientsError('Patient list does not match the selected school.', 'ADMIN_PATIENTS_SCHOOL_FORBIDDEN');
+      }
+      seen.add(patient.id);
+      rows.push(patient);
+    }
+    if (!pageable && rows.length !== total) throw incomplete();
+  } while (rows.length < total);
+  return rows;
 }
 
 export const TEACHING_CHART_IDS_RPC = 'patient_teaching_chart_ids';
@@ -83,9 +116,19 @@ export async function fetchTeachingChartIds(
   const unique = Array.from(new Set(ids.filter(Boolean)));
   if (!unique.length) return new Set();
   try {
-    const { data, error } = await client.rpc(TEACHING_CHART_IDS_RPC, { p_patient_ids: unique });
-    if (error || !Array.isArray(data)) return null;
-    return new Set(data.filter((v): v is string => typeof v === 'string'));
+    // This helper returns at most one identifier per input. Limit each request
+    // so a large directory cannot lose teaching flags at the API row limit.
+    const linked = new Set<string>();
+    for (let start = 0; start < unique.length; start += 100) {
+      const batch = unique.slice(start, start + 100);
+      const { data, error } = await client.rpc(TEACHING_CHART_IDS_RPC, { p_patient_ids: batch });
+      if (error || !Array.isArray(data)) return null;
+      const requested = new Set(batch);
+      for (const id of data) {
+        if (typeof id === 'string' && requested.has(id)) linked.add(id);
+      }
+    }
+    return linked;
   } catch {
     return null;
   }

@@ -17,17 +17,17 @@ const patientRow = (id: string, n: number, over: Partial<PatientRow> = {}): Pati
 });
 const dirRow = (id: string, labels: string[]) => ({ id, room_labels: labels });
 
-type World = { patients: PatientRow[]; rooms: RoomRow[]; directory: Array<{ id: string; room_labels: string[] }>; roomsError?: boolean };
+type World = { patients: PatientRow[]; rooms: RoomRow[]; directory: Array<{ id: string; room_labels: string[] }>; roomsError?: boolean; capped?: 'rooms' | 'patients' };
 const install = (world: World) => {
   mocks.fetchAdminPatients.mockResolvedValue(world.directory);
   mocks.from.mockImplementation((table: string) => ({
     select: () => ({
       in: (_col: string, ids: string[]) => {
         if (table === 'patients') {
-          return { is: () => Promise.resolve({ data: world.patients.filter((p) => ids.includes(String(p.id))), error: null }) };
+          return { is: () => Promise.resolve({ count: world.capped === 'patients' ? 999 : undefined, data: world.patients.filter((p) => ids.includes(String(p.id))), error: null }) };
         }
         if (world.roomsError) return Promise.resolve({ data: null, error: { message: 'rooms read failed' } });
-        return Promise.resolve({ data: world.rooms.filter((r) => r.patient_id && ids.includes(r.patient_id)), error: null });
+        return Promise.resolve({ count: world.capped === 'rooms' ? 999 : undefined, data: world.rooms.filter((r) => r.patient_id && ids.includes(r.patient_id)), error: null });
       },
     }),
   }));
@@ -94,6 +94,33 @@ describe('listPatientDirectory resolves authorized active room links (42 schools
       expect(by(key).roomChoices).toBeUndefined();
       expect(by(key).room).toBe('Synthetic Service');
     }
+  });
+
+  it('ignores stale reverse links when the forward link is missing, inaccessible or unnamed', async () => {
+    const world = buildSchool(4);
+    world.rooms = world.rooms.filter((r) => r.id !== 4001);
+    for (const p of world.patients) {
+      Object.assign(p, { room_id: 4102, room: { id: 4102, room_number: 'L&D 04 C' } });
+    }
+    world.patients[0].service = null;
+    install(world);
+    const patients = await emrApi.listPatientDirectory(world.schoolId);
+    const chart = (key: string) => patients.find((p) => p.id === 'p-4-' + key)!;
+    for (const key of ['201', 'other-school', 'archived', 'no-link']) {
+      expect(chart(key).roomId ?? null).toBeNull();
+      expect(chart(key).room).not.toBe('L&D 04 C');
+    }
+    expect(chart('201').room).toBe('201');
+    expect(chart('201').roomStagesUnverified).toMatch(/201 could not be found/);
+    expect(chart('no-link').room).toBe('Synthetic Service');
+    expect(chart('no-link').roomStagesUnverified).toBeUndefined();
+    expect(chart('205')).toMatchObject({ roomId: 4002, room: '205' });
+  });
+
+  it.each(['rooms', 'patients'] as const)('refuses a truncated %s lookup', async (table) => {
+    const world = buildSchool(4);
+    install({ ...world, capped: table });
+    await expect(emrApi.listPatientDirectory(world.schoolId)).rejects.toThrow(/reload the directory/i);
   });
 
   it('resolves in chunks for large directories', async () => {
