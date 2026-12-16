@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Loader2, Users, GraduationCap, TrendingUp, Filter, Search, BookOpen } from 'lucide-react';
+import { Loader2, Users, GraduationCap, TrendingUp, Search, BookOpen } from 'lucide-react';
 import AdminLayout from '../components/admin/AdminLayout';
 import { supabase } from '../lib/supabase';
 import type { Database } from '../lib/database.types';
@@ -7,6 +7,8 @@ import { Link } from 'react-router-dom';
 import { useAuthStore } from '../stores/authStore';
 import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
 import BulkUserUpload from '../components/admin/BulkUserUpload';
+import { completeRoster } from '../lib/completeRoster';
+import { normalizeStudentSpecialty, STUDENT_SPECIALTIES } from '../../supabase/functions/_shared/student-import';
 import { hasAdminAccess, isSuperAdmin } from '../lib/roles';
 
 type ProfileRow = Database['public']['Tables']['profiles']['Row'];
@@ -26,6 +28,16 @@ const ROLE_OPTIONS: Array<{ value: ProfileRow['role']; label: string }> = [
 ];
 
 export default function AdminStudents() {
+  const { profile, user, activeSchoolId } = useAuthStore();
+  if (!profile || !hasAdminAccess(profile) || !user?.id || profile.id !== user.id
+    || (!isSuperAdmin(profile) && !profile.school_id)) {
+    return <main role="alert" className="p-6">Sign in with a verified administrator account to view students.</main>;
+  }
+  const schoolId = isSuperAdmin(profile) ? activeSchoolId : profile.school_id;
+  return <ScopedStudents key={JSON.stringify([user.id,profile.role,schoolId])} />;
+}
+
+function ScopedStudents() {
   const { profile, activeSchoolId } = useAuthStore();
   const hasAdmin = hasAdminAccess(profile);
   const isSuper = isSuperAdmin(profile);
@@ -34,65 +46,51 @@ export default function AdminStudents() {
   const [error, setError] = useState<string | null>(null);
   const [roleMessage, setRoleMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [students, setStudents] = useState<StudentSummary[]>([]);
+  const [rosterRevision, setRosterRevision] = useState(0);
+  const [loadedRoster, setLoadedRoster] = useState<{ schoolId: string | null; isSuper: boolean } | null>(null);
+  const hasScopedRoster = loadedRoster?.schoolId === scopedSchoolId && loadedRoster.isSuper === isSuper;
   const [searchTerm, setSearchTerm] = useState('');
+  const [specialtyFilter, setSpecialtyFilter] = useState('all');
   const [yearFilter, setYearFilter] = useState<'all' | number>('all');
   const [performanceFilter, setPerformanceFilter] = useState<'all' | 'high' | 'medium' | 'low'>('all');
   const [roleFilter, setRoleFilter] = useState<'all' | 'student' | 'test_user'>('all');
   const [roleUpdating, setRoleUpdating] = useState<Set<string>>(new Set());
 
-  const loadAllAssignments = async (schoolId: string | null) => {
-    const rows: AssignmentRow[] = [];
-    const pageSize = 1000;
-    let from = 0;
-
-    while (true) {
-      let query = supabase
-        .from('student_room_assignments')
-        .select('id, student_id, status, feedback_status, communication_score, mdm_score, created_at, completed_at, school_id')
-        .eq('is_sandbox', false)
-        .range(from, from + pageSize - 1);
-      if (schoolId) query = query.eq('school_id', schoolId);
-      const { data, error } = await query;
-      if (error) throw error;
-      const page = (data ?? []) as AssignmentRow[];
-      rows.push(...page);
-      if (page.length < pageSize) break;
-      from += pageSize;
-    }
-
-    return rows;
-  };
+  const [page, setPage] = useState(0);
+  const pageSize = 50;
 
   useEffect(() => {
     let isMounted = true;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => {
+      if (!isMounted) return;
+      controller.abort();
+      setStudents([]);
+      setLoading(false);
+      setError('The roster took too long to load. Retry to fetch the full selection.');
+    }, 60000);
 
     const loadStudents = async () => {
       if (!hasAdmin) return;
       setLoading(true);
       setError(null);
       try {
-        let profileQuery = supabase
-          .from('profiles')
-          .select('id, full_name, study_year, specialization_interest, phone_number, sms_consent, created_at, role, school_id')
-          .order('full_name');
-
-        if (scopedSchoolId) {
-          profileQuery = profileQuery.eq('school_id', scopedSchoolId);
-        }
-
-        if (isSuper) {
-          profileQuery = profileQuery.in('role', ['student', 'test_user']);
-        } else {
-          profileQuery = profileQuery.eq('role', 'student');
-        }
-
-        const [{ data: profileRows, error: profileError }, assignmentRows] =
-          await Promise.all([
-            profileQuery,
-            loadAllAssignments(scopedSchoolId),
-          ]);
-
-        if (profileError) throw profileError;
+        const [profileRows, assignmentRows] = await Promise.all([
+          completeRoster<ProfileRow>((from, through) => {
+            let query = supabase.from('profiles')
+              .select('id, full_name, study_year, specialization_interest, phone_number, sms_consent, created_at, role, school_id', { count: 'exact' });
+            if (scopedSchoolId) query = query.eq('school_id', scopedSchoolId);
+            query = isSuper ? query.in('role', ['student','test_user']) : query.eq('role','student');
+            return query.order('full_name').order('id').range(from, through).abortSignal(controller.signal);
+          }, scopedSchoolId, row => row.role === 'student' || (isSuper && row.role === 'test_user'), controller.signal),
+          completeRoster<AssignmentRow>((from, through) => {
+            let query = supabase.from('student_room_assignments')
+              .select('id, student_id, status, feedback_status, communication_score, mdm_score, created_at, completed_at, school_id, is_sandbox', { count: 'exact' })
+              .eq('is_sandbox', false);
+            if (scopedSchoolId) query = query.eq('school_id',scopedSchoolId);
+            return query.order('id').range(from, through).abortSignal(controller.signal);
+          }, scopedSchoolId, row => row.is_sandbox === false, controller.signal),
+        ]);
 
         const assignmentsByStudent = new Map<string, AssignmentRow[]>();
         (assignmentRows as AssignmentRow[] | null)?.forEach((assignment) => {
@@ -105,7 +103,7 @@ export default function AdminStudents() {
           const studentAssignments = assignmentsByStudent.get(profile.id) ?? [];
           const completedAssignments = studentAssignments.filter((assignment) => assignment.status === 'completed');
           const activeAssignments = studentAssignments.filter(
-            (assignment) => assignment.status !== 'completed',
+            (assignment) => ['assigned','in_progress','bedside'].includes(assignment.status ?? ''),
           );
 
           const scores = completedAssignments
@@ -126,16 +124,20 @@ export default function AdminStudents() {
           };
       }) ?? [];
 
-        if (isMounted) {
+        if (isMounted && !controller.signal.aborted) {
+          setPage(0);
           setStudents(summaries);
+          setLoadedRoster({ schoolId: scopedSchoolId, isSuper });
           setRoleMessage(null);
         }
       } catch (err) {
-        console.error('Failed to load students', err);
-        if (isMounted) {
+        if (isMounted && !controller.signal.aborted) {
+          controller.abort();
+          setStudents([]);
           setError(err instanceof Error ? err.message : 'Unable to load students');
         }
       } finally {
+        window.clearTimeout(timeout);
         if (isMounted) {
           setLoading(false);
         }
@@ -146,18 +148,24 @@ export default function AdminStudents() {
 
     return () => {
       isMounted = false;
+      window.clearTimeout(timeout);
+      controller.abort();
     };
-  }, [hasAdmin, scopedSchoolId, isSuper]);
+  }, [hasAdmin, scopedSchoolId, isSuper, rosterRevision]);
 
   const filteredStudents = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
+    const specialty = normalizeStudentSpecialty(term);
     return students.filter((student) => {
       const { profile, averageScore } = student;
       const matchesSearch =
         term === '' ||
-        profile.full_name.toLowerCase().includes(term) ||
+        (profile.full_name ?? '').toLowerCase().includes(term) ||
+        (!!specialty && normalizeStudentSpecialty(profile.specialization_interest ?? '') === specialty) ||
         profile.specialization_interest?.toLowerCase().includes(term);
 
+      const interest = normalizeStudentSpecialty(profile.specialization_interest ?? '');
+      if (specialtyFilter !== 'all' && (specialtyFilter === 'unlisted' ? !!interest : interest !== specialtyFilter)) return false;
       const matchesYear = yearFilter === 'all' || profile.study_year === yearFilter;
       const matchesPerformance =
         performanceFilter === 'all' ||
@@ -170,8 +178,11 @@ export default function AdminStudents() {
 
       return matchesSearch && matchesYear && matchesPerformance && (!isSuper || matchesRole);
     });
-  }, [students, searchTerm, yearFilter, performanceFilter, roleFilter, isSuper]);
+  }, [students, searchTerm, specialtyFilter, yearFilter, performanceFilter, roleFilter, isSuper]);
 
+  const last = Math.max(0, Math.ceil(filteredStudents.length / pageSize) - 1);
+  const currentPage = Math.min(last, page);
+  const start = currentPage * pageSize;
   const stats = useMemo(() => {
     if (students.length === 0) {
       return {
@@ -257,7 +268,7 @@ export default function AdminStudents() {
     );
   }
 
-  if (loading) {
+  if (loading && !hasScopedRoster) {
     return (
       <AdminLayout>
         <div className="flex h-full items-center justify-center py-24">
@@ -267,17 +278,6 @@ export default function AdminStudents() {
     );
   }
 
-  if (error) {
-    return (
-      <AdminLayout>
-        <div className="px-6 py-10">
-          <div className="rounded-lg border border-red-200 bg-red-50 p-6 text-sm text-red-800">
-            {error}
-          </div>
-        </div>
-      </AdminLayout>
-    );
-  }
 
   return (
     <AdminLayout>
@@ -285,24 +285,21 @@ export default function AdminStudents() {
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div>
             <h1 className="text-3xl font-semibold text-slate-900">Student Management</h1>
-            <p className="text-sm text-slate-500">Track student progress, performance, and assignments across schools.</p>
+            <p className="text-sm text-slate-500">Track student progress, performance and assignments {isSuper && !scopedSchoolId ? 'across schools' : 'at this school'}.</p>
           </div>
           <div className="flex flex-col gap-2 md:flex-row md:items-center">
             <SchoolScopeSelector className="md:w-56" label="School scope" />
-            <button
-              type="button"
-              className="flex items-center rounded-md border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <Filter className="mr-2 h-4 w-4" />
-              Advanced Filters
-            </button>
-            <BulkUserUpload onSuccess={() => {
-              // Trigger a refresh by reloading the page
-              window.location.reload();
-            }} />
+            <BulkUserUpload onSuccess={() => setRosterRevision(revision => revision + 1)} />
           </div>
         </div>
 
+        {error && (
+          <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-6 text-sm text-red-800">
+            {error}
+            <button type="button" className="ml-2 font-semibold underline" onClick={() => setRosterRevision(value=>value+1)}>Retry roster</button>
+          </div>
+        )}
+        {!error && <>
         <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <article className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
             <div className="flex items-center justify-between">
@@ -331,7 +328,7 @@ export default function AdminStudents() {
                 <BookOpen className="h-5 w-5" />
               </span>
             </div>
-            <p className="mt-2 text-xs text-slate-500">Assignments in assigned or in-progress states</p>
+            <p className="mt-2 text-xs text-slate-500">Assigned, in progress or at bedside</p>
           </article>
 
           <article className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
@@ -370,17 +367,25 @@ export default function AdminStudents() {
                 type="search"
                 placeholder="Search by name or specialization..."
                 value={searchTerm}
-                onChange={(event) => setSearchTerm(event.target.value)}
+                aria-label="Search by learner or specialty" onChange={(event) => { setPage(0); setSearchTerm(event.target.value); }}
                 className="w-full rounded-md border border-slate-200 py-2 pl-9 pr-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
               />
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
             </div>
 
+            <select aria-label="Specialty interest" value={specialtyFilter}
+              className="rounded-md border border-slate-200 px-3 py-2 text-sm"
+              onChange={event => { setSpecialtyFilter(event.target.value); setPage(0); }}>
+              <option value="all">All specialties</option>
+              {STUDENT_SPECIALTIES.map(label => <option key={label} value={label}>{label}</option>)}
+              <option value="unlisted">Other or unspecified</option>
+            </select>
             <select
+              aria-label="Study year"
               value={yearFilter}
               onChange={(event) => {
                 const value = event.target.value === 'all' ? 'all' : Number(event.target.value) as 'all' | number;
-                setYearFilter(value);
+                setPage(0); setYearFilter(value);
               }}
               className="rounded-md border border-slate-200 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
             >
@@ -393,8 +398,8 @@ export default function AdminStudents() {
             </select>
 
             <select
-              value={performanceFilter}
-              onChange={(event) => setPerformanceFilter(event.target.value as 'all' | 'high' | 'medium' | 'low')}
+              aria-label="Performance" value={performanceFilter}
+              onChange={(event) => { setPage(0); setPerformanceFilter(event.target.value as 'all' | 'high' | 'medium' | 'low'); }}
               className="rounded-md border border-slate-200 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
             >
               <option value="all">All Performance</option>
@@ -405,8 +410,8 @@ export default function AdminStudents() {
 
             {isSuper && (
               <select
-                value={roleFilter}
-                onChange={(event) => setRoleFilter(event.target.value as 'all' | 'student' | 'test_user')}
+                aria-label="Role" value={roleFilter}
+                onChange={(event) => { setPage(0); setRoleFilter(event.target.value as 'all' | 'student' | 'test_user'); }}
                 className="rounded-md border border-slate-200 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
               >
                 <option value="all">All Roles</option>
@@ -450,7 +455,7 @@ export default function AdminStudents() {
                   </tr>
                 )}
 
-                {filteredStudents.map((student) => (
+                {filteredStudents.slice(start,start+pageSize).map((student) => (
                   <tr key={student.profile.id} className="hover:bg-slate-50">
                     <td className="px-4 py-3">
                       {student.profile.role === 'student' ? (
@@ -512,7 +517,13 @@ export default function AdminStudents() {
               </tbody>
             </table>
           </div>
+          {filteredStudents.length > 0 && <nav aria-label="Student pages" className="mt-4 flex items-center gap-3 text-sm">
+            <span className="mr-auto text-slate-600" aria-live="polite">{start+1}–{Math.min(start+pageSize,filteredStudents.length)} of {filteredStudents.length}</span>
+            <button type="button" className="rounded border px-3 py-1 disabled:opacity-50" disabled={currentPage===0} onClick={() => setPage(currentPage-1)}>Previous</button>
+            <button type="button" className="rounded border px-3 py-1 disabled:opacity-50" disabled={currentPage===last} onClick={() => setPage(currentPage+1)}>Next</button>
+          </nav>}
         </section>
+        </>}
       </div>
     </AdminLayout>
   );
