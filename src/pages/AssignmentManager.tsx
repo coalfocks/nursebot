@@ -36,7 +36,7 @@ type Assignment = Database['public']['Tables']['student_room_assignments']['Row'
     school_id: string | null;
     specialization_interest: string | null;
   };
-  room: {
+  room: ClinicalRoomTagRelation & {
     id: number;
     room_number: string;
     specialty_id: string | null;
@@ -252,8 +252,11 @@ export default function AssignmentManager() {
   const requestedAttemptId = searchParams.get('attempt');
   const requestedPanel: 'feedback' | 'evidence' = searchParams.get('panel') === 'feedback' ? 'feedback' : 'evidence';
   const analyticsReturnPath = safeAnalyticsReturnPath(searchParams.get('returnTo'));
+  // Analytics already chose an attempt. Defer the roster, room directory and
+  // class eligibility requests until the user actually opens Case Assignments.
+  const directReview = Boolean(requestedAttemptId && analyticsReturnPath);
   const [attemptLinkStatus, setAttemptLinkStatus] = useState<{ kind: 'info' | 'error'; message: string } | null>(null);
-  const linkRequest = useRequestIdentity(JSON.stringify([schoolScopeKey, requestedAttemptId, requestedPanel]));
+  const linkRequest = useRequestIdentity(JSON.stringify([schoolScopeKey, requestedAttemptId, requestedPanel, directReview]));
   const handledAttemptLinkRef = useRef<string | null>(null);
   const evidenceRequestId = useRef(0);
   const pendingAssignmentStorageKey = user && canLoad
@@ -359,6 +362,12 @@ export default function AssignmentManager() {
     setEvidenceAudit(null);
     setEvidenceError(null);
     setAttemptLinkStatus(null);
+    if (directReview) {
+      setLoading(true);
+      setAssignments([]);
+      setRooms([]);
+      return;
+    }
     const loadData = async () => {
       setLoading(true);
       setLoadError(null);
@@ -457,7 +466,7 @@ export default function AssignmentManager() {
 
     void loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canLoad, scopedSchoolId, schoolRequest, schoolScopeKey, reloadToken]);
+  }, [canLoad, scopedSchoolId, schoolRequest, schoolScopeKey, reloadToken, directReview]);
 
   useEffect(() => {
     if (!canLoad || loadError || schoolLoading || !requestedStudentId || showAssignModal || pendingAssignmentCreate) return;
@@ -533,10 +542,16 @@ export default function AssignmentManager() {
     setEvidenceError(null);
     setReviewAssignment(null);
     setAttemptLinkStatus(null);
-  }, [requestedAttemptId, requestedPanel]);
+  }, [schoolScopeKey, requestedAttemptId, requestedPanel, directReview]);
+
+  const linkMounted = useRef(false);
+  useLayoutEffect(() => {
+    linkMounted.current = true;
+    return () => { linkMounted.current = false; evidenceRequestId.current += 1; };
+  }, []);
 
   useEffect(() => {
-    if (!canLoad || schoolLoading || loadError || !requestedAttemptId) return;
+    if (!canLoad || !requestedAttemptId || (!directReview && (schoolLoading || loadError))) return;
     const request = linkRequest.capture();
     const linkKey = request.key;
     if (handledAttemptLinkRef.current === linkKey) return;
@@ -553,7 +568,7 @@ export default function AssignmentManager() {
       if (requestedPanel === 'feedback') setReviewAssignment(assignment);
       else void handleViewEvidence(assignment);
     };
-    const listed = assignments.find((assignment) =>
+    const listed = !directReview && assignments.find((assignment) =>
       assignment.id === requestedAttemptId && (!scopedSchoolId || assignment.school_id === scopedSchoolId),
     );
     if (listed) { open(listed); return; }
@@ -561,11 +576,20 @@ export default function AssignmentManager() {
     setAttemptLinkStatus({ kind: 'info', message: 'Opening the linked attempt…' });
     void (async () => {
       try {
-        const { data, error } = await withTimeout(
-          buildAssignmentByIdQuery(supabase as never, requestedAttemptId, scopedSchoolId),
-          'Linked assignment',
-        );
-        if (!linkRequest.isCurrent(request)) return;
+        const current = () => linkMounted.current && linkRequest.isCurrent(request);
+        const load = (tags: boolean) => buildAssignmentByIdQuery(supabase as never, requestedAttemptId, scopedSchoolId, tags);
+        const readRow = async () => {
+          const includeTags = directReview && requestedPanel === 'feedback';
+          const result = await load(includeTags);
+          const failure = result.error as { code?: string; message?: string } | null;
+          // Older deployments have no tag relation. Keep the same ID, school,
+          // permissions and timeout when retrying without optional metadata.
+          if (includeTags && current() && ['PGRST200', 'PGRST205', '42P01'].includes(failure?.code ?? '')
+            && failure?.message?.includes('room_clinical_tags')) return load(false);
+          return result;
+        };
+        const { data, error } = await withTimeout(readRow(), 'Linked assignment');
+        if (!current()) return;
         const row = data as Assignment | null;
         if (error || !row?.room || !row.student || row.id !== requestedAttemptId ||
             (scopedSchoolId && row.school_id !== scopedSchoolId)) {
@@ -574,13 +598,13 @@ export default function AssignmentManager() {
         }
         open(row);
       } catch {
-        if (linkRequest.isCurrent(request)) {
+        if (linkMounted.current && linkRequest.isCurrent(request)) {
           setAttemptLinkStatus({ kind: 'error', message: 'The linked attempt could not be loaded. Return to Analytics and try again.' });
         }
       }
     })();
     // Guarded by handledAttemptLinkRef so each deep link opens once, even when the list reloads.
-  }, [assignments, canLoad, loadError, schoolLoading, requestedAttemptId, requestedPanel, scopedSchoolId, linkRequest, handleViewEvidence]);
+  }, [assignments, canLoad, loadError, schoolLoading, requestedAttemptId, requestedPanel, scopedSchoolId, linkRequest, handleViewEvidence, directReview]);
 
   const clearAttemptLink = () => {
     if (!requestedAttemptId) return;
@@ -1108,7 +1132,7 @@ export default function AssignmentManager() {
     ...assignment,
     student: assignment.student,
     room: assignment.room,
-    clinicalTags: assignment.status === 'completed' ? roomClinicalTags(roomsById.get(assignment.room_id) ?? {}) : [],
+    clinicalTags: assignment.status === 'completed' ? roomClinicalTags(directReview ? assignment.room : roomsById.get(assignment.room_id) ?? {}) : [],
   } as unknown as FeedbackSheetAssignment);
 
   const handleReviewFeedback = (assignment: Assignment) => {
@@ -1378,11 +1402,70 @@ export default function AssignmentManager() {
     </div></AdminLayout>;
   }
 
+  const reviewPanels = (
+    <>
+      {showEvidenceModal && selectedAssignment && (
+        <EvidenceAuditModal
+          assignment={selectedAssignment}
+          audit={evidenceAudit}
+          loading={evidenceLoading}
+          error={evidenceError}
+          closeButtonRef={evidenceCloseButtonRef}
+          analyticsReturnPath={analyticsReturnPath}
+          onClose={() => {
+            evidenceRequestId.current += 1;
+            setShowEvidenceModal(false);
+            setEvidenceAudit(null);
+            setEvidenceError(null);
+            clearAttemptLink();
+          }}
+        />
+      )}
+
+      {reviewAssignment && (
+        <div className="fixed inset-0 z-20 overflow-y-auto" role="presentation">
+          <div className="fixed inset-0 bg-gray-500 bg-opacity-75" onClick={() => { setReviewAssignment(null); clearAttemptLink(); }} aria-hidden="true" />
+          <div className="flex min-h-screen items-end justify-center px-4 pt-4 pb-20 text-center sm:block sm:p-0">
+            <div role="dialog" aria-modal="true" aria-labelledby="review-feedback-title" className="relative inline-block w-full max-w-5xl transform overflow-hidden rounded-lg bg-white px-4 pt-5 pb-4 text-left align-bottom shadow-xl sm:my-8 sm:p-6 sm:align-middle">
+              <div className="max-h-[75vh] overflow-y-auto">
+                <h2 id="review-feedback-title" className="sr-only">Review feedback</h2>
+                <FeedbackSheet model={getFeedbackSheetModel(reviewAssignment)} />
+              </div>
+              <div className="mt-5 flex justify-end gap-2">
+                {analyticsReturnPath && <Link to={analyticsReturnPath} state={{ reviewedAttempt: reviewAssignment.id }} className="rounded-md border border-blue-200 bg-white px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50">Back to Analytics</Link>}
+                <button type="button" onClick={() => { setReviewAssignment(null); clearAttemptLink(); }} className="rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">Close</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  if (directReview && analyticsReturnPath && canLoad) {
+    const failed = attemptLinkStatus?.kind === 'error';
+    return (
+      <AdminLayout>
+        {!showEvidenceModal && !reviewAssignment && (
+          <section className="mx-auto max-w-3xl space-y-4 px-6 py-12">
+            <Link to={analyticsReturnPath} className="text-sm font-medium text-blue-700 hover:underline">← Back to Analytics</Link>
+            <div role={failed ? 'alert' : 'status'} className="flex items-center gap-3 rounded-xl border bg-white p-5 text-slate-800">
+              {!failed && <Loader2 aria-hidden="true" className="h-5 w-5 animate-spin text-blue-600" />}
+              {attemptLinkStatus?.message ?? 'Opening the linked attempt…'}
+            </div>
+          </section>
+        )}
+        {reviewPanels}
+      </AdminLayout>
+    );
+  }
+
   if (schoolLoading) {
     return (
       <AdminLayout>
-        <div className="flex h-full items-center justify-center py-24">
-          <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
+        <div role="status" className="flex h-full items-center justify-center gap-3 py-24">
+          <Loader2 aria-hidden="true" className="w-8 h-8 animate-spin text-blue-600" />
+          Loading case assignments…
         </div>
       </AdminLayout>
     );
@@ -2404,41 +2487,7 @@ export default function AssignmentManager() {
         </div>
       )}
 
-      {showEvidenceModal && selectedAssignment && (
-        <EvidenceAuditModal
-          assignment={selectedAssignment}
-          audit={evidenceAudit}
-          loading={evidenceLoading}
-          error={evidenceError}
-          closeButtonRef={evidenceCloseButtonRef}
-          analyticsReturnPath={analyticsReturnPath}
-          onClose={() => {
-            evidenceRequestId.current += 1;
-            setShowEvidenceModal(false);
-            setEvidenceAudit(null);
-            setEvidenceError(null);
-            clearAttemptLink();
-          }}
-        />
-      )}
-
-      {reviewAssignment && (
-        <div className="fixed inset-0 z-20 overflow-y-auto" role="presentation">
-          <div className="fixed inset-0 bg-gray-500 bg-opacity-75" onClick={() => { setReviewAssignment(null); clearAttemptLink(); }} aria-hidden="true" />
-          <div className="flex min-h-screen items-end justify-center px-4 pt-4 pb-20 text-center sm:block sm:p-0">
-            <div role="dialog" aria-modal="true" aria-labelledby="review-feedback-title" className="relative inline-block w-full max-w-5xl transform overflow-hidden rounded-lg bg-white px-4 pt-5 pb-4 text-left align-bottom shadow-xl sm:my-8 sm:p-6 sm:align-middle">
-              <div className="max-h-[75vh] overflow-y-auto">
-                <h2 id="review-feedback-title" className="sr-only">Review feedback</h2>
-                <FeedbackSheet model={getFeedbackSheetModel(reviewAssignment)} />
-              </div>
-              <div className="mt-5 flex justify-end gap-2">
-                {analyticsReturnPath && <Link to={analyticsReturnPath} state={{ reviewedAttempt: reviewAssignment.id }} className="rounded-md border border-blue-200 bg-white px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50">Back to Analytics</Link>}
-                <button type="button" onClick={() => { setReviewAssignment(null); clearAttemptLink(); }} className="rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">Close</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {reviewPanels}
     </AdminLayout>
   );
 }

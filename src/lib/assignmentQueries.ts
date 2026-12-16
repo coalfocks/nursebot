@@ -1,4 +1,4 @@
-const ASSIGNMENT_LIST_SELECT = `
+const assignmentColumns = (includeTags = false) => `
     *,
     student:student_id (
       id,
@@ -14,9 +14,11 @@ const ASSIGNMENT_LIST_SELECT = `
       specialty_id,
       specialty_ids,
       difficulty_level,
-      school_id
+      school_id${includeTags ? ', room_clinical_tags(labels)' : ''}
     )
   `;
+
+const ASSIGNMENT_LIST_SELECT = assignmentColumns();
 
 interface AssignmentListQuery extends PromiseLike<{ data: unknown; error: unknown; count: number | null }> {
   eq(column: string, value: string | boolean): AssignmentListQuery;
@@ -70,8 +72,9 @@ export function buildAssignmentByIdQuery(
   client: AssignmentByIdClient,
   assignmentId: string,
   scopedSchoolId: string | null,
+  includeTags = false,
 ): PromiseLike<{ data: unknown; error: unknown }> {
-  const byId = client.from('student_room_assignments').select(ASSIGNMENT_LIST_SELECT).eq('id', assignmentId);
+  const byId = client.from('student_room_assignments').select(assignmentColumns(includeTags)).eq('id', assignmentId);
   const scoped = (scopedSchoolId ? byId.eq('school_id', scopedSchoolId) : byId) as { maybeSingle: () => PromiseLike<{ data: unknown; error: unknown }> };
   return scoped.maybeSingle();
 }
