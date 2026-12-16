@@ -13,6 +13,7 @@ import {
   getAssignableStudentCutoffDate,
   isAssignableStudentProfile,
 } from '../lib/studentVisibility';
+import { isRoomVisibleToSchool } from '../lib/caseVisibility';
 import { useRequestIdentity, type RequestToken } from '../hooks/useRequestIdentity';
 import { getSchoolDisplayName } from '../hooks/useSchools';
 import { classifyFeedbackScore } from '../lib/feedbackScore';
@@ -48,8 +49,11 @@ type Assignment = Database['public']['Tables']['student_room_assignments']['Row'
 type Room = Database['public']['Tables']['rooms']['Row'] & ClinicalRoomTagRelation;
 type Profile = Database['public']['Tables']['profiles']['Row'];
 type AssignmentStudent = Pick<Profile, 'id' | 'full_name' | 'study_year' | 'email' | 'school_id' | 'specialization_interest' | 'created_at'>;
+const studentDetails = (student: Pick<AssignmentStudent, 'study_year' | 'specialization_interest'>, school?: string) =>
+  [student.study_year ? `Year ${student.study_year}` : '', student.specialization_interest?.trim(), school].filter(Boolean).join(' • ');
+
 type ChatMessage = Database['public']['Tables']['chat_messages']['Row'];
-type Specialty = Database['public']['Tables']['specialties']['Row'];
+type Specialty = Pick<Database['public']['Tables']['specialties']['Row'], 'id' | 'name'>;
 type School = Database['public']['Tables']['schools']['Row'] & { display_name?: string | null };
 
 type AssignmentCreateStatus = {
@@ -115,6 +119,36 @@ function specialtyKey(value?: string | null) {
   return specialtyAliases.get(name.replace(/[\s.&/_-]/g, '')) ?? name;
 }
 
+type SpecialtyRef = Pick<Room, 'specialty_id' | 'specialty_ids'>;
+const specialtyIds = (room: SpecialtyRef) => [room.specialty_id, ...(room.specialty_ids ?? [])]
+  .filter((id): id is string => Boolean(id));
+
+// A shared case can reference a specialty owned by its authoring school.
+// Resolve only referenced names with the signed-in admin's existing access.
+async function sharedSpecialties(
+  rooms: Room[], scope: string, known: Specialty[], current: () => boolean,
+) {
+  const resolved = new Set(known.map(item => item.id));
+  const missing = new Set<string>();
+  for (const room of rooms) {
+    if (room.school_id === scope || !isRoomVisibleToSchool(room, scope)) continue;
+    for (const id of specialtyIds(room)) {
+      if (!resolved.has(id)) missing.add(id);
+    }
+  }
+  const ids = [...missing];
+  const extra: Specialty[] = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    if (!current()) break;
+    const batch = ids.slice(i, i + 50);
+    const labels = supabase.from('specialties').select('id, name', { count: 'exact' })
+      .in('id', batch).order('id');
+    const matches = await readCatalogPages<Specialty>((start, end) => labels.range(start, end));
+    extra.push(...matches.filter(label => batch.includes(label.id)));
+  }
+  return extra;
+}
+
 export default function AssignmentManager() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, profile, activeSchoolId } = useAuthStore();
@@ -147,7 +181,7 @@ export default function AssignmentManager() {
     status: '',
     studentId: '',
     roomIds: [] as string[],
-    specialtyId: '',
+    specialtyName: '',
     clinicalTag: '',
     search: ''
   });
@@ -368,7 +402,7 @@ export default function AssignmentManager() {
 
         let specialtiesQuery = supabase
           .from('specialties')
-          .select('*', { count: 'exact' })
+          .select('id, name', { count: 'exact' })
           .order('name')
           .order('id');
 
@@ -395,12 +429,16 @@ export default function AssignmentManager() {
 
 
         if (!isCurrent()) return;
+        const shared = scopedSchoolId
+          ? await withTimeout(sharedSpecialties(scopedRooms, scopedSchoolId, scopedSpecialties, isCurrent), 'shared specialty labels', 15000)
+          : [];
+        if (!isCurrent()) return;
         const loadedAssignments = assignmentsResult.filter(a => a.room !== null);
         if (!schoolRequest.isCurrent(request)) return;
         setAssignments(loadedAssignments);
         setStudents(scopedStudents);
         setRooms(scopedRooms);
-        setSpecialties(scopedSpecialties);
+        setSpecialties([...scopedSpecialties, ...shared]);
         setSchools(scopedSchools);
         void loadClassEligibility();
       } catch (error) {
@@ -674,7 +712,9 @@ export default function AssignmentManager() {
     if (!canContinueCreate(scope)) return;
     clearPendingAssignmentCreate();
     const { requestId, assignments: { length } } = request;
-    setCreateStatus({ kind: 'success', code: 'ASSIGNMENT_CREATE_CONFIRMED', message: `Assignment creation confirmed (${length} assignment${length === 1 ? '' : 's'}). The student can now open the case when it becomes active.`, requestId });
+    const roomCount = new Set(request.assignments.map(row => row.room_id)).size;
+    const learnerCount = new Set(request.assignments.map(row => row.student_id)).size;
+    setCreateStatus({ kind: 'success', code: 'ASSIGNMENT_CREATE_CONFIRMED', message: `Assignment creation confirmed (${length} assignment${length === 1 ? '' : 's'}). ${roomCount} case${roomCount === 1 ? '' : 's'} for ${learnerCount} student${learnerCount === 1 ? '' : 's'}. Each case opens at its scheduled time.`, requestId });
     setShowAssignModal(false);
     resetAssignmentDraft();
     try {
@@ -1097,11 +1137,16 @@ export default function AssignmentManager() {
     canonicalSpecialtyNames.set(key, canonical);
     specialtyNamesById.set(id, canonical);
   }
-  const roomSpecialtyNames = (room: Room) => Array.from(new Set(
-    [room.specialty_id, ...(room.specialty_ids ?? [])]
-      .map(id => id ? specialtyNamesById.get(id) : undefined)
+  const roomSpecialtyNames = (room: SpecialtyRef) => Array.from(new Set(
+    specialtyIds(room)
+      .map(id => specialtyNamesById.get(id))
       .filter((name): name is string => Boolean(name)),
   ));
+  const specialtyLabel = (room: Room) => {
+    const names = roomSpecialtyNames(room);
+    if (specialtyIds(room).some(id => !specialtyNamesById.has(id))) names.push('Specialty unavailable');
+    return names.join(', ') || 'Specialty not set';
+  };
   const roomSpecialties = Array.from(new Set(assignableRooms.flatMap(roomSpecialtyNames)))
     .sort((first, second) => first.localeCompare(second));
   const availableClinicalTags = clinicalTagOptions(assignableRooms);
@@ -1135,11 +1180,7 @@ export default function AssignmentManager() {
     if (!hasClinicalTag(roomsById.get(assignment.room_id) ?? {}, activeClinicalTag)) return false;
     if (filters.studentId && assignment.student_id !== filters.studentId) return false;
     if (filters.roomIds.length > 0 && !filters.roomIds.includes(assignment.room_id.toString())) return false;
-    if (filters.specialtyId) {
-      // Check if the room's specialty_id or specialty_ids matches the filter
-      const roomSpecialtyIds = [assignment.room.specialty_id, ...(assignment.room.specialty_ids || [])].filter(Boolean);
-      if (!roomSpecialtyIds.includes(filters.specialtyId)) return false;
-    }
+    if (filters.specialtyName && !roomSpecialtyNames(assignment.room).includes(filters.specialtyName)) return false;
     if (filters.search) {
       const searchTerm = filters.search.toLowerCase();
       return (
@@ -1196,15 +1237,9 @@ export default function AssignmentManager() {
     return () => { cancelled = true; };
   }, [canLoad, schoolLoading, loadError, assignments, chatKey, visibleIds]);
 
-  const getRoomsForSpecialty = () => {
-    if (!filters.specialtyId) {
-      return rooms;
-    }
-    return rooms.filter(room => {
-      const roomSpecialtyIds = [room.specialty_id, ...(room.specialty_ids || [])].filter(Boolean);
-      return roomSpecialtyIds.includes(filters.specialtyId);
-    });
-  };
+  const getRoomsForSpecialty = () => filters.specialtyName
+    ? rooms.filter(room => roomSpecialtyNames(room).includes(filters.specialtyName))
+    : rooms;
 
   const getStatusBadge = (status: string | null) => {
     if (!status) return <span>Status unavailable</span>;
@@ -1450,9 +1485,10 @@ export default function AssignmentManager() {
                 </select>
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700">Room</label>
+                <label htmlFor="list-room" className="block text-sm font-medium text-gray-700">Room</label>
                 <div className="mt-1">
                   <select
+                    id="list-room"
                     value=""
                     onChange={(e) => {
                       const roomId = e.target.value;
@@ -1499,16 +1535,17 @@ export default function AssignmentManager() {
                 </div>
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700">Specialty</label>
+                <label htmlFor="list-specialty" className="block text-sm font-medium text-gray-700">Specialty</label>
                 <select
-                  value={filters.specialtyId}
-                  onChange={(e) => setFilters({ ...filters, specialtyId: e.target.value, roomIds: [] })}
+                  id="list-specialty"
+                  value={filters.specialtyName}
+                  onChange={(e) => setFilters({ ...filters, specialtyName: e.target.value, roomIds: [] })}
                   className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"
                 >
                   <option value="">All Specialties</option>
-                  {specialties.map(specialty => (
-                    <option key={specialty.id} value={specialty.id}>
-                      {specialty.name}
+                  {[...canonicalSpecialtyNames.values()].sort((a, b) => a.localeCompare(b)).map(name => (
+                    <option key={name} value={name}>
+                      {name}
                     </option>
                   ))}
                 </select>
@@ -1597,8 +1634,7 @@ export default function AssignmentManager() {
                         {assignment.student.full_name}
                       </div>
                       <div className="text-sm text-gray-500">
-                        Year {assignment.student.study_year}
-                        {assignment.student.specialization_interest && ` • ${assignment.student.specialization_interest}`}
+                        {studentDetails(assignment.student)}
                       </div>
                       {assignment.student.email && (
                         <div className="text-sm text-gray-500">{assignment.student.email}</div>
@@ -1759,7 +1795,7 @@ export default function AssignmentManager() {
         <div className="fixed z-10 inset-0 overflow-y-auto">
           <div className="flex items-end justify-center min-h-screen pt-4 px-4 pb-20 text-center sm:block sm:p-0">
             <div className="fixed inset-0 bg-gray-500 bg-opacity-75 transition-opacity"></div>
-            <div role="dialog" aria-modal="true" aria-labelledby="assign-cases-heading" className="inline-block align-bottom bg-white rounded-lg px-4 pt-5 pb-4 text-left overflow-hidden shadow-xl transform transition-all sm:my-8 sm:align-middle sm:max-w-2xl sm:w-full sm:p-6">
+            <div role="dialog" aria-modal="true" aria-labelledby="assign-cases-heading" className="inline-block align-bottom bg-white rounded-lg px-4 pt-5 pb-4 text-left overflow-hidden shadow-xl transform transition-all sm:my-8 sm:align-middle sm:max-w-4xl sm:w-full sm:p-6">
               <div>
                 <h3 id="assign-cases-heading" className="text-lg font-medium text-gray-900 mb-4">Assign Cases</h3>
                 {createStatus && (
@@ -1902,7 +1938,7 @@ export default function AssignmentManager() {
                               >
                                 <div className="font-medium">Room {room.room_number}</div>
                                 <div className="text-sm text-gray-500">
-                                  {roomSpecialtyNames(room).join(', ') || 'Specialty not set'}
+                                  {specialtyLabel(room)}
                                   {room.difficulty_level && ` • ${room.difficulty_level}`}
                                   {!hasOrdersConfig && ' • No orders configured'}
                                 </div>
@@ -1927,7 +1963,7 @@ export default function AssignmentManager() {
                                   <div>
                                     <div className="font-medium text-gray-900">#{index + 1} • Room {room?.room_number ?? roomId}</div>
                                     <div className="text-xs text-gray-500">
-                                      {room ? roomSpecialtyNames(room).join(', ') || 'Specialty not set' : 'Case unavailable'}
+                                      {room ? specialtyLabel(room) : 'Case unavailable'}
                                     </div>
                                   </div>
                                   <div className="flex items-center gap-2">
@@ -2001,8 +2037,7 @@ export default function AssignmentManager() {
                           >
                             <div className="font-medium text-gray-900">{student.full_name}</div>
                             <div className="text-sm text-gray-500">
-                              Year {student.study_year}
-                              {student.specialization_interest && ` • ${student.specialization_interest}`}
+                              {studentDetails(student)}
                             </div>
                           </button>
                         ))}
@@ -2111,9 +2146,7 @@ export default function AssignmentManager() {
                                 <div className="ml-3 flex-1">
                                   <div className="font-medium text-gray-900">{student.full_name}</div>
                                   <div className="text-sm text-gray-500">
-                                    Year {student.study_year}
-                                    {student.specialization_interest && ` • ${student.specialization_interest}`}
-                                    {student.school_id && ` • ${schools.find(s => s.id === student.school_id)?.name || student.school_id}`}
+                                    {studentDetails(student, schools.find(s => s.id === student.school_id)?.name)}
                                   </div>
                                 </div>
                               </label>

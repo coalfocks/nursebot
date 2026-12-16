@@ -15,6 +15,9 @@ const data = vi.hoisted(() => ({
   readSizes: [] as number[],
   writeSizes: [] as number[],
   noTags: false,
+  sharedLabels: false,
+  hideLabel: false,
+  requestedLabels: [] as string[][],
   tagScopes: [] as Array<string | undefined>,
   interruptAfter: 0,
   afterWrite: undefined as (() => void) | undefined,
@@ -63,8 +66,8 @@ vi.mock('../lib/supabase', () => {
     { id: 's2', full_name: 'Second IM', specialization_interest: 'internal medicine', school_id: 'qa-school' },
     { id: 's3', full_name: 'Third OB', specialization_interest: 'OBGYN', school_id: 'qa-school' },
     { id: 's4', full_name: 'Out of scope IM', specialization_interest: 'Internal Medicine', school_id: 'other-school' },
-    { id: 's5', full_name: 'Other OB spelling', specialization_interest: ' OB/GYN ', school_id: 'qa-school' },
-  ].map(student => ({ ...student, study_year: 3, created_at: new Date().toISOString() }));
+    { id: 's5', study_year: null, full_name: 'Other OB spelling', specialization_interest: ' OB/GYN ', school_id: 'qa-school' },
+  ].map(student => ({ study_year: 3, ...student, created_at: new Date().toISOString() }));
   const specialties = [
     { id: 'im', name: 'Internal Medicine' }, { id: 'ob', name: 'OBGYN' },
     { id: 'em', name: 'Emergency Medicine' }, { id: 'psych', name: 'Psychiatry' },
@@ -97,7 +100,8 @@ vi.mock('../lib/supabase', () => {
           in: (column: string, values: string[]) => {
             if (column === 'id') {
               idFilter = values;
-              data.readSizes.push(values.length);
+              if (table === 'specialties') data.requestedLabels.push(values);
+              else data.readSizes.push(values.length);
             }
             return query;
           },
@@ -122,12 +126,21 @@ vi.mock('../lib/supabase', () => {
               : data.aliases ? ['IM', 'I.M.', 'IM2', 'Not OBGYN', 'Obstetrics & Gynecology', 'OB-GYN'].map((interest, i) => ({
                   ...students[0], id: 'alias-' + i, full_name: 'Alias ' + i, specialization_interest: interest,
                 })) : students;
-            const rows = table === 'rooms' ? (data.fullCatalog?catalog:rooms).filter(room =>
+            const directory = data.sharedLabels ? rooms.map(room => {
+              if (room.id === 8) return { ...room, specialty_ids: ['psych', 'second-im'] };
+              if (room.id === 7) return { ...room, specialty_id: 'private' };
+              return room;
+            }) : rooms;
+            const labels = data.sharedLabels ? [...specialties, { id: 'second-im', name: 'IM' },
+              { id: 'private', name: 'Private specialty' }].filter(item =>
+                (!picked || !['psych', 'second-im', 'private'].includes(item.id)) &&
+                (!idFilter || idFilter.includes(item.id)) && (!data.hideLabel || item.id !== 'psych')) : specialties;
+            const rows = table === 'rooms' ? (data.fullCatalog ? catalog : directory).filter(room =>
               !picked || room.school_id === picked || room.available_school_ids?.includes(picked)
               || (roomScope?.includes('available_school_ids.cs.{}') && room.available_school_ids != null)
               || room.available_school_ids?.length === 0)
               : table === 'profiles' ? cohort.filter(student => !school || school === student.school_id)
-              : table === 'specialties' ? (data.fullCatalog?groups.map(name=>({id:name,name})):specialties)
+              : table === 'specialties' ? (data.fullCatalog?groups.map(name=>({id:name,name})):labels)
               : table === 'schools' ? [{ id: 'qa-school', name: 'Example School' }]
               : table === 'student_room_assignments' && idFilter ? data.rows.filter(row => idFilter?.includes(row.id))
               : [];
@@ -146,6 +159,9 @@ import AssignmentManager from './AssignmentManager';
 
 beforeEach(() => {
   data.noTags = false;
+  data.sharedLabels = false;
+  data.hideLabel = false;
+  data.requestedLabels.length = 0;
   data.tagScopes.length = 0;
   data.rows.length = 0;
   data.readSizes.length = 0;
@@ -235,6 +251,7 @@ it('includes OB/GYN spelling variants and resets selected learners on a filter c
   await user.selectOptions(dialog.getByRole('combobox', { name: 'Filter by Specialty Interest' }), 'OBGYN');
   await user.click(dialog.getByRole('button', { name: 'Select all students' }));
   expect(dialog.getByRole('checkbox', { name: /Third OB/ })).toBeChecked();
+  expect(dialog.getByRole('checkbox', { name: /Other OB spelling/ })).not.toHaveAccessibleName(/Year/);
   expect(dialog.getByRole('checkbox', { name: /Other OB spelling/ })).toBeChecked();
   await user.selectOptions(dialog.getByRole('combobox', { name: 'Filter by Specialty Interest' }), 'Internal Medicine');
   expect(dialog.getByText('Select Students (0 selected)')).toBeVisible();
@@ -310,6 +327,7 @@ it('assigns only school-scoped students selected by specialty and reads each new
   fireEvent.change(dialog.getByLabelText(/^Window End/), { target: { value: end.toISOString().slice(0, 16) } });
   await user.click(dialog.getByRole('button', { name: 'Create 2 assignments for 2 students' }));
   await waitFor(() => expect(screen.getByText(/Assignment creation confirmed \(2 assignments\)/)).toBeVisible());
+  expect(screen.getByText(/1 case for 2 students/)).toBeVisible();
   expect(data.rows.map(({student_id, room_id}) => [student_id, room_id])).toEqual([['s1', 6], ['s2', 6]]);
 });
 
@@ -472,4 +490,44 @@ it('explains skipped cases in bulk selection and clears the count when filters c
   expect(dialog.queryByText(/needs orders/)).toBeNull();
   expect(dialog.getByText('cardiology · Pulmonary')).toBeVisible();
   expect(data.rows).toHaveLength(0);
+});
+
+it.each(['school_admin', 'super_admin'])('resolves specialty labels only from shared room IDs for %s', async role => {
+  data.sharedLabels = true;
+  data.auth.profile.role = role;
+  data.cap = 1;
+  const { user, dialog } = await openAssignmentDialog();
+  const filter = dialog.getByRole('combobox', { name: 'Filter cases by specialty' });
+  expect(dialog.getByRole('button', { name: /Room SHARED.*Psychiatry, Internal Medicine/ })).toBeEnabled();
+  expect(within(filter).getAllByRole('option', { name: 'Internal Medicine' })).toHaveLength(1);
+  await user.selectOptions(filter, 'Internal Medicine');
+  await user.click(dialog.getByRole('button', { name: 'Select all matching cases' }));
+  expect(dialog.getByText('#3 • Room SHARED')).toBeVisible();
+  expect(dialog.queryByText(/OTHER-SCHOOL|Private specialty/)).toBeNull();
+  expect(data.requestedLabels).toEqual([['psych', 'second-im']]);
+  expect(data.writeSizes).toEqual([]);
+});
+
+it('distinguishes an inaccessible shared label from a room with no specialty', async () => {
+  data.sharedLabels = true;
+  data.hideLabel = true;
+  data.auth.profile.role = 'school_admin';
+  const { dialog } = await openAssignmentDialog();
+  expect(dialog.getByRole('button', { name: /Room SHARED.*Internal Medicine.*Specialty unavailable/ })).toBeEnabled();
+  expect(dialog.queryByText(/Private specialty/)).toBeNull();
+  expect(data.writeSizes).toEqual([]);
+});
+
+it('deduplicates specialty aliases on the assignment list and matches both room IDs', async () => {
+  data.sharedLabels = true;
+  data.auth.activeSchoolId = null;
+  render(<MemoryRouter><AssignmentManager /></MemoryRouter>);
+  const select = await screen.findByRole('combobox', { name: 'Specialty' });
+  expect(within(select).getAllByRole('option', { name: /^(Internal Medicine|IM)$/ })).toHaveLength(1);
+  fireEvent.change(select, { target: { value: 'Internal Medicine' } });
+  const rooms = within(screen.getByRole('combobox', { name: 'Room' }));
+  expect(rooms.getByRole('option', { name: 'Room SHARED' })).toBeVisible();
+  expect(rooms.getByRole('option', { name: 'Room IM-1' })).toBeVisible();
+  expect(rooms.queryByRole('option', { name: 'Room EM-6' })).toBeNull();
+  expect(data.requestedLabels).toEqual([]);
 });
