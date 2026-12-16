@@ -90,12 +90,6 @@
 - Edge Functions: `OPENAI_API_KEY` required; set via `supabase secrets set`.
 - Service scripts: `SUPABASE_SERVICE_ROLE_KEY` as needed.
 
-## EMR patient management
-
-Admins open Charts and Add Patient from the EMR. The legacy Patients URL still routes into the workspace. Creation defaults to Full Code for new simulated patients. Existing charts retain their recorded values. Weight reads use the same patient, room and attempt as Vitals.
-
-Migration `20261216001000_simulation_patient_deletion.sql` adds an eligibility check and an atomic soft deletion for Super Admins. A confirmation is bound to the patient, school and current links. Changed links require a new review. Protected histories cannot be deleted. A trigger prevents linking a room to an archived patient. Deploy the migration before enabling the new delete action. This migration does not populate blank values or change school access.
-
 ## Super Admin school management
 
 School creation is independent of invitations. The server uses the audited creation function introduced in 20261214200000. The later 20261216003000 migration retains that name and return format and checks that both the school and audit writes took effect. Confirm the migration ledger before rollout. Do not reapply the older constraint after enabling deletion.
