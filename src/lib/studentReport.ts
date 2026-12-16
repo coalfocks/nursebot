@@ -10,6 +10,7 @@ type Attempt = {
   created_at: string | null; completed_at: string | null; is_sandbox: boolean;
   feedback_status: string | null; technical_incomplete: boolean | null;
   communication_score: number | null; mdm_score: number | null;
+  saved_number?: string | null;
   feedback_debrief: unknown; nurse_feedback?: unknown; room: { room_number: string | null } | null;
 };
 const score = (v: number | null) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 5 ? v : null;
@@ -21,23 +22,26 @@ function average(values: (number | null)[]) {
 export function reportFor(profile: Person, rows: Attempt[]) {
   const cases = rows.map(row => {
     const done = row.status === 'completed';
-    const eligible = done && !row.technical_incomplete;
-    const communication = eligible ? score(row.communication_score) : null;
-    const reasoning = eligible ? score(row.mdm_score) : null;
+    const finalized = done && row.feedback_status === 'completed';
+    const communication = done ? score(row.communication_score) : null;
+    const reasoning = done ? score(row.mdm_score) : null;
     const scored = communication !== null || reasoning !== null;
+    const unscored = row.technical_incomplete && !scored;
     const label = !done ? assignmentStatusLabel(row.status)
-      : row.technical_incomplete ? 'No score assigned'
-      : scored ? 'Completed'
-      : row.feedback_status === 'failed' ? 'Feedback unavailable'
-      : row.feedback_status === 'completed' ? 'No score assigned' : 'Feedback pending';
+      : unscored ? 'No score assigned'
+      : finalized ? (scored ? 'Completed' : 'No score assigned')
+      : row.feedback_status === 'failed' ? 'Feedback unavailable' : 'Feedback pending';
     const date = row.completed_at;
-    const sheet = eligible && (scored || row.feedback_status === 'completed') ? mapFeedbackSheet(row) : null;
+    const sheet = finalized && !unscored ? mapFeedbackSheet(row) : null;
+    const number = row.saved_number?.trim() || row.room?.room_number?.trim();
     return {
-      id: row.id, room: row.room?.room_number ? 'Room ' + row.room.room_number : 'Case unavailable',
-      date, done, label, communication, reasoning,
+      id: row.id, room: number ? 'Room ' + number : 'Case unavailable',
+      date, done, finalized, label, communication, reasoning,
       strengths: sheet?.strengths ?? [], improvements: sheet?.improvements ?? [],
     };
   });
+  // Keep saved scores visible while a review is pending, as in the learner export.
+  const reviewed = cases.filter(c=>c.finalized);
   // Prefer repeated observations from different attempts, then the most recent.
   function highlights(field: 'strengths' | 'improvements') {
     const notes = new Map<string,{ text: string; room: string; count: number }>();
@@ -57,8 +61,8 @@ export function reportFor(profile: Person, rows: Attempt[]) {
   return {
     id:profile.id, name:profile.full_name?.trim() || 'Student', cases,
     completed:cases.filter(c=>c.done).length,
-    communication:average(cases.map(c=>c.communication)),
-    reasoning:average(cases.map(c=>c.reasoning)),
+    communication:average(reviewed.map(c=>c.communication)),
+    reasoning:average(reviewed.map(c=>c.reasoning)),
     strengths:highlights('strengths'), improvements:highlights('improvements'),
   };
 }
@@ -79,7 +83,7 @@ export async function readReports(selection: ReportSelection[], signal: AbortSig
       const batch = group.slice(i,i+25);
       const ids = batch.map(s=>s.profile.id);
       const rows = await completeRoster<Attempt>((from,through) => supabase.from('student_room_assignments')
-        .select('id,student_id,school_id,created_at,completed_at,status,is_sandbox,feedback_status,technical_incomplete,communication_score,mdm_score,feedback_debrief,nurse_feedback,room:room_id(room_number)', { count:'exact' })
+        .select('id,student_id,school_id,created_at,completed_at,status,is_sandbox,feedback_status,technical_incomplete,communication_score,mdm_score,feedback_debrief,nurse_feedback,saved_number:scenario_baseline->>room_number,room:room_id(room_number)', { count:'exact' })
         .eq('school_id',school).eq('is_sandbox',false).in('student_id',ids)
         .order('completed_at',{ascending:false,nullsFirst:false}).order('created_at',{ascending:false}).order('id')
         .range(from,through).abortSignal(signal),school,r=>ids.includes(r.student_id) && r.is_sandbox === false,signal);

@@ -32,7 +32,7 @@ function Sheet({ report:r, date }:{ report:Report; date:string }) {
       <Highlights title="Next steps" items={r.improvements} />
     </div>
     <h3>All classroom cases</h3>
-    <p>Each attempt appears separately. A dash marks missing data. Only recorded scores count toward each average.</p>
+    <p>Each attempt appears separately. A dash marks missing data. Only scores with completed feedback count toward averages.</p>
     {r.cases.length ? <table>
       <thead><tr className="summary-repeat"><th colSpan={5}>{r.name} · Scores out of 5</th></tr><tr><th>Case</th><th>Completed</th><th>Status</th><th>Communication</th><th>Clinical reasoning</th></tr></thead>
       <tbody>{r.cases.map(c=><tr key={c.id}><th scope="row">{c.room}</th><td>{c.done ? dateLabel(c.date) : '—'}</td>

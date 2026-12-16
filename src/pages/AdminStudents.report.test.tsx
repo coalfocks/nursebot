@@ -22,7 +22,7 @@ const attempt=(id:string,student='A')=>({
 afterEach(()=>{ctx.school='north';vi.restoreAllMocks();vi.unstubAllGlobals()});
 it('shows every attempt and calculates only saved component scores, preserving zero',()=>{
   const rows=[attempt('201'),{...attempt('202'),communication_score:3,mdm_score:null},
-    {...attempt('203'),technical_incomplete:true},{...attempt('204'),status:'assigned'},
+    {...attempt('203'),technical_incomplete:true,communication_score:null,mdm_score:null},{...attempt('204'),status:'assigned'},
     {...attempt('205'),feedback_status:'failed',mdm_score:null,communication_score:null}];
   const r=reportFor(person('A'),rows);
   expect(r.cases).toHaveLength(5);
@@ -32,6 +32,23 @@ it('shows every attempt and calculates only saved component scores, preserving z
   expect(r.strengths).toHaveLength(1);
   expect(r.cases.map(c=>c.label)).toEqual(expect.arrayContaining(['No score assigned','Assigned','Feedback unavailable']));
   expect(reportFor(person('A'),[]).communication.mean).toBeNull();
+});
+it('uses saved room numbers and finalized scores even when an incomplete flag is stale',()=>{
+  const r=reportFor(person('A'),[
+    {...attempt('204'),saved_number:' 201 ',technical_incomplete:true},
+    {...attempt('205'),saved_number:'  ',feedback_status:'failed',communication_score:5,mdm_score:1},
+    {...attempt('206'),feedback_status:'processing',communication_score:3,mdm_score:1},
+    {...attempt('207'),status:'in_progress'},
+  ]);
+  expect(r.cases[0]).toMatchObject({room:'Room 201',communication:0,reasoning:4,label:'Completed'});
+  expect(r.cases[1]).toMatchObject({room:'Room 205',communication:5,reasoning:1,label:'Feedback unavailable'});
+  expect(r.cases[2]).toMatchObject({communication:3,reasoning:1,label:'Feedback pending'});
+  expect(r.cases[3]).toMatchObject({communication:null,reasoning:null});
+  expect(r.communication).toEqual({mean:0,n:1});
+  expect(r.reasoning).toEqual({mean:4,n:1});
+  expect(r.strengths).toHaveLength(1);
+  expect(r.strengths[0]).toMatchObject({count:1,room:'Room 201'});
+  expect(r.improvements[0].count).toBe(1);
 });
 function fixture(fault=''){
   const seen:string[][]=[];
