@@ -102,6 +102,17 @@ describe('Analytics evidence deep link into the admin review flow', () => {
     expect(requests('list_class_assignable_rooms')).toHaveLength(1);
   });
 
+  it('warns when saved scores coexist with a failed feedback job and never reruns it', async () => {
+    mocks.listed = [{...attempt('partial'), feedback_status:'failed', communication_score:0, mdm_score:2}];
+    renderAt(buildAttemptReviewPath('partial', 'feedback', returnTo));
+    const dialog = await screen.findByRole('dialog', {name:'Review feedback'});
+    expect(within(dialog).getByText(/Feedback processing failed/)).toBeVisible();
+    expect(dialog).toHaveTextContent('0/5');
+    expect(dialog).toHaveTextContent('2/5');
+    expect(within(dialog).queryByRole('button', {name:/rerun|regenerate/i})).toBeNull();
+    expect(requests('get_assignment_event_manifest')).toHaveLength(0);
+  });
+
   it('opens saved feedback review for the exact attempt', async () => {
     renderAt(buildAttemptReviewPath('synthetic-attempt-8', 'feedback', returnTo));
     const dialog = await screen.findByRole('dialog', { name: 'Review feedback' });
