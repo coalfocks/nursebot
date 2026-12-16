@@ -663,7 +663,15 @@ function LabChart({ patient, assignmentId, refreshToken, isSandbox, sandboxLabs,
   );
   const selectedTrend = labTrends.find((trend) => trend.key === selectedTrendKey) ?? labTrends[0];
 
-  const abnormalLabs = useMemo(() => labResults.filter((lab) => lab.status === 'Abnormal'), [labResults]);
+  const criticalCount = labResults.filter((lab) => lab.status === 'Critical').length;
+   const abnormalCount = criticalCount + labResults.filter((lab) => lab.status === 'Abnormal').length;
+   const resultSummary = isLoadingLabs || isLoadingAdmissionLabs ? 'Loading…' : incompleteLabRead ? 'Totals unavailable' : (
+     <>
+       {abnormalCount} Abnormal
+       {criticalCount > 0 && <strong className="text-red-700"> ({criticalCount} Critical)</strong>}
+       {' • '}{labResults.length} Total
+     </>
+   );
 
   const startLabEdit = (lab: LabResult) => {
     setEditingLab(lab);
@@ -839,7 +847,7 @@ function LabChart({ patient, assignmentId, refreshToken, isSandbox, sandboxLabs,
             <div>
               <h2 className="text-2xl font-bold">Laboratory Results</h2>
               <p className="text-muted-foreground">
-                {isLoadingLabs ? 'Loading…' : `${abnormalLabs.length} Abnormal • ${labResults.length} Total`}
+                {resultSummary}
               </p>
             </div>
             <Button
@@ -928,7 +936,7 @@ function LabChart({ patient, assignmentId, refreshToken, isSandbox, sandboxLabs,
           <div>
             <h2 className="text-2xl font-bold">Laboratory Results</h2>
             <p className="text-muted-foreground">
-              {isLoadingLabs ? 'Loading…' : `${abnormalLabs.length} Abnormal • ${labResults.length} Total`}
+              {resultSummary}
             </p>
           </div>
         </div>

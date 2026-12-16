@@ -79,7 +79,35 @@ describe('LabResults historical lab sets', () => {
     api.updateBaselineSetRelativeOffset.mockResolvedValue(true);
   });
 
-  it('learner sees each historical set timing once and per-result times only on simulation-ordered labs', async () => {
+
+   it.each([false, true])('counts critical results in the abnormal total for both chart views (admin %s)', async (admin) => {
+     auth.superAdmin = admin;
+     api.listLabResults.mockResolvedValue([
+       lab('hb', 'Hemoglobin', 6.5, { status: 'Critical' }),
+       lab('hct', 'Hematocrit', 19, { status: 'Critical' }),
+       ...Array.from({ length: 12 }, (_, index) => lab(String(index), 'Test ' + index, 1, {})),
+     ]);
+     render(<LabResults patient={patient} studentView={!admin} />);
+     expect(await screen.findByText('Hemoglobin')).toBeInTheDocument();
+     expect(screen.getByRole('heading', { name: 'Laboratory Results' }).parentElement)
+       .toHaveTextContent('2 Abnormal (2 Critical) • 14 Total');
+     expect(screen.getAllByText('Critical')).toHaveLength(2);
+   });
+ 
+   it('counts each flagged result once and excludes pending and unknown statuses from abnormal totals', async () => {
+     auth.superAdmin = false;
+     api.listLabResults.mockResolvedValue([
+       lab('c', 'Test C', 4, { status: 'Critical' }),
+       lab('a', 'Test A', 2, { status: 'Abnormal' }),
+       lab('p', 'Test P', 0, { status: 'Pending' }),
+       lab('u', 'Test U', 0, { status: 'Unknown' }),
+     ]);
+     render(<LabResults patient={patient} studentView />);
+     expect(await screen.findByText('Test C')).toBeInTheDocument();
+     expect(screen.getByRole('heading', { name: 'Laboratory Results' }).parentElement)
+       .toHaveTextContent('2 Abnormal (1 Critical) • 4 Total');
+   });
+   it('learner sees each historical set timing once and per-result times only on simulation-ordered labs', async () => {
     auth.superAdmin = false;
     render(<LabResults patient={patient} assignmentId="assignment-1" studentView />);
     await waitFor(() => expect(screen.getByText('WBC')).toBeInTheDocument());
@@ -293,7 +321,9 @@ it('shows learners a retry while preserving an independently loaded ordered resu
   render(<LabResults patient={{ ...patient, roomId: 55 }} assignmentId="assignment-1" studentView />);
   expect(await screen.findByRole('alert')).toHaveTextContent('Could not read the full opening chart.');
   expect(screen.getByText('Potassium')).toBeVisible();
-  expect(screen.queryByText('Stale admission value')).toBeNull();
+   expect(screen.getByText('Totals unavailable')).toBeVisible();
+   expect(screen.queryByText(/Abnormal .* Total/)).toBeNull();
+   expect(screen.queryByText('Stale admission value')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Retry lab results' }));
   expect(await screen.findByText('WBC')).toBeVisible();
   expect(screen.queryByRole('alert')).toBeNull();
