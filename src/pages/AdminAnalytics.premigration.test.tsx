@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   selects: [] as string[],
   mode: 'premigration' as 'premigration' | 'other-error',
   rows: [] as Array<Record<string, unknown>>,
-  auth: { user: { id: 'synthetic-admin' }, profile: { role: 'school_admin', school_id: 'synthetic-school' }, activeSchoolId: null, setActiveSchoolId: vi.fn() },
+  auth: { user: { id: 'synthetic-admin' }, profile: { id: 'synthetic-admin', role: 'school_admin', school_id: 'synthetic-school' }, activeSchoolId: null, setActiveSchoolId: vi.fn() },
 }));
 vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => <span>Synthetic Training School</span> }));

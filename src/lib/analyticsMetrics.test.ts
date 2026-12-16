@@ -105,6 +105,13 @@ const analyticsRow = (overrides: Partial<AnalyticsRow> = {}): AnalyticsRow => ({
 });
 
 describe('grouped analytics and evidence-backed themes', () => {
+  it('counts a multi-specialty attempt once in each applicable group', () => {
+    const shared = analyticsRow({ specialty: 'Medicine, Surgery', specialties: ['Medicine', 'Surgery', 'Medicine'] });
+    const groups = computeGroupedAnalytics([shared, analyticsRow({ id: 'second', specialty: 'Medicine' })], 'specialty');
+    expect(groups.get('Medicine')?.attempts).toBe(2);
+    expect(groups.get('Surgery')?.attempts).toBe(1);
+    expect(groups.has('Medicine, Surgery')).toBe(false);
+  });
   it('does not inflate score samples with duplicate or unassessed rubric rows', () => {
     const groups = computeGroupedAnalytics([
       analyticsRow(),

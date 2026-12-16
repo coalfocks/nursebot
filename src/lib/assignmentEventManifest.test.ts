@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { eventContent, eventLabel, manifestToCsv, type AssignmentEventManifest } from './assignmentEventManifest';
+import { formatEvidenceTime, eventContent, eventLabel, manifestToCsv, type AssignmentEventManifest } from './assignmentEventManifest';
 
 const manifest: AssignmentEventManifest = {
   manifest_version: 1,
@@ -37,5 +37,26 @@ describe('assignment event manifest exports', () => {
     expect(eventLabel(manifest.events[0])).toContain('same-time order ambiguous');
     expect(eventLabel(manifest.events[0])).toContain('Cardiology');
     expect(eventContent(manifest.events[0])).toBe('Please review the patient.');
+  });
+});
+
+describe('evidence clock and assignment creation', () => {
+  it('does not equate assignment creation with opening the case', () => {
+    expect(eventLabel({ ...manifest.events[0], service: null, ordering_ambiguous: false, event_type: 'assignment_created' })).toBe('Assignment created');
+    expect(eventLabel({ ...manifest.events[0], service: null, ordering_ambiguous: false, event_type: 'assignment_activated' })).toBe('Scoring started');
+  });
+
+  it.each([
+    ['2026-11-16T04:10:01.263204+00:00', 'UTC', '2026-11-16 04:10:01 UTC'],
+    ['2026-11-15T21:10:01-07:00', 'America/Phoenix', '2026-11-16 04:10:01 UTC'],
+    ['2026-11-16T04:10:05Z', null, '2026-11-16 04:10:05 UTC'],
+    ['2026-11-16 04:10:01', 'UTC', '2026-11-16 04:10:01 UTC'],
+    ['2026-11-16T04:10:01', 'America/Phoenix', '2026-11-16 04:10:01 America/Phoenix'],
+    ['2026-11-16T04:10:01', null, '2026-11-16 04:10:01 (time zone not recorded)'],
+    ['2026-02-30T04:10:01Z', 'UTC', 'Time not recorded'],
+    ['invalid', 'UTC', 'Time not recorded'],
+    [null, 'UTC', 'Time not recorded'],
+  ])('shows the recorded instant for %s in %s', (occurred_at, timezone, expected) => {
+    expect(formatEvidenceTime({ occurred_at, timezone })).toBe(expected);
   });
 });

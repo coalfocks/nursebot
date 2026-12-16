@@ -1,6 +1,7 @@
 import { Bell, LogOut } from 'lucide-react';
 
 interface AdminHeaderProps {
+  pageTitle?: string;
   fullName: string;
   email?: string | null;
   roleLabel?: string;
@@ -14,18 +15,18 @@ const initialsFromName = (name: string) => {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 };
 
-export default function AdminHeader({ fullName, email, roleLabel = 'Administrator', onSignOut }: AdminHeaderProps) {
+export default function AdminHeader({ pageTitle, fullName, email, roleLabel = 'Administrator', onSignOut }: AdminHeaderProps) {
   const handleSignOutClick = () => {
     void onSignOut?.();
   };
 
   return (
-    <header className="flex h-16 items-center justify-between border-b border-slate-200 bg-white px-6">
+    <header className={pageTitle ? 'flex h-16 min-w-0 flex-1 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 sm:px-6' : 'flex h-16 items-center justify-between border-b border-slate-200 bg-white px-6'}>
       <div>
-        <h1 className="text-xl font-semibold text-slate-900">Admin Dashboard</h1>
-        <p className="hidden text-sm text-slate-500 sm:block">Monitor student progress, manage rooms, and oversee assignments.</p>
+        <h1 className={pageTitle ? 'text-base font-semibold leading-tight text-slate-900 sm:text-xl' : 'text-xl font-semibold text-slate-900'}>{pageTitle ?? 'Admin Dashboard'}</h1>
+        {!pageTitle && <p className="hidden text-sm text-slate-500 sm:block">Monitor student progress, manage rooms, and oversee assignments.</p>}
       </div>
-      <div className="flex items-center gap-4">
+      <div className={pageTitle ? 'flex shrink-0 items-center gap-1 sm:gap-4' : 'flex items-center gap-4'}>
         <button
           type="button"
           className="relative flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 text-slate-500 hover:text-slate-900"
@@ -37,8 +38,8 @@ export default function AdminHeader({ fullName, email, roleLabel = 'Administrato
             <span className="relative inline-flex h-2 w-2 rounded-full bg-blue-500" />
           </span>
         </button>
-        <div className="flex items-center gap-3 rounded-full border border-slate-200 bg-white px-3 py-1.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-full bg-blue-600 text-sm font-semibold text-white">
+        <div className={pageTitle ? 'flex items-center gap-3 rounded-full border border-slate-200 bg-white px-1 py-1 sm:px-3 sm:py-1.5' : 'flex items-center gap-3 rounded-full border border-slate-200 bg-white px-3 py-1.5'}>
+          <div className={pageTitle ? 'hidden h-9 w-9 items-center justify-center rounded-full bg-blue-600 sm:flex text-sm font-semibold text-white' : 'flex h-9 w-9 items-center justify-center rounded-full bg-blue-600 text-sm font-semibold text-white'}>
             {initialsFromName(fullName)}
           </div>
           <div className="hidden text-left sm:block">
