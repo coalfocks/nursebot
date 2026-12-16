@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useAuthStore } from '../stores/authStore';
 import { supabase } from '../lib/supabase';
 import { useNavigate } from 'react-router-dom';
@@ -12,6 +12,7 @@ import { CaseReadOnlyNotice, ReadOnlyBadge } from '../components/admin/CaseReadO
 import { getRoomDisplayName, fetchSpecialtiesForRoom } from '../lib/roomHelpers';
 import { getLearnerProgramLabel, type LearnerProgram } from '../lib/programTracks';
 import { withTimeout } from '../lib/asyncTimeout';
+import { describeCodeStatusConflict, resolveNewPatientCodeStatus, roomCaseTexts } from '../features/emr/lib/codeStatus';
 
 type Room = Database['public']['Tables']['rooms']['Row'] & {
   patients?: Database['public']['Tables']['patients']['Row'][] | null;
@@ -90,16 +91,7 @@ export default function RoomManagement() {
   // Only Super Admin may change case content; everyone else views (and assigns from Assignments).
   const canEdit = canEditCaseContent(profile);
 
-  useEffect(() => {
-    if (!user || !hasAdmin) {
-      navigate('/dashboard');
-      return;
-    }
-    
-    void fetchRooms(scopedSchoolId);
-  }, [user, hasAdmin, navigate, scopedSchoolId]);
-
-  const fetchRooms = async (schoolId: string | null = scopedSchoolId) => {
+  const fetchRooms = useCallback(async (schoolId: string | null = scopedSchoolId) => {
     const requestId = ++fetchRequestId.current;
     setLoading(true);
     setLoadError(null);
@@ -143,7 +135,16 @@ export default function RoomManagement() {
     } finally {
       if (requestId === fetchRequestId.current) setLoading(false);
     }
-  };
+  }, [scopedSchoolId]);
+
+  useEffect(() => {
+    if (!user || !hasAdmin) {
+      navigate('/dashboard');
+      return;
+    }
+
+    void fetchRooms(scopedSchoolId);
+  }, [user, hasAdmin, navigate, scopedSchoolId, fetchRooms]);
 
   const handleEditRoom = (room: Room) => {
     if (!canEdit) return;
@@ -227,6 +228,8 @@ export default function RoomManagement() {
     const [firstName, ...rest] = (name || `Sim Patient ${room.room_number}`).trim().split(' ');
     const lastName = rest.join(' ') || 'Patient';
     const mrn = `ROOM-${room.room_number}-${Date.now()}`;
+    // New simulated patient: Full Code unless the room's case text explicitly says otherwise (then left for review).
+    const codeStatusDecision = resolveNewPatientCodeStatus({ caseTexts: roomCaseTexts(room) });
 
     const payload = {
       room_id: room.id,
@@ -239,6 +242,7 @@ export default function RoomManagement() {
       admission_date: new Date().toISOString().slice(0, 10),
       service: room.objective || null,
       attending_physician: null,
+      code_status: codeStatusDecision.codeStatus,
     };
 
     const { data, error } = await supabase.from('patients').insert([payload]).select().maybeSingle();
@@ -248,6 +252,7 @@ export default function RoomManagement() {
     } else {
       await supabase.from('rooms').update({ patient_id: data.id }).eq('id', room.id);
       await fetchRooms();
+      if (codeStatusDecision.reason === 'conflict') alert(describeCodeStatusConflict(codeStatusDecision.conflicts));
     }
   };
 

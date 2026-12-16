@@ -6,7 +6,7 @@ import { writeFileSync } from 'node:fs';
 import { MemoryRouter } from 'react-router-dom';
 import { analyticsFixture, rawAnalyticsRecord } from '../test/analyticsFixture';
 import { buildAttemptReviewPath } from '../lib/analyticsScope';
-const mocks = vi.hoisted(() => ({ rows: [] as unknown[], eq: vi.fn(), download: vi.fn(), navigate: vi.fn(), auth: { user: { id: 'synthetic-admin' }, profile: { role: 'school_admin', school_id: 'synthetic-school' }, activeSchoolId: null, setActiveSchoolId: vi.fn() } }));
+const mocks = vi.hoisted(() => ({ rows: [] as unknown[], eq: vi.fn(), download: vi.fn(), navigate: vi.fn(), auth: { user: { id: 'synthetic-admin' }, profile: { id: 'synthetic-admin', role: 'school_admin', school_id: 'synthetic-school' }, activeSchoolId: null, setActiveSchoolId: vi.fn() } }));
 vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => <span>Synthetic Training School</span> }));
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => mocks.auth }));

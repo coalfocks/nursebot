@@ -89,3 +89,11 @@
 - Front-end env: `.env.local` (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, etc.).
 - Edge Functions: `OPENAI_API_KEY` required; set via `supabase secrets set`.
 - Service scripts: `SUPABASE_SERVICE_ROLE_KEY` as needed.
+
+## Super Admin school management
+
+School creation is independent of invitations. The server uses the audited creation function introduced in 20261214200000. The later 20261216003000 migration retains that name and return format and checks that both the school and audit writes took effect. Confirm the migration ledger before rollout. Do not reapply the older constraint after enabling deletion.
+
+Only a verified Super Admin may request removal of an unused school. The service checks the ID, name, slug, references and audit under lock. Removing an unused school preserves its creation history. A stale or unconfirmed response requires checking the directory before trying again. The migration does not remove existing schools or change any assignments.
+
+For isolated SQL tests, apply the fixture in supabase/tests/fixtures/school-lifecycle-schema.sql to a disposable database, then migrations 20261015014836, 20261113150551, 20261214200000 and 20261216003000 in order, followed by supabase/tests/school-lifecycle.integration.sql.

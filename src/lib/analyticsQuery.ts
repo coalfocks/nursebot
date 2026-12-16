@@ -3,7 +3,7 @@
 
 const COLUMNS_BEFORE_CASE_START = `
           id, school_id, is_sandbox, student_id, room_id, status, feedback_status, communication_score, mdm_score,
-          grade, created_at, scoring_start_at,`;
+          grade, technical_incomplete, created_at, scoring_start_at,`;
 const COLUMNS_AFTER_CASE_START = ` safety_result, completed_at, feedback_generated_at, case_difficulty,
           communication_breakdown, mdm_breakdown, nurse_feedback, feedback_debrief,
           student:student_id (id, full_name, role),

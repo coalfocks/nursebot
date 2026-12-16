@@ -1,3 +1,5 @@
+import { resolvePatientReplySpeaker, withoutCaregiverMarker } from '../../supabase/functions/_shared/patient-chat-speaker';
+
 export type BedsideSpeaker = 'patient' | 'caregiver';
 export type BedsideMessageRole = 'student' | BedsideSpeaker;
 
@@ -25,12 +27,25 @@ export type BedsideTranscriptMessage = {
   content: string;
 };
 
-/** Map persisted patient_chat_messages rows to bubbles, preserving the persona. */
+/** Use the recorded speaker and recognize legacy replies with an authored marker. */
+export function readBedsideMessage(
+  row: { role: unknown; content: string },
+  fallbackSpeaker: BedsideSpeaker,
+  authoredPrompt: string | null,
+): BedsideTranscriptMessage {
+  const role = normalizeBedsideMessageRole(row.role, fallbackSpeaker);
+  return {
+    role: role === 'student' ? role : resolvePatientReplySpeaker(role, row.content, authoredPrompt),
+    content: row.content,
+  };
+}
+
+export const bedsideDisplayText = ({ role, content }: BedsideTranscriptMessage): string =>
+  role === 'caregiver' ? withoutCaregiverMarker(content) : content;
+
 export const toBedsideTranscript = (
   rows: ReadonlyArray<{ role: unknown; content: string }>,
   fallbackSpeaker: BedsideSpeaker,
+  authoredPrompt: string | null = null,
 ): BedsideTranscriptMessage[] =>
-  rows.map((row) => ({
-    role: normalizeBedsideMessageRole(row.role, fallbackSpeaker),
-    content: row.content,
-  }));
+  rows.map(row => readBedsideMessage(row, fallbackSpeaker, authoredPrompt));
