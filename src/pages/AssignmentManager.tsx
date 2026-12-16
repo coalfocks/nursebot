@@ -149,6 +149,42 @@ async function sharedSpecialties(
   return extra;
 }
 
+function AssignmentFeedback({ assignment }: { assignment: Assignment & { technical_incomplete?: boolean | null } }) {
+  const feedback = assignment.nurse_feedback;
+  const legacyValue = feedback && typeof feedback === 'object' && !Array.isArray(feedback)
+    ? feedback.overall_score : undefined;
+  const legacy = classifyFeedbackScore(legacyValue, 'legacy');
+  const scores: string[] = [];
+  for (const [name, value] of [['Communication', assignment.communication_score], ['MDM', assignment.mdm_score]] as const) {
+    const score = classifyFeedbackScore(value);
+    if (score.kind === 'canonical') scores.push(name + ' ' + score.displayText);
+  }
+
+  // A failed refresh can leave valid scores from an earlier assessment. Keep both facts visible.
+  const status = assignment.feedback_status;
+  const saved = scores.length > 0 || Boolean(feedback) || Boolean(assignment.feedback_generated_at);
+  let label = saved ? 'Saved feedback' : 'No feedback yet';
+  if (assignment.status === 'completed') {
+    if (status === 'failed') label = 'Feedback unavailable';
+    else if (status === 'processing' || status === 'pending') label = 'Feedback pending';
+    else if (assignment.technical_incomplete && !scores.length && legacy.kind !== 'legacy') label = 'No score assigned';
+    else if (status === 'completed') label = 'Feedback provided';
+  }
+
+  return (
+    <div className="max-w-sm whitespace-normal text-sm">
+      {scores.length > 0 && <div className="font-medium text-gray-900">{scores.join(' · ')}</div>}
+      <div className={status === 'failed' ? 'text-amber-800' : 'text-gray-600'}>{label}</div>
+      {legacy.kind === 'legacy' && (
+        <details className="mt-1 text-xs text-gray-600">
+          <summary className="cursor-pointer">{legacy.displayText}</summary>
+          <p>{legacy.explanation}</p>
+        </details>
+      )}
+    </div>
+  );
+}
+
 export default function AssignmentManager() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, profile, activeSchoolId } = useAuthStore();
@@ -337,13 +373,6 @@ export default function AssignmentManager() {
     setClassEligibility({ status: 'loading' });
     const result = await loadClassAssignableRoomIds(supabase as unknown as Parameters<typeof loadClassAssignableRoomIds>[0], scopedSchoolId);
     if (seq === classEligibilitySeqRef.current) setClassEligibility(result);
-  };
-
-  const getOverallScore = (feedback: Database['public']['Tables']['student_room_assignments']['Row']['nurse_feedback']) => {
-    if (feedback && typeof feedback === 'object' && !Array.isArray(feedback) && 'overall_score' in feedback) {
-      return feedback.overall_score;
-    }
-    return undefined;
   };
 
   useEffect(() => {
@@ -1750,37 +1779,8 @@ export default function AssignmentManager() {
                       )}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
-                      {assignment.nurse_feedback ? (
-                        <div className="text-sm">
-                          <div className="font-medium text-gray-900">
-                            {(() => {
-                              const score = classifyFeedbackScore(getOverallScore(assignment.nurse_feedback), 'legacy');
-                              if (score.kind === 'legacy') {
-                                return (
-                                <>
-                                  <div>{score.displayText}</div>
-                                  <div className="mt-1 text-xs font-normal text-gray-500">{score.explanation}</div>
-                                </>
-                                );
-                              }
-                              const canonicalScores = [
-                                typeof assignment.communication_score === 'number' ? `Communication: ${assignment.communication_score}/5` : null,
-                                typeof assignment.mdm_score === 'number' ? `MDM: ${assignment.mdm_score}/5` : null,
-                              ].filter((value): value is string => value !== null);
-                              return canonicalScores.length > 0 ? canonicalScores.join(' · ') : score.displayText;
-                            })()}
-                          </div>
-                          <div className="text-gray-500">
-                            Feedback provided
-                          </div>
-                          {chatEvidenceLabel(assignment.id, 'div')}
-                        </div>
-                      ) : (
-                        <span className="text-sm text-gray-500">
-                          No feedback yet
-                          {chatEvidenceLabel(assignment.id, 'span')}
-                        </span>
-                      )}
+                      <AssignmentFeedback assignment={assignment} />
+                      {chatEvidenceLabel(assignment.id, 'div')}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div className="ml-4 flex space-x-2">
