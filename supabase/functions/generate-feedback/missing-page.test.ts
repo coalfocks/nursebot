@@ -70,6 +70,13 @@ describe('completed attempt without a first nurse page', () => {
     expect(model).not.toHaveBeenCalled();
   });
 
+  it('keeps a historical incomplete result when only its technical flag survives', async () => {
+    const response = await invoke({}, { technical_incomplete: true, feedback_status: 'failed' });
+    expect(await response.json()).toMatchObject({ kept: true, reason: 'saved_result_kept' });
+    expect(client.rpc).not.toHaveBeenCalled();
+    expect(model).not.toHaveBeenCalled();
+  });
+
   it('keeps ordinary retries on saved scores read-only', async () => {
     const response = await invoke({}, { communication_score: 0, mdm_score: 3 });
     expect(await response.json()).toMatchObject({ kept: true });

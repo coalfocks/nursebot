@@ -13,7 +13,7 @@
 --
 -- Protection rules (current row, read under the lock):
 --   saved scores  = communication_score, mdm_score or the legacy grade is not null (grade 0 counts)
---   saved result  = saved scores, or feedback_status = 'completed', or a saved feedback_debrief or nurse_feedback
+--   saved result  = saved scores, a technical incomplete flag, feedback_status = 'completed', or a saved feedback_debrief or nurse_feedback
 --   An ORDINARY write (p_overwrite = false) never replaces or downgrades a saved result, so the first saved
 --   result is kept even when learner activity shows up later:
 --     scored        refused when a saved result exists.
@@ -49,7 +49,7 @@ declare
   v_reason text;
   v_debrief jsonb;
 begin
-  if p_mode not in ('scored', 'incomplete', 'comments_only', 'failed', 'pending') then
+  if p_mode is null or p_mode not in ('scored', 'incomplete', 'comments_only', 'failed', 'pending') then
     raise exception 'commit_feedback_result: unknown mode %', p_mode;
   end if;
 
@@ -66,6 +66,7 @@ begin
 
   v_has_scores := cur.communication_score is not null or cur.mdm_score is not null or cur.grade is not null;
   v_has_saved := v_has_scores
+    or cur.technical_incomplete is true
     or cur.feedback_status = 'completed'
     or coalesce(jsonb_typeof(cur.feedback_debrief), 'null') <> 'null'
     or coalesce(jsonb_typeof(cur.nurse_feedback), 'null') <> 'null';
@@ -89,7 +90,7 @@ begin
     return jsonb_build_object('committed', true, 'reason', null, 'run_id', null);
   end if;
 
-  if p_mode = 'scored' and v_has_saved and not p_overwrite then
+  if p_mode = 'scored' and v_has_saved and p_overwrite is not true then
     return jsonb_build_object('committed', false, 'reason', 'saved_result_kept', 'run_id', null);
   end if;
 

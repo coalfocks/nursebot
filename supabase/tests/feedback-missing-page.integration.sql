@@ -21,6 +21,7 @@ create table public.feedback_assessment_runs (
 do $$
 declare
   target uuid := gen_random_uuid();
+  action text;
   initial jsonb;
   response jsonb;
   result_patch jsonb := '{"technical_incomplete":true,"communication_score":null,"mdm_score":null,
@@ -45,6 +46,35 @@ begin
     or exists (select 1 from public.feedback_assessment_runs where assignment_id = target) then
     raise exception 'Incomplete rerun replaced an existing grade or wrote history';
   end if;
+
+  -- SQL NULL is not affirmative consent to replace an existing score.
+  response := public.commit_feedback_result(target, 'scored', '{}', '{"grade":null,"communication_score":3}', null);
+  if response->>'reason' is distinct from 'saved_result_kept'
+    or initial is distinct from (select to_jsonb(a) from public.student_room_assignments a where id = target)
+    or exists (select 1 from public.feedback_assessment_runs where assignment_id = target) then
+    raise exception 'An ordinary scored write replaced a grade without affirmative overwrite';
+  end if;
+
+  begin
+    perform public.commit_feedback_result(target, null, '{}', result_patch, false);
+    raise exception 'A missing mode was accepted';
+  exception when raise_exception then
+    if sqlerrm not like 'commit_feedback_result: unknown mode%' then raise; end if;
+  end;
+
+  -- An older no-score outcome may have no debrief JSON and a stale status.
+  target := gen_random_uuid();
+  insert into public.student_room_assignments (id, status, feedback_status, technical_incomplete, case_key_version)
+    values (target, 'completed', 'failed', true, 'frozen-mar');
+  select to_jsonb(a) into initial from public.student_room_assignments a where id = target;
+  foreach action in array array['pending','failed','incomplete','scored'] loop
+    response := public.commit_feedback_result(target, action, '{}', result_patch, false);
+    if response->>'reason' is distinct from 'saved_result_kept'
+      or initial is distinct from (select to_jsonb(a) from public.student_room_assignments a where id = target)
+      or exists (select 1 from public.feedback_assessment_runs where assignment_id = target) then
+      raise exception 'An ordinary % write changed an existing incomplete result', action;
+    end if;
+  end loop;
 
   -- A verified first review must remain possible.
   target := gen_random_uuid();
