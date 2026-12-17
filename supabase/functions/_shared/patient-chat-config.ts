@@ -51,6 +51,11 @@ const normalizeResponseMode = (...values: unknown[]): PatientResponseMode | unde
   return undefined;
 };
 
+// Older scripts quote the fallback even for responsive patients. Ignore only
+// that conditional instruction during inference. Keep the actual prompt intact.
+const conditionalSpeechFallback =
+  /\bif the authored stage makes speech impossible, return exactly ["“]patient unable to respond\.["”] with no narration\./gi;
+
 const hasLegacyUnableDeclaration = (...values: unknown[]): boolean => values.some((value) => {
   if (typeof value !== 'string') return false;
   const normalized = value.trim().toLowerCase().replace(/[_-]+/g, ' ');
@@ -94,8 +99,8 @@ export const resolvePatientChatConfig = (room: PatientChatRoomConfig | null): Re
       patientChat.disableReason,
       bedside.disableReason,
       room?.patient_participation_reason,
-      dedicatedPrompt,
-      legacyPrompt,
+      dedicatedPrompt.replace(conditionalSpeechFallback, ''),
+      legacyPrompt.replace(conditionalSpeechFallback, ''),
     ) ? 'unable' : 'responsive'
   );
   const explicitEnabled = room?.patient_conversation_enabled ?? patientChat.enabled ?? bedside.patientChatEnabled;
