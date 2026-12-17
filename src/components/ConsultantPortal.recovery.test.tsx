@@ -60,3 +60,61 @@ it('opens the saved consult for review without offering a new request', async ()
   expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
   expect(mocks.invoke).not.toHaveBeenCalled();
 });
+
+it('keeps the selected consultant and message actions reachable on a short screen', async () => {
+  mocks.history.mockResolvedValue({ data: [], error: null });
+  const onClose = vi.fn();
+  render(<ConsultantPortal assignmentId="assignment" open onClose={onClose} />);
+  fireEvent.change(screen.getByLabelText('Consultant service'), { target: { value: 'adult-endocrinology' } });
+  const message = screen.getByLabelText('Consultant message');
+  fireEvent.change(message, { target: { value: 'Draft for the selected team' } });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+  const modal = screen.getByRole('dialog', { name: 'Consultant Portal' });
+  expect(modal).toHaveClass('app-viewport-shell');
+  const scroller = message.closest('.overflow-y-auto');
+  expect(scroller).toHaveClass('max-h-full');
+  expect(scroller).toContainElement(screen.getByRole('button', { name: 'Send' }));
+  const close = screen.getByRole('button', { name: 'Close consultant portal' });
+  expect(close).toHaveClass('h-11', 'w-11');
+  fireEvent.click(close);
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(mocks.invoke).not.toHaveBeenCalled();
+});
+
+it('stops offering Send when a search excludes the current consultant, keeping each draft private to its service', async () => {
+  mocks.history.mockResolvedValue({ data: [], error: null });
+  render(<ConsultantPortal assignmentId="assignment" open onClose={vi.fn()} />);
+  const service = screen.getByLabelText('Consultant service');
+  const search = screen.getByLabelText('Search consultants');
+  fireEvent.change(service, { target: { value: 'adult-endocrinology' } });
+  fireEvent.change(screen.getByLabelText('Consultant message'), { target: { value: 'Endocrine draft' } });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+  fireEvent.change(search, { target: { value: 'Cardiology' } });
+  expect(service).toHaveValue('');
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+  fireEvent.change(service, { target: { value: 'adult-cardiology' } });
+  expect(screen.getByLabelText('Consultant message')).toHaveValue('');
+  fireEvent.change(search, { target: { value: '' } });
+  fireEvent.change(service, { target: { value: 'adult-endocrinology' } });
+  expect(screen.getByLabelText('Consultant message')).toHaveValue('Endocrine draft');
+  fireEvent.change(service, { target: { value: '' } });
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+  expect(mocks.invoke).not.toHaveBeenCalled();
+});
+
+it('keeps an in-flight history read from silently selecting a consultant behind a new search', async () => {
+  let release!: (reply: unknown) => void;
+  mocks.history.mockReturnValue(new Promise(resolve => { release = resolve; }));
+  localStorage.setItem('consultant:selected:assignment', 'adult-endocrinology');
+  render(<ConsultantPortal assignmentId="assignment" open onClose={vi.fn()} />);
+  const search = screen.getByLabelText('Search consultants');
+  fireEvent.change(search, { target: { value: 'Cardiology' } });
+  await act(async () => release({ data: [{
+    id: 'example', service_id: 'adult-endocrinology', audience: 'adult', role: 'consultant', content: 'Earlier reply',
+  }], error: null }));
+  fireEvent.change(search, { target: { value: '' } });
+  expect(screen.getByLabelText('Consultant service')).toHaveValue('');
+  expect(screen.queryByText('Earlier reply')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+  expect(mocks.invoke).not.toHaveBeenCalled();
+});

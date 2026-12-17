@@ -108,3 +108,17 @@ describe('CasePatientBanner', () => {
     expect(ageFromDateOfBirth('not-a-date')).toBeNull();
   });
 });
+
+it.each([false, true])('wraps the full name and allergy list without clipping (compact %s)', compact => {
+  const name = 'Sample-Demonstration, Alexandra-Michelle';
+  const allergies = ['Ceftriaxone (anaphylaxis)', 'Penicillin (hives)', 'Latex (swelling)'];
+  render(<CasePatientBanner roomNumber="402" compact={compact} onBack={vi.fn()}
+    patient={{ ...patient, firstName: 'Alexandra-Michelle', lastName: 'Sample-Demonstration', allergies }} />);
+  const banner = screen.getByTestId('case-patient-banner');
+  for (const value of [screen.getByRole('heading', { name }), screen.getByText(allergies.join(', '))]) {
+    expect(value).not.toHaveClass('truncate');
+    expect(value).toHaveClass('[overflow-wrap:anywhere]');
+  }
+  expect(banner).toHaveClass('overflow-y-auto');
+  expect(banner).toHaveAttribute('tabindex', '0');
+});
