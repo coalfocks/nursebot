@@ -2551,11 +2551,11 @@ export default function AssignmentManager() {
                             : 'bg-gray-100 text-gray-900'
                         }`}
                       >
-                        <div className="flex items-center mb-1">
+                        <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
                           <span className="text-xs font-medium">
-                            {message.role === 'student' ? 'Student' : 'Nurse'}
+                            {message.role === 'student' ? 'Student' : 'Nurse Althea'}
                           </span>
-                          <span className="text-xs ml-2 opacity-75">
+                          <span className="text-xs opacity-75">
                             {new Date(message.created_at).toLocaleString()}
                           </span>
                         </div>
