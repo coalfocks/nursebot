@@ -1,3 +1,19 @@
+// Reporting uses calendar days in UTC, including data returned with a numeric offset.
+// Treat legacy timestamps without a timezone as UTC, consistently across browsers.
+export const analyticsDay = (raw: string | null | undefined): string | null => {
+  if (!raw) return null;
+  const value = raw.trim();
+  const date = value.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const midnight = Date.parse(date + 'T00:00:00Z');
+  if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== date) return null;
+  if (value === date) return date;
+  if (!/^[T ]/.test(value.slice(10))) return null;
+  const stamp = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : value + 'Z';
+  const ms = Date.parse(stamp);
+  return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : null;
+};
+
 export type AnalyticsAssignment = {
   id?: string;
   status: string | null;
@@ -6,7 +22,21 @@ export type AnalyticsAssignment = {
   communicationScore: number | null;
   mdmScore: number | null;
   overallScore: number | null;
+  legacyGrade?: number | null;
+  technicalIncomplete?: boolean | null;
   feedbackDebrief?: Record<string, unknown> | null;
+};
+
+// Coverage tracks saved feedback, including explicitly unscored attempts.
+// Do not infer a technical failure from a missing or legacy domain score.
+export const unscoredFeedbackReason = (row: AnalyticsAssignment): string | null => {
+  if (row.status !== 'completed' || row.feedbackStatus !== 'completed' ||
+      row.communicationScore != null || row.mdmScore != null || row.overallScore != null || row.legacyGrade != null) return null;
+  const saved = row.feedbackDebrief;
+  if (saved?.technical_incomplete !== true && row.technicalIncomplete !== true) return null;
+  if (saved?.reason === 'no_learner_activity') return 'No learner activity';
+  if (typeof saved?.summary === 'string' && /no first nurse page was recorded/i.test(saved.summary)) return 'Missing first nurse page';
+  return 'Technically incomplete';
 };
 
 export type AnalyticsRow = AnalyticsAssignment & {
@@ -18,6 +48,8 @@ export type AnalyticsRow = AnalyticsAssignment & {
   roomId: number;
   roomNumber: string;
   specialty: string;
+  specialties?: string[];
+  clinicalTags?: string[];
   createdAt: string | null;
   scoringStartAt?: string | null;
   /** Case Start: when the learner first opened the case (assignment moved to in_progress). Null for attempts that pre-date start tracking. */
@@ -204,23 +236,29 @@ export type GroupedAnalytics = {
   mdm: number[];
 };
 
+export function analyticsSpecialtyNames(row: Pick<AnalyticsRow, 'specialty' | 'specialties'>): string[] {
+  return row.specialties?.length ? [...new Set(row.specialties)] : [row.specialty];
+}
+
 export const computeGroupedAnalytics = (
   rows: AnalyticsRow[],
   groupBy: 'school' | 'specialty',
 ): Map<string, GroupedAnalytics> => {
   const groups = new Map<string, GroupedAnalytics>();
   uniqueByAssignmentId(rows).forEach((row) => {
-    const key = groupBy === 'school' ? row.schoolName ?? 'Unknown school' : row.specialty;
-    const current = groups.get(key) ?? { attempts: 0, completed: 0, assessed: 0, communication: [], mdm: [] };
-    current.attempts += 1;
-    if (row.status === 'completed') current.completed += 1;
-    const assessed = row.status === 'completed' && row.feedbackStatus === 'completed';
-    if (assessed) {
-      current.assessed += 1;
-      if (typeof row.communicationScore === 'number' && Number.isFinite(row.communicationScore)) current.communication.push(row.communicationScore);
-      if (typeof row.mdmScore === 'number' && Number.isFinite(row.mdmScore)) current.mdm.push(row.mdmScore);
+    const keys = groupBy === 'school' ? [row.schoolName ?? 'Unknown school'] : analyticsSpecialtyNames(row);
+    for (const key of keys) {
+      const current = groups.get(key) ?? { attempts: 0, completed: 0, assessed: 0, communication: [], mdm: [] };
+      current.attempts += 1;
+      if (row.status === 'completed') current.completed += 1;
+      const assessed = row.status === 'completed' && row.feedbackStatus === 'completed';
+      if (assessed) {
+        current.assessed += 1;
+        if (typeof row.communicationScore === 'number' && Number.isFinite(row.communicationScore)) current.communication.push(row.communicationScore);
+        if (typeof row.mdmScore === 'number' && Number.isFinite(row.mdmScore)) current.mdm.push(row.mdmScore);
+      }
+      groups.set(key, current);
     }
-    groups.set(key, current);
   });
   return groups;
 };
@@ -269,7 +307,7 @@ export const extractEvidenceBackedThemes = (rows: AnalyticsRow[], minimumLearner
   };
   const strengths = new Map<string, AnalyticsTheme>();
   const growth = new Map<string, AnalyticsTheme>();
-  uniqueByAssignmentId(rows).filter(isAssessed).forEach((row) => {
+  uniqueByAssignmentId(rows).filter(isEvaluated).forEach((row) => {
     if (!row.studentId) return;
     const debrief = row.feedbackDebrief ?? {};
     collect(strengths, debrief.strengths, false, row.studentId);
@@ -298,6 +336,10 @@ export type CasePerformance = {
 };
 
 export const isAssessed = (row: AnalyticsAssignment) => row.status === 'completed' && row.feedbackStatus === 'completed';
+
+// A saved technical explanation counts toward feedback coverage. It provides
+// no evidence of performance and cannot qualify a learner for theme analysis.
+export const isEvaluated = (row: AnalyticsAssignment) => isAssessed(row) && unscoredFeedbackReason(row) === null;
 
 export type CaseTimingExclusion = 'schema_not_migrated' | 'start_not_recorded' | 'completion_not_recorded' | 'invalid_timestamp' | 'reversed_timestamps';
 
@@ -346,8 +388,33 @@ export type SubscorePerformance = {
 };
 const finiteScore = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
-const componentScoreFor = (row: AnalyticsRow, definition: (typeof SUBSCORE_DEFINITIONS)[number]): number | null => {
-  const breakdown = definition.domain === 'Communication' ? row.communicationBreakdown : row.mdmBreakdown;
+// Legacy overall grades can coexist with the untouched JSON defaults in
+// 20260228000000. Match the full default domain only. Preserve actual zero
+// domain scores, current rubric keys and any authored feedback or evidence.
+function untouchedDomain(breakdown: Record<string, unknown>, communication: boolean): boolean {
+  const keys = communication
+    ? ['information_sharing', 'responsive_communication', 'efficiency_deduction']
+    : ['labs_orders_quality', 'note_thought_process', 'safety_deduction'];
+  return Object.keys(breakdown).length === keys.length && keys.every(key => {
+    const entry = breakdown[key];
+    if (!entry || typeof entry !== 'object') return false;
+    const value = entry as Record<string, unknown>;
+    if (value.score !== 0 || value.feedback !== '') return false;
+    const size = Object.keys(value).length;
+    return key === 'efficiency_deduction'
+      ? size === 4 && value.cau_count === 0 && value.case_difficulty === 'intermediate'
+      : size === 2;
+  });
+}
+
+export const componentScoreFor = (row: AnalyticsRow, definition: (typeof SUBSCORE_DEFINITIONS)[number]): number | null => {
+  // The older schema seeds zero deductions before grading. A saved unscored
+  // explanation counts toward coverage but has no scored rubric components.
+  if (!isEvaluated(row)) return null;
+  const communication = definition.domain === 'Communication';
+  const breakdown = communication ? row.communicationBreakdown : row.mdmBreakdown;
+  const total = communication ? row.communicationScore : row.mdmScore;
+  if (total == null && breakdown && definition.key.endsWith('_deduction') && untouchedDomain(breakdown, communication)) return null;
   const component = breakdown?.[definition.key];
   const value = component && typeof component === 'object' ? (component as Record<string, unknown>).score : component;
   return finiteScore(value) && value >= definition.min && value <= definition.max ? value : null;
@@ -375,7 +442,7 @@ export const computeDashboardMetrics = (inputRows: AnalyticsRow[], eligibleLearn
   const completionMinutes = rows.map(completionMinutesFor).filter(finiteScore);
   const trendMap = new Map<string, { attempts: number; completed: number; assessed: number }>();
   rows.forEach((row) => {
-    const date = (row.completedAt ?? row.createdAt)?.slice(0, 10) ?? 'Unknown date';
+    const date = analyticsDay(row.completedAt ?? row.createdAt) ?? 'Unknown date';
     const current = trendMap.get(date) ?? { attempts: 0, completed: 0, assessed: 0 };
     current.attempts += 1;
     if (row.status === 'completed') current.completed += 1;
@@ -409,7 +476,15 @@ export const computeDashboardMetrics = (inputRows: AnalyticsRow[], eligibleLearn
       const communication = scored.map((row) => row.communicationScore).filter(finiteScore);
       const reasoning = scored.map((row) => row.mdmScore).filter(finiteScore);
       const times = attempts.map(completionMinutesFor).filter(finiteScore);
-      return { roomId, caseLabel: attempts[0].roomNumber, schoolName: attempts[0].schoolName ?? 'Unknown school', specialty: attempts[0].specialty,
+      // A room may be shared across schools. Keep one timing sample per
+      // attempt, but do not attribute a combined result to the first school.
+      const schools = new Set(attempts.map(row => row.schoolId));
+      const schoolName = schools.size === 1
+        ? attempts[0].schoolName ?? 'Unknown school'
+        : schools.has(null)
+          ? 'Multiple schools or unknown school'
+          : `Multiple schools (${schools.size})`;
+      return { roomId, caseLabel: attempts[0].roomNumber, schoolName, specialty: attempts[0].specialty,
         attempts: attempts.length, completed: attempts.filter((row) => row.status === 'completed').length, assessed: scored.length,
         communicationAverage: average(communication), reasoningAverage: average(reasoning), communicationSamples: communication.length, reasoningSamples: reasoning.length,
         medianCompletionMinutes: median(times), averageCompletionMinutes: average(times), completionTimeSampleSize: times.length };
@@ -485,7 +560,7 @@ const knownLearnerId = (row: AnalyticsRow): string | null => {
 };
 
 export const extractRubricComponentThemes = (rows: AnalyticsRow[], minimumLearners = 3): RubricComponentTheme[] => {
-  const assessedRows = uniqueByAssignmentId(rows).filter(isAssessed);
+  const assessedRows = uniqueByAssignmentId(rows).filter(isEvaluated);
   return SUBSCORE_DEFINITIONS.map((definition) => {
     const attempts: RubricComponentAttempt[] = [];
     const scoresByLearner = new Map<string, number[]>();
@@ -632,7 +707,7 @@ export type RecurringBehaviorThemes = {
 export const extractRecurringBehaviorThemes = (rows: AnalyticsRow[], minimumLearners = 3): RecurringBehaviorThemes => {
   const groups = new Map<string, BehaviorTheme>();
   let keyedComments = 0;
-  uniqueByAssignmentId(rows).filter(isAssessed).forEach((row) => {
+  uniqueByAssignmentId(rows).filter(isEvaluated).forEach((row) => {
     savedCommentsFor(row).forEach((comment) => {
       if (!comment.behaviorKey || comment.evidenceIds.length === 0) return;
       keyedComments += 1;
@@ -656,6 +731,7 @@ export const extractRecurringBehaviorThemes = (rows: AnalyticsRow[], minimumLear
 
 export type LearnerOverview = {
   evaluatedCases: number;
+  unscoredCases: number;
   basedOnOneEvaluation: boolean;
   firstDate: string | null; lastDate: string | null;
   strengths: SavedComment[];
@@ -673,10 +749,11 @@ export type LearnerOverview = {
  * No model calls. `rows` must already be scoped to one learner; assessed attempts only.
  */
 export const buildLearnerOverview = (rows: AnalyticsRow[]): LearnerOverview => {
-  const assessedRows = uniqueByAssignmentId(rows).filter(isAssessed)
+  const saved = uniqueByAssignmentId(rows).filter(isAssessed);
+  const assessedRows = saved.filter(isEvaluated)
     .sort((a, b) => (a.completedAt ?? a.createdAt ?? '').localeCompare(b.completedAt ?? b.createdAt ?? '') || a.id.localeCompare(b.id));
   const comments = assessedRows.flatMap(savedCommentsFor);
-  const dates = assessedRows.map((row) => (row.completedAt ?? row.createdAt)?.slice(0, 10)).filter((d): d is string => Boolean(d));
+  const dates = assessedRows.map((row) => analyticsDay(row.completedAt ?? row.createdAt)).filter((d): d is string => Boolean(d));
   const supported = (c: SavedComment) => c.evidenceIds.length > 0;
   const components = SUBSCORE_DEFINITIONS.map((definition) => ({
     key: definition.key, label: definition.label, domain: definition.domain, min: definition.min, max: definition.max,
@@ -688,6 +765,7 @@ export const buildLearnerOverview = (rows: AnalyticsRow[]): LearnerOverview => {
   }));
   return {
     evaluatedCases: assessedRows.length,
+    unscoredCases: saved.length - assessedRows.length,
     basedOnOneEvaluation: assessedRows.length === 1,
     firstDate: dates[0] ?? null, lastDate: dates[dates.length - 1] ?? null,
     strengths: comments.filter((c) => c.kind === 'strength' && supported(c)),

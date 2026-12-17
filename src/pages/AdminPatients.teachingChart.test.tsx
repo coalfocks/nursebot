@@ -22,13 +22,25 @@ const demo = vi.hoisted(() => ({
   writeError: null as { message: string; code: string } | null,
 }));
 
-vi.mock('../stores/authStore', () => ({ useAuthStore: () => demo.auth }));
+vi.mock('../stores/authStore', () => ({ useAuthStore: () => ({ ...demo.auth, profile: { id: demo.auth.user.id, ...demo.auth.profile } }) }));
 vi.mock('../components/admin/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
-vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => null }));
+vi.mock('../hooks/useSchools', () => ({
+  useSchools: () => ({
+    schools: ['a', 'b', 'c'].map(key => ({ id: 'school-' + key, name: 'School ' + key, slug: key })),
+    loading: false, error: null, retry: vi.fn(),
+  }),
+  getSchoolDisplayName: (school: { name: string }) => school.name,
+}));
 vi.mock('../lib/supabase', () => ({
   supabase: {
-    rpc: (fn: string) => {
+    rpc: (fn: string, args: Record<string, unknown>) => {
       demo.rpcCalls.push(fn);
+      if (fn === 'delete_simulation_patient') {
+        const source = demo.rows.find(p => p.id === args.p_patient_id);
+        return Promise.resolve({ data: args.p_confirmation
+          ? {result:'deleted'}
+          : {...source, result:'eligible', room_count:1, confirmation:'a'.repeat(32)}, error:null });
+      }
       if (fn === 'patient_teaching_chart_ids') {
         return Promise.resolve(
           demo.linked ? { data: demo.linked, error: null } : { data: null, error: { message: 'function not found', code: 'PGRST202' } },
@@ -44,14 +56,19 @@ vi.mock('../lib/supabase', () => ({
         },
         insert: () => q,
         eq: () => q,
-        then: (resolve: (r: unknown) => void) => resolve({ data: null, error: demo.writeError }),
+        is: () => q,
+        then: (resolve: (r: unknown) => void) => resolve({ data: null, count: 1, error: demo.writeError }),
       };
       return q;
     },
   },
 }));
 
-import AdminPatients from './AdminPatients';
+import { MemoryRouter } from 'react-router-dom';
+import PatientDirectory from './AdminPatients';
+function AdminPatients() {
+  return <MemoryRouter><PatientDirectory /></MemoryRouter>;
+}
 
 const row = (id: string, over: Row = {}): Row => ({
   id,
@@ -61,7 +78,7 @@ const row = (id: string, over: Row = {}): Row => ({
   date_of_birth: '1990-01-01',
   gender: 'Other',
   allergies: [],
-  school_id: 'school-a',
+  school_id: demo.auth.profile.school_id ?? 'school-a',
   access: 'owned',
   editable: false,
   default_all_schools: false,
@@ -113,6 +130,14 @@ describe.each([
   beforeEach(() => {
     as(role, school);
     demo.rows = ROWS(false);
+  });
+
+  it('withholds the list if an owned row belongs to another school', async () => {
+    demo.rows[0].school_id = 'school-z';
+    render(<AdminPatients />);
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByTestId('admin-patient-row')).not.toBeInTheDocument();
+    expect(demo.rpcCalls).not.toContain('patient_teaching_chart_ids');
   });
 
   it('owned linked chart and the archived-only link are labelled Teaching chart + Read-only; no Edit/Delete', async () => {
@@ -178,12 +203,13 @@ describe('Super Admin: unchanged editing', () => {
     expect(within(rowFor('ld-shared')).queryByRole('button', { name: /edit/i })).not.toBeInTheDocument();
   });
 
-  it('delete of a teaching chart warns that every linked room is unlinked (capability unchanged)', async () => {
+  it('previews the exact chart and warns before the guarded unlink', async () => {
     await renderList();
     fireEvent.click(within(rowFor('owned-linked')).getByRole('button', { name: /delete/i }));
     await waitFor(() => expect(window.confirm).toHaveBeenCalled());
     expect(String((window.confirm as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0])).toMatch(/teaching chart.*every room/i);
-    await waitFor(() => expect(demo.updates.some((u) => 'deleted_at' in u)).toBe(true));
+    await waitFor(() => expect(demo.rpcCalls.filter(name => name === 'delete_simulation_patient')).toHaveLength(2));
+    expect(demo.updates).toEqual([]);
   });
 
   it('shows a clear message when the server refuses a teaching-chart write', async () => {

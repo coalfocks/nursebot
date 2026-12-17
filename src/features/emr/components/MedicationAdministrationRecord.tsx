@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
 import { Button } from './ui/Button';
 import { Input } from './ui/Input';
@@ -11,6 +11,7 @@ import { expandMarSchedule } from '../lib/marSchedule';
 import { useAuthStore } from '../../../stores/authStore';
 import { canEditCaseContent, hasAdminAccess, MAR_PUBLISH_SUPER_ADMIN_ONLY_MESSAGE } from '../../../lib/roles';
 import { CaseReadOnlyNotice } from '../../../components/admin/CaseReadOnlyNotice';
+import { withTimeout } from '../../../lib/asyncTimeout';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { projectMedicationRows } from '../lib/marProjection';
 import { marScopeKey } from '../lib/marScope';
@@ -52,6 +53,22 @@ const readPendingMarSave = (key: string): PendingMarSave | null => {
 
 const statusOptions: MarStatus[] = ['Given', 'Held', 'Refused', 'Not given', 'Started', 'Rate changed', 'Stopped', 'Not documented'];
 const categories = ['scheduled', 'prn', 'one_time', 'infusion'] as const;
+
+function summarizeTimeline(events: MarAdministrationEvent[]) {
+  const counts = new Map<string, number>();
+  for (const event of events) {
+    const dose = event.administeredDose || event.orderedDose;
+    const doseLabel = dose || 'Dose undocumented';
+    const detail = [doseLabel, event.route || 'route undocumented', event.status].join(' · ');
+    counts.set(detail, (counts.get(detail) ?? 0) + 1);
+  }
+  return Array.from(counts, ([label, total]) => total > 1 ? `${label} (${total} entries)` : label).join(' | ');
+}
+
+function administrationTime(hours: number | null | undefined) {
+  if (hours == null || hours === 0) return 'During encounter';
+  return hours === 1 ? '1 hour prior' : `${hours} hours prior`;
+}
 
 export function MedicationAdministrationRecord({ patient, assignmentId, caseVersion, readOnly = false, forceBaseline = false }: MedicationAdministrationRecordProps) {
   const { profile } = useAuthStore();
@@ -107,12 +124,14 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
     infusionStartPriorHours: '12', infusionChangePriorHours: '', infusionStopPriorHours: '',
     infusionRate: '', infusionChangeRate: '', infusionStopRate: '',
   });
-  const canEdit = path === 'manual'
+  const canEdit = !loading && !error && (path === 'manual'
     ? manualMarCanEdit(profile?.role, readOnly, schemaReady, assignmentId) && !pendingSave
-    : caseAuthor && !readOnly && schemaReady && forceBaseline && !assignmentId;
+    : caseAuthor && !readOnly && schemaReady && forceBaseline && !assignmentId);
 
   useEffect(() => {
     setPendingSave(readPendingMarSave(recoveryKey));
+    setCategoryFilter('all');
+    setSearch('');
     setEvents([]);
     setOrders([]);
     setError(null);
@@ -136,70 +155,69 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
     setPublishing(false);
   }, [assignmentId, forceBaseline, recoveryKey, scopeKey]);
 
-  const load = useCallback(async () => {
-    if (!patient.roomId || !actorAvailable) {
-      setLoading(false);
-      setSchemaReady(false);
+  const loadId = useRef(0);
+  const readHistory = useCallback(async (isActive: () => boolean) => {
+    if (!patient.roomId) return;
+    const unavailable = (message: string) => {
+      setEvents([]);
+      setOrders([]);
+      setRevision(0);
       setBaselineReady(false);
-      return;
-    }
-    const request = capture();
-    setLoading(true);
-    setError(null);
-    setFirstPacketPublishable(false);
+      setSchemaReady(false);
+      setPath('unavailable');
+      setDirty(false);
+      setError(message);
+    };
     if (assignmentId) {
-      const learnerState = learnerMarLoadState(effectiveCaseVersion, true);
-      if (learnerState.kind === 'missing_snapshot') {
-        setEvents([]);
-        setOrders([]);
-        setRevision(0);
-        setBaselineReady(false);
-        setSchemaReady(false);
-        setPath('unavailable');
-        setDirty(false);
-        setError(learnerState.message);
-        setLoading(false);
-        return;
-      }
+      const state = learnerMarLoadState(effectiveCaseVersion, true);
+      if (state.kind === 'missing_snapshot') return unavailable(state.message);
     }
     const assignmentReader = assignmentId && !forceBaseline
       ? await emrApi.getMarAssignmentReader(assignmentId)
       : null;
-    if (!isCurrent(request)) return;
+    if (!isActive()) return;
     if (assignmentReader?.reader === 'unavailable') {
-      setEvents([]); setOrders([]); setRevision(0); setBaselineReady(false); setSchemaReady(false); setPath('unavailable'); setDirty(false);
-      setError(assignmentReader.error ?? 'Medication history is unavailable for this attempt because no immutable MAR snapshot is attached.');
-      setLoading(false);
-      return;
+      return unavailable('Medication history could not be verified for this attempt.');
+    }
+    if (assignmentReader && assignmentReader.caseVersion !== effectiveCaseVersion) {
+      return unavailable('The saved MAR version could not be verified for this attempt.');
     }
     const resolvedCaseVersion = assignmentReader?.caseVersion ?? effectiveCaseVersion;
     const resolvedManualCaseVersion = resolvedCaseVersion ?? manualCaseVersion;
     const marReady = assignmentReader ? assignmentReader.reader === 'automatic' : await emrApi.getMarReadiness();
-    if (!isCurrent(request)) return;
+    if (!isActive()) return;
     // Both contracts can be installed simultaneously. Schema readiness is not
     // the source of truth for a room: sandbox assignments freeze the accepted
     // manual packet, so admin authoring must open that same packet first.
     let authorPacket: ManualMarPacketResult | null = null;
     const authorContext = !assignmentId && hasAdminAccess(profile);
     const manualReady = !marReady || authorContext ? await emrApi.getManualMarReadiness() : null;
-    if (!isCurrent(request)) return;
+    if (!isActive()) return;
+    if (authorContext && manualReady?.error) {
+      return unavailable('Saved medication history could not be verified for this room.');
+    }
     if (authorContext && manualReady?.ready) {
       authorPacket = await emrApi.readManualMarPacket(patient.id, patient.roomId, null, resolvedManualCaseVersion);
-      if (!isCurrent(request)) return;
+      if (!isActive()) return;
     }
     // Only a confirmed empty packet may fall back to the automatic baseline.
     // A failed packet read must remain visible, not masquerade as an empty MAR.
     if (!marReady || (authorPacket && authorPacket.status !== 'empty')) {
-      if (!isCurrent(request)) return;
       if (!manualReady?.ready || (assignmentId && !resolvedCaseVersion)) {
-          if (!isCurrent(request)) return;
-        setEvents([]); setOrders([]); setRevision(0); setBaselineReady(false); setSchemaReady(false); setPath('unavailable'); setDirty(false); setError(manualReady?.ready ? 'Medication history is unavailable for this attempt.' : 'Medication history is temporarily unavailable because the MAR reader is not ready.'); setLoading(false); return;
+        return unavailable('Medication history is temporarily unavailable for this chart.');
       }
       const packet = authorPacket ?? await emrApi.readManualMarPacket(patient.id, patient.roomId, scopeAssignmentId, resolvedManualCaseVersion);
-      if (!isCurrent(request)) return;
+      if (!isActive()) return;
       if (packet.status === 'unavailable' || packet.status === 'error') {
-        if (!isCurrent(request)) return;
-        setEvents([]); setOrders([]); setRevision(0); setBaselineReady(false); setSchemaReady(false); setPath('unavailable'); setError(packet.error ?? 'Manual MAR packet is unavailable.'); setDirty(false); setLoading(false); return;
+        return unavailable(assignmentId ? 'Medication history could not be verified for this attempt.' : packet.error ?? 'Manual MAR packet is unavailable.');
+      }
+      // A null packet means the snapshot is absent. Only an actual packet can confirm zero doses.
+      if (scopeAssignmentId && !packet.packet) {
+        return unavailable('The saved medication history for this attempt could not be retrieved.');
+      }
+      if (packet.packet && (packet.packet.patientId !== patient.id || packet.packet.roomId !== patient.roomId ||
+        packet.packet.caseVersion !== resolvedManualCaseVersion)) {
+        return unavailable('Medication history could not be verified for the selected chart.');
       }
       const loadedEvents = packet.packet?.events ?? [];
       const loadedHash = marPayloadHash(loadedEvents);
@@ -219,19 +237,23 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
       setSchemaReady(true);
       setPath('manual');
       setDirty(Boolean(pendingMatchesScope && recovered !== loadedEvents));
-      setLoading(false);
       return;
     }
-    setPath('automatic');
     // Only a CONFIRMED empty author packet (manual contract ready) qualifies.
     const firstPacketEligible = authorContext && Boolean(manualReady?.ready) && authorPacket?.status === 'empty' && !scopeAssignmentId;
+    let readError = false;
+    const onReadError = () => { readError = true; };
     const [loadedEvents, loadedOrders, loadedRevision, baseline] = await Promise.all([
-      emrApi.listMarEvents(patient.id, scopeAssignmentId ?? undefined, patient.roomId, resolvedCaseVersion, (message) => { if (isCurrent(request)) setError(message); }),
-      emrApi.listOrders(patient.id, scopeAssignmentId ?? undefined, patient.roomId),
-      emrApi.getMarHistoryRevision(patient.id, patient.roomId, scopeAssignmentId),
+      emrApi.listMarEvents(patient.id, scopeAssignmentId ?? undefined, patient.roomId, resolvedCaseVersion, onReadError),
+      emrApi.listOrders(patient.id, scopeAssignmentId ?? undefined, patient.roomId, onReadError, onReadError),
+      scopeAssignmentId ? Promise.resolve(0) : emrApi.getMarHistoryRevision(patient.id, patient.roomId, null),
       assignmentId && !forceBaseline ? emrApi.getMarBaselineVersion(assignmentId) : Promise.resolve(null),
     ]);
-    if (!isCurrent(request)) return;
+    if (!isActive()) return;
+    if (readError || (scopeAssignmentId && (!baseline || baseline.caseVersion !== effectiveCaseVersion))) {
+      return unavailable('Medication history could not be verified for the selected chart.');
+    }
+    setPath('automatic');
     const loadedHash = marPayloadHash(loadedEvents);
     const recovered = pendingSave && pendingSave.patientId === patient.id && pendingSave.roomId === patient.roomId
       && pendingSave.assignmentId === scopeAssignmentId && pendingSave.caseVersion === resolvedCaseVersion
@@ -252,10 +274,42 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
     setSchemaReady(true);
     setDirty(Boolean(pendingSave && recovered !== loadedEvents));
     setFirstPacketPublishable(firstPacketEligible);
-    setLoading(false);
-  }, [actorAvailable, actorId, assignmentId, capture, effectiveCaseVersion, forceBaseline, isCurrent, manualCaseVersion, patient.id, patient.roomId, pendingSave, profile, recoveryKey, scopeAssignmentId]);
+  }, [actorId, assignmentId, effectiveCaseVersion, forceBaseline, manualCaseVersion, patient.id, patient.roomId, pendingSave, profile, recoveryKey, scopeAssignmentId]);
 
-  useEffect(() => { void load(); }, [load]);
+  const invalidateLoad = useCallback(() => { loadId.current++; }, []);
+  const load = useCallback(async () => {
+    const id = ++loadId.current;
+    if (!patient.roomId || !actorAvailable) {
+      setLoading(false);
+      setSchemaReady(false);
+      setBaselineReady(false);
+      return;
+    }
+    const request = capture();
+    const isActive = () => loadId.current === id && isCurrent(request);
+    setLoading(true);
+    setError(null);
+    setFirstPacketPublishable(false);
+    try {
+      await withTimeout(readHistory(isActive), 'Medication history', 15000);
+    } catch {
+      if (!isActive()) return;
+      setError('Medication history could not be loaded. Try again.');
+      setSchemaReady(false);
+      setPath('unavailable');
+    } finally {
+      if (isActive()) {
+        // Expire this request even if its transport is still waiting after a timeout.
+        invalidateLoad();
+        setLoading(false);
+      }
+    }
+  }, [actorAvailable, capture, invalidateLoad, isCurrent, patient.roomId, readHistory]);
+
+  useEffect(() => {
+    void load();
+    return invalidateLoad;
+  }, [invalidateLoad, load]);
 
   const filteredEvents = useMemo(() => events.filter((event) => {
     const matchesCategory = categoryFilter === 'all' || event.category === categoryFilter;
@@ -538,7 +592,11 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
   }, [categoryFilter, effectiveCaseVersion, events, orders, patient, search]);
 
   const setupBlocked = !actorAvailable || !schemaReady || path === 'unavailable' || (path === 'automatic' && Boolean(assignmentId && (!caseVersion || !baselineReady)));
-  const timelineEvents = [...events].sort((a, b) => (a.relativeOffsetHours ?? 0) - (b.relativeOffsetHours ?? 0));
+  const nothingMatches = (search.trim() !== '' || categoryFilter !== 'all') &&
+    (events.length > 0 || orders.length > 0) && medicationSummaries.length === 0;
+  const outsideRange = medicationSummaries.reduce((count, row) => count +
+    row.administrations.filter(event => event.relativeOffsetHours != null && event.relativeOffsetHours > Number(historyHours)).length, 0);
+  const timelineEvents = [...filteredEvents].sort((a, b) => (a.relativeOffsetHours ?? 0) - (b.relativeOffsetHours ?? 0));
 
   return (
     <div className="space-y-4">
@@ -551,7 +609,7 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
           {caseReadOnlyForRole && !loading && <CaseReadOnlyNotice />}
           {canPublishFirstPacket && <div role="region" aria-label="Publish first MAR packet" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><span>This MAR history is saved but not published. Learners, Test Rooms and the Learning Library only use a published manual MAR packet.{dirty ? ' Save MAR history first; only saved history is published.' : ''}</span><Button onClick={() => void publishFirstPacket()} disabled={dirty || Boolean(pendingSave) || publishing}>{publishing ? 'Publishing…' : publishRequestId ? 'Retry publish' : 'Publish packet from saved history'}</Button></div>}
           <p className="text-sm text-muted-foreground">{adminContext ? 'Blank means undocumented. Learner medication orders do not become Given automatically.' : 'Medication history from the authored case. Blank means undocumented.'}</p>
-          {setupBlocked && adminContext && <p role="status" className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Manual MAR authoring is unavailable until its reviewed packet contract is installed. Opening this view never generates administrations or writes medical orders.</p>}
+          {setupBlocked && !loading && !error && adminContext && !assignmentId && <p role="status" className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Manual MAR authoring is unavailable until its reviewed packet contract is installed. Opening this view never generates administrations or writes medical orders.</p>}
         </CardHeader>
         <CardContent className="space-y-4">
           {populateOpen && canEdit && (
@@ -604,15 +662,39 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
             <Select value={historyHours} onValueChange={setHistoryHours}><SelectTrigger className="w-32"><SelectValue /></SelectTrigger><SelectContent>{['12','24','48','72'].map((hours) => <SelectItem key={hours} value={hours}>{hours} hours</SelectItem>)}</SelectContent></Select>
             <Select value={categoryFilter} onValueChange={(value: 'all' | typeof categories[number]) => setCategoryFilter(value)}><SelectTrigger className="w-36"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All groups</SelectItem>{categories.map((category) => <SelectItem key={category} value={category}>{category}</SelectItem>)}</SelectContent></Select>
           </div>
-          {error && <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
+          {error && <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+            {error}
+            <Button size="sm" variant="outline" className="ml-2" onClick={() => void load()}>Retry medication history</Button>
+          </div>}
           {saveError && <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">{saveError}</div>}
           {previewMessage && <div role="status" className="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">{previewMessage}</div>}
-          {path === 'manual' && !loading && !setupBlocked && <div className="overflow-x-auto rounded-md border bg-muted/10 p-3"><div className="min-w-[980px]"><div className="mb-2 grid grid-cols-[minmax(180px,1fr)_repeat(73,minmax(14px,1fr))] text-[10px] text-muted-foreground"><span className="sticky left-0 bg-muted/10 pr-2">Medication / details</span>{Array.from({ length: 73 }, (_, hour) => <span key={hour} className={`text-center ${[12, 24, 36, 48, 72].includes(hour) ? 'font-bold text-foreground' : ''}`}>{[12, 24, 36, 48, 72].includes(hour) ? `${hour}h` : ''}</span>)}</div>{Array.from(new Set(timelineEvents.map((event) => event.medicationName))).map((medicationName) => { const medicationEvents = timelineEvents.filter((event) => event.medicationName === medicationName); return <div key={medicationName} className="grid grid-cols-[minmax(180px,1fr)_repeat(73,minmax(14px,1fr))] items-center border-t py-2"><div className="pr-2 text-xs"><div className="font-medium">{medicationName}</div><div className="text-muted-foreground">{medicationEvents.map((event) => `${event.administeredDose || event.orderedDose || 'Dose undocumented'} · ${event.route || 'route undocumented'} · ${event.status}`).join(' | ')}</div></div>{Array.from({ length: 73 }, (_, hour) => { const atHour = medicationEvents.filter((event) => event.relativeOffsetHours === hour); const fractional = medicationEvents.filter((event) => event.relativeOffsetHours != null && !Number.isInteger(event.relativeOffsetHours) && Math.floor(event.relativeOffsetHours) === hour); return <div key={hour} className={`relative h-8 border-l ${[12, 24, 36, 48, 72].includes(hour) ? 'border-l-2 border-foreground/40' : 'border-border/40'}`}>{atHour.map((event) => <span key={event.id} title={`${event.relativeOffsetHours}h · ${event.administeredDose || event.orderedDose || 'Dose undocumented'} · ${event.route || 'route undocumented'} · ${event.status}${event.reason ? ` · ${event.reason}` : ''}`} className="absolute left-0.5 top-1 h-6 min-w-2 rounded bg-primary px-0.5 text-[9px] text-primary-foreground">{event.relativeOffsetHours}h</span>)}{fractional.map((event) => <span key={event.id} title={`${event.relativeOffsetHours}h · ${event.administeredDose || event.orderedDose || 'Dose undocumented'} · ${event.route || 'route undocumented'} · ${event.status}${event.reason ? ` · ${event.reason}` : ''}`} style={{ left: `${manualMarTimelineCellOffsetPercent(event.relativeOffsetHours!) }%` }} className="absolute top-1 h-6 -translate-x-1/2 rounded bg-primary px-0.5 text-[9px] text-primary-foreground">{event.relativeOffsetHours}h</span>)}</div>; })}</div>; })}</div></div>}
-          {path === 'manual' && !loading && !setupBlocked && timelineEvents.length === 0 && <p role="status" className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">{assignmentId ? 'No manual MAR snapshot is attached to this attempt. This view is read-only until a genuinely new assignment is created from a saved author packet.' : 'No manual MAR events have been authored for this case yet.'}</p>}
-          {loading ? <div className="rounded-md border p-6 text-sm text-muted-foreground">Loading medication history…</div> : setupBlocked ? <div className="rounded-md border p-6 text-sm text-muted-foreground">{adminContext ? 'Manual MAR authoring will appear after the packet contract is installed.' : 'Medication history is unavailable for this case.'}</div> : medicationSummaries.length === 0 && path !== 'manual' ? <div className="rounded-md border p-6 text-sm text-muted-foreground">No medications documented.</div> : adminContext ? (
+          {!loading && !error && !setupBlocked && outsideRange > 0 && (
+            <div role="status" className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+              {outsideRange} {outsideRange === 1 ? 'entry is' : 'entries are'} older than {historyHours} hours.
+              <Button variant="outline" size="sm" onClick={() => setHistoryHours('72')}>Show 72 hours</Button>
+            </div>
+          )}
+          {path === 'manual' && !loading && !setupBlocked && timelineEvents.length > 0 && <div className="overflow-x-auto rounded-md border bg-muted/10 p-3"><div className="min-w-[980px]"><div className="mb-2 grid grid-cols-[minmax(180px,1fr)_repeat(73,minmax(14px,1fr))] text-[10px] text-muted-foreground"><span className="sticky left-0 bg-muted/10 pr-2">Medication / details</span>{Array.from({ length: 73 }, (_, hour) => <span key={hour} className={`text-center ${[12, 24, 36, 48, 72].includes(hour) ? 'font-bold text-foreground' : ''}`}>{[12, 24, 36, 48, 72].includes(hour) ? `${hour}h` : ''}</span>)}</div>{Array.from(new Set(timelineEvents.map((event) => event.medicationName))).map((medicationName) => { const medicationEvents = timelineEvents.filter((event) => event.medicationName === medicationName); return <div key={medicationName} className="grid grid-cols-[minmax(180px,1fr)_repeat(73,minmax(14px,1fr))] items-center border-t py-2"><div className="pr-2 text-xs"><div className="font-medium">{medicationName}</div><div className="text-muted-foreground">{summarizeTimeline(medicationEvents)}</div></div>{Array.from({ length: 73 }, (_, hour) => { const atHour = medicationEvents.filter((event) => event.relativeOffsetHours === hour); const fractional = medicationEvents.filter((event) => event.relativeOffsetHours != null && !Number.isInteger(event.relativeOffsetHours) && Math.floor(event.relativeOffsetHours) === hour); return <div key={hour} className={`relative h-8 border-l ${[12, 24, 36, 48, 72].includes(hour) ? 'border-l-2 border-foreground/40' : 'border-border/40'}`}>{atHour.map((event) => <span key={event.id} title={`${event.relativeOffsetHours}h · ${event.administeredDose || event.orderedDose || 'Dose undocumented'} · ${event.route || 'route undocumented'} · ${event.status}${event.reason ? ` · ${event.reason}` : ''}`} className="absolute left-0.5 top-1 h-6 min-w-2 rounded bg-primary px-0.5 text-[9px] text-primary-foreground">{event.relativeOffsetHours}h</span>)}{fractional.map((event) => <span key={event.id} title={`${event.relativeOffsetHours}h · ${event.administeredDose || event.orderedDose || 'Dose undocumented'} · ${event.route || 'route undocumented'} · ${event.status}${event.reason ? ` · ${event.reason}` : ''}`} style={{ left: `${manualMarTimelineCellOffsetPercent(event.relativeOffsetHours!) }%` }} className="absolute top-1 h-6 -translate-x-1/2 rounded bg-primary px-0.5 text-[9px] text-primary-foreground">{event.relativeOffsetHours}h</span>)}</div>; })}</div>; })}</div></div>}
+          {loading ? (
+            <div role="status" className="rounded-md border p-6 text-sm text-muted-foreground">Loading medication history…</div>
+          ) : error ? null : setupBlocked ? (
+            <div className="rounded-md border p-6 text-sm text-muted-foreground">
+              {!patient.roomId ? 'Choose a linked room or stage to view medication history.' : 'Medication history is unavailable for this case.'}
+            </div>
+          ) : nothingMatches ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border p-4 text-sm">
+              <span role="status">No medications match these filters.</span>
+              <Button variant="outline" size="sm" onClick={() => { setSearch(''); setCategoryFilter('all'); }}>Clear filters</Button>
+            </div>
+          ) : medicationSummaries.length === 0 ? (
+            <p role="status" className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
+              {assignmentId ? 'No medication administrations were recorded for this attempt.'
+                : path === 'manual' ? 'No manual MAR events have been authored for this case yet.' : 'No medications documented.'}
+            </p>
+          ) : adminContext ? (
             <div className="overflow-x-auto rounded-md border"><table className="w-full text-sm"><thead><tr className="border-b bg-muted/30 text-left"><th className="p-3">Medication</th><th className="p-3">Ordered dose / route / frequency</th><th className="p-3">Last given</th><th className="p-3">Administration time</th><th className="p-3">Status</th><th className="p-3">Details</th></tr></thead><tbody>{filteredEvents.map((event) => <Fragment key={event.id}><tr className="border-b last:border-0"><td className="p-3 font-medium">{event.medicationName}<div className="text-xs text-muted-foreground">{event.category}{obsoleteKeys.has(event.occurrenceKey) ? ' • obsolete preview occurrence' : ''}</div></td><td className="p-3">{[event.orderedDose, event.unit, event.route, event.frequency].filter(Boolean).join(' • ') || '—'}</td><td className="p-3">{lastGivenLabel(event)}</td><td className="p-3">{eventTimeLabel(event)}</td><td className="p-3"><Select value={event.status} disabled={!canEdit} onValueChange={(value: MarStatus) => updateEvent(event.id, { status: value })}><SelectTrigger className="w-36"><SelectValue /></SelectTrigger><SelectContent>{statusOptions.map((status) => <SelectItem key={status} value={status}>{status}</SelectItem>)}</SelectContent></Select></td><td className="p-3"><Button size="sm" variant="ghost" disabled={!canEdit} aria-label={`Edit ${event.medicationName}`} onClick={() => beginEdit(event)}><Edit3 className="h-4 w-4" /></Button></td></tr>{editingId === event.id && <tr className="border-b bg-muted/10"><td colSpan={6} className="p-3"><div className="grid grid-cols-1 gap-2 md:grid-cols-4">{(['medicationName','orderedDose','administeredDose','unit','route','frequency','relativeOffsetHours','reason','prnIndication','response','infusionDetails'] as const).map((field) => <Input key={field} disabled={!canEdit} type={field === 'relativeOffsetHours' ? 'number' : 'text'} min={field === 'relativeOffsetHours' ? 0 : undefined} max={field === 'relativeOffsetHours' ? 72 : undefined} step={field === 'relativeOffsetHours' ? 'any' : undefined} aria-label={field} value={field === 'infusionDetails' ? String((editingDraft.infusionDetails as Record<string, unknown> | null | undefined)?.note ?? '') : String(editingDraft[field] ?? '')} onChange={(e) => setEditingDraft((draft) => ({ ...draft, ...(field === 'infusionDetails' ? { infusionDetails: { note: e.target.value } } : { [field]: field === 'relativeOffsetHours' ? Number(e.target.value) : e.target.value }) }))} placeholder={field} />)}</div><div className="mt-2 flex gap-2"><Button size="sm" disabled={!canEdit} onClick={commitEdit}>Save edit</Button><Button size="sm" variant="outline" disabled={!canEdit} onClick={() => setEditingId(null)}>Cancel</Button></div></td></tr>}</Fragment>)}</tbody></table></div>
           ) : (
-            <div className="divide-y rounded-md border">{medicationSummaries.map(({ key, representative, order, administrations }) => { const expanded = expandedMedicationKeys.has(key); const visibleAdministrations = administrations.filter((event) => event.relativeOffsetHours == null || event.relativeOffsetHours <= Number(historyHours)); return <div key={key} className="p-3"><div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-center"><div className="font-medium">{representative.medicationName}</div><div>{[representative.orderedDose, representative.unit].filter(Boolean).join(' ') || 'Dose undocumented'}</div><div>{representative.route || 'Route undocumented'}</div><div>{representative.frequency || 'Frequency undocumented'}<div className="text-xs text-muted-foreground">Last given: {lastGivenLabel(representative, order)}</div></div><Button size="sm" variant="ghost" onClick={() => setExpandedMedicationKeys((current) => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; })}>{expanded ? 'Hide history' : 'View history'}</Button></div>{expanded && <div className="mt-3 space-y-1 border-l-2 pl-3 text-sm">{administrations.length ? <>{visibleAdministrations.length === 0 && <p className="text-muted-foreground">No doses in the selected {historyHours} hours. Older history remains available by widening the range.</p>}{administrations.map((event) => <div key={event.id} className={`flex flex-wrap gap-x-3 gap-y-1 ${event.relativeOffsetHours != null && event.relativeOffsetHours > Number(historyHours) ? 'text-muted-foreground' : ''}`}><span>{event.status}</span><span>{event.relativeOffsetHours != null ? `${event.relativeOffsetHours} hours prior` : 'During encounter'}</span><span>{event.administeredDose || 'Dose undocumented'}</span>{event.route && <span>{event.route}</span>}{event.reason && <span>{event.reason}</span>}</div>)}</> : <p className="text-muted-foreground">No documented doses.</p>}</div>}</div>; })}</div>
+            <div className="divide-y rounded-md border">{medicationSummaries.map(({ key, representative, order, administrations }) => { const expanded = expandedMedicationKeys.has(key); const visibleAdministrations = administrations.filter((event) => event.relativeOffsetHours == null || event.relativeOffsetHours <= Number(historyHours)); return <div key={key} className="p-3"><div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-center"><div className="font-medium">{representative.medicationName}</div><div>{[representative.orderedDose, representative.unit].filter(Boolean).join(' ') || 'Dose undocumented'}</div><div>{representative.route || 'Route undocumented'}</div><div>{representative.frequency || 'Frequency undocumented'}<div className="text-xs text-muted-foreground">Last given: {lastGivenLabel(representative, order)}</div></div><Button size="sm" variant="ghost" onClick={() => setExpandedMedicationKeys((current) => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; })}>{expanded ? 'Hide history' : 'View history'}</Button></div>{expanded && <div className="mt-3 space-y-1 border-l-2 pl-3 text-sm">{administrations.length ? <>{visibleAdministrations.length === 0 && <p className="text-muted-foreground">No doses in the selected {historyHours} hours. Older history remains available by widening the range.</p>}{visibleAdministrations.map((event) => <div key={event.id} className="flex flex-wrap gap-x-3 gap-y-1"><span>{event.status}</span><span>{administrationTime(event.relativeOffsetHours)}</span><span>{event.administeredDose || 'Dose undocumented'}</span>{event.route && <span>{event.route}</span>}{event.reason && <span>{event.reason}</span>}</div>)}</> : <p className="text-muted-foreground">No documented doses.</p>}</div>}</div>; })}</div>
           )}
           {adminContext && <div className="flex items-center gap-2 text-xs text-muted-foreground"><Clock3 className="h-3 w-3" /> Authored baseline times are shown as prior-hour offsets; real attempt administrations use persisted server times.</div>}
         </CardContent>

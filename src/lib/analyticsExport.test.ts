@@ -77,6 +77,20 @@ describe('analytics Excel export start fields', () => {
 });
 
 describe('workbook scope matches the selected filters', () => {
+  it('carries the exact dashboard scope in both evidence and feedback URLs', () => {
+    const returnTo = '/admin/analytics?school=all&case=2&learner=synthetic-learner-1';
+    const workbook = buildAnalyticsWorkbook([analyticsFixture(1)], 'https://example.test', 'Synthetic scope', returnTo);
+    const links = workbook.flatMap((sheet) => (sheet.data as Array<Array<{ value: unknown }>>).flat())
+      .map(({ value }) => value).filter((value): value is string =>
+        typeof value === 'string' && value.startsWith('https://example.test/admin/assignments?'),
+      ).map((value) => new URL(value));
+    expect(links.some((link) => link.searchParams.get('panel') === 'feedback')).toBe(true);
+    expect(links.some((link) => link.searchParams.get('panel') === 'evidence')).toBe(true);
+    for (const link of links) {
+      expect(link.searchParams.get('attempt')).toBe('synthetic-attempt-1');
+      expect(link.searchParams.get('returnTo')).toBe(returnTo);
+    }
+  });
   it('contains exactly the filtered attempts, states the scope, and links each attempt to admin review', () => {
     const rows = [0, 1, 2, 3, 4].map((i) => analyticsFixture(i));
     const scope = { ...DEFAULT_ANALYTICS_SCOPE, caseId: '2' };

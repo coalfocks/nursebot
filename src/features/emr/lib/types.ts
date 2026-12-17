@@ -1,4 +1,6 @@
 // Core EMR Types
+import type { CodeStatus } from './codeStatus';
+
 export interface Patient {
   id: string;
   schoolId?: string | null;
@@ -28,7 +30,8 @@ export interface Patient {
   admissionDate?: string;
   attendingPhysician?: string;
   allergies: string[];
-  codeStatus?: 'Full Code' | 'DNR' | 'DNI' | 'DNR/DNI';
+  /** Canonical spelling via normalizeCodeStatus; undefined = not documented (never defaulted on read). */
+  codeStatus?: CodeStatus;
   deletedAt?: string | null;
   customOverviewSections?: CustomOverviewSection[];
   intakeOutput?: IntakeOutput;

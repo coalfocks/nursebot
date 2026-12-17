@@ -628,7 +628,15 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
     ]),
   );
 
-  const abnormalLabs = useMemo(() => labResults.filter((lab) => lab.status === 'Abnormal'), [labResults]);
+  const criticalCount = labResults.filter((lab) => lab.status === 'Critical').length;
+   const abnormalCount = criticalCount + labResults.filter((lab) => lab.status === 'Abnormal').length;
+   const resultSummary = isLoadingLabs ? 'Loading…' : (
+     <>
+       {abnormalCount} Abnormal
+       {criticalCount > 0 && <strong className="text-red-700"> ({criticalCount} Critical)</strong>}
+       {' • '}{labResults.length} Total
+     </>
+   );
 
   const startLabEdit = (lab: LabResult) => {
     setEditingLab(lab);
@@ -757,7 +765,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
             <div>
               <h2 className="text-2xl font-bold">Laboratory Results</h2>
               <p className="text-muted-foreground">
-                {isLoadingLabs ? 'Loading…' : `${abnormalLabs.length} Abnormal • ${labResults.length} Total`}
+                {resultSummary}
               </p>
             </div>
             <Button
@@ -846,7 +854,7 @@ export function LabResults({ patient, assignmentId, refreshToken, isSandbox, san
           <div>
             <h2 className="text-2xl font-bold">Laboratory Results</h2>
             <p className="text-muted-foreground">
-              {isLoadingLabs ? 'Loading…' : `${abnormalLabs.length} Abnormal • ${labResults.length} Total`}
+              {resultSummary}
             </p>
           </div>
         </div>

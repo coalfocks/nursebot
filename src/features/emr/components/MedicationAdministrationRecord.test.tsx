@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { MedicationAdministrationRecord } from './MedicationAdministrationRecord';
 import type { MarAdministrationEvent, Patient } from '../lib/types';
@@ -130,5 +130,134 @@ describe('admin MAR source selection and scoped editing', () => {
     expect(await screen.findByText('No medications documented.')).toBeInTheDocument();
     expect(screen.queryByRole('spinbutton', { name: 'relativeOffsetHours' })).not.toBeInTheDocument();
     expect(api.saveManualMarPacket).not.toHaveBeenCalled();
+  });
+});
+
+describe('reading an attempt without changing the chart', () => {
+  const view = (id = 'attempt') => (
+    <MedicationAdministrationRecord patient={patient} assignmentId={id} caseVersion={event.caseVersion} readOnly />
+  );
+  beforeEach(() => {
+    auth.profile = { id: 'student', role: 'student', full_name: 'Test learner' };
+    api.getMarAssignmentReader.mockResolvedValue({ reader: 'manual', caseVersion: event.caseVersion });
+  });
+
+  it.each([401, 24])('recognizes a saved packet with no administrations in room %i', async roomId => {
+    const caseVersion = 'room-' + roomId + '-mar-v1';
+    api.getMarAssignmentReader.mockResolvedValue({ reader: 'manual', caseVersion });
+    api.readManualMarPacket.mockResolvedValue({
+      status: 'ready', packet: { ...packet().packet, roomId, caseVersion, events: [] },
+    });
+    render(<MedicationAdministrationRecord patient={{ ...patient, roomId }} assignmentId="attempt" caseVersion={caseVersion} readOnly />);
+    expect(await screen.findByText(/No medication administrations were recorded for this attempt/i)).toBeInTheDocument();
+    expect(screen.queryByText(/no manual MAR snapshot/i)).not.toBeInTheDocument();
+    expect(api.listMarEvents).not.toHaveBeenCalled();
+    expect(api.saveManualMarPacket).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes an absent packet from an empty snapshot and retries the exact assignment', async () => {
+    api.readManualMarPacket.mockResolvedValueOnce({ status: 'empty', packet: null });
+    render(view());
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry medication history' }));
+    expect(await screen.findByText('Synthetic medication')).toBeInTheDocument();
+    expect(api.readManualMarPacket.mock.calls).toEqual(Array(2).fill([patient.id, 24, 'attempt', event.caseVersion]));
+    expect(api.listMarEvents).not.toHaveBeenCalled();
+    expect(api.saveManualMarPacket).not.toHaveBeenCalled();
+  });
+
+  it.each([{ patientId: 'other' }, { roomId: 25 }, { caseVersion: 'changed' }])('rejects a packet from another scope (%j)', async mismatch => {
+    api.readManualMarPacket.mockResolvedValue({ status: 'ready', packet: { ...packet().packet, ...mismatch } });
+    render(view());
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not be verified/i);
+    expect(screen.queryByText('Synthetic medication')).not.toBeInTheDocument();
+  });
+
+  it('does not switch to a different version supplied by the reader', async () => {
+    api.getMarAssignmentReader.mockResolvedValue({ reader: 'manual', caseVersion: 'unrelated' });
+    render(view());
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not be verified/i);
+    expect(api.readManualMarPacket).not.toHaveBeenCalled();
+  });
+
+  it.each(['listMarEvents', 'listOrders'] as const)('does not present a failed %s as an empty MAR', async key => {
+    api.getMarAssignmentReader.mockResolvedValue({ reader: 'automatic', caseVersion: event.caseVersion });
+    api.getMarBaselineVersion.mockResolvedValue({ caseVersion: event.caseVersion, contentHash: 'same' });
+    api[key].mockImplementationOnce(async (_p, _a, _r, ...args) => {
+      const onError = args.find(arg => typeof arg === 'function');
+      onError?.('Temporarily unavailable');
+      return [];
+    });
+    render(view());
+    expect(await screen.findByRole('button', { name: 'Retry medication history' })).toBeInTheDocument();
+    expect(screen.queryByText('No medications documented.')).not.toBeInTheDocument();
+    expect(api.saveMarHistory).not.toHaveBeenCalled();
+  });
+
+  it('explains an empty search result and restores the complete history without a new read', async () => {
+    render(view());
+    await screen.findByRole('button', { name: 'View history' });
+    fireEvent.change(screen.getByPlaceholderText('Search medication'), { target: { value: 'absent' } });
+    expect(screen.getByText('No medications match these filters.')).toBeInTheDocument();
+    expect(screen.queryByText('Synthetic medication')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(screen.getByRole('button', { name: 'View history' })).toBeInTheDocument();
+    expect(api.readManualMarPacket).toHaveBeenCalledTimes(1);
+  });
+  it('offers retry after a rejected read without exposing internal errors', async () => {
+    api.getMarAssignmentReader.mockRejectedValueOnce(new Error('private failure details'));
+    render(view());
+    expect(await screen.findByRole('alert')).not.toHaveTextContent('private failure details');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry medication history' }));
+    await screen.findByRole('button', { name: 'View history' });
+  });
+
+  it('ignores a delayed reply after the same attempt is retried', async () => {
+    vi.useFakeTimers();
+    try {
+      let finish!: (data: ReturnType<typeof packet>) => void;
+      api.readManualMarPacket.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      render(view());
+      await act(async () => { await vi.advanceTimersByTimeAsync(16000); });
+      fireEvent.click(screen.getByRole('button', { name: 'Retry medication history' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      const late = packet();
+      late.packet.events[0].medicationName = 'Outdated medication';
+      await act(async () => finish(late));
+      expect(screen.queryByText('Outdated medication')).not.toBeInTheDocument();
+      expect(screen.getByText('Synthetic medication')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps older events accessible without mixing them into the filtered history', async () => {
+    render(view());
+    fireEvent.click(await screen.findByRole('button', { name: 'View history' }));
+    expect(screen.queryByText('18.5 hours prior')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show 72 hours' }));
+    expect(screen.getByText('18.5 hours prior')).toBeInTheDocument();
+  });
+
+  it('does not claim an empty MAR when the automatic baseline cannot be confirmed', async () => {
+    api.getMarAssignmentReader.mockResolvedValue({ reader: 'automatic', caseVersion: event.caseVersion });
+    render(view());
+    expect(await screen.findByRole('button', { name: 'Retry medication history' })).toBeInTheDocument();
+    expect(screen.queryByText('No medications documented.')).not.toBeInTheDocument();
+  });
+
+  it('retains all four timed entries, groups duplicate details, and labels one hour correctly', async () => {
+    const history = packet();
+    history.packet.events = [1, 8, 18.5, 36].map((hours, i) => ({
+      ...event, id: 'entry-' + i, occurrenceKey: 'entry-' + i, relativeOffsetHours: hours,
+      administeredDose: 'Test dose', route: 'Test route', status: 'Given' as const,
+    }));
+    api.readManualMarPacket.mockResolvedValue(history);
+    render(view());
+    fireEvent.click(await screen.findByRole('button', { name: 'Show 72 hours' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View history' }));
+    expect(screen.getByText('Test dose · Test route · Given (4 entries)')).toBeInTheDocument();
+    for (const time of ['1 hour prior', '8 hours prior', '18.5 hours prior', '36 hours prior']) {
+      expect(screen.getByText(time)).toBeInTheDocument();
+    }
   });
 });

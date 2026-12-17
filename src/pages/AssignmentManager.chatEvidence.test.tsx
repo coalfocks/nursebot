@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   roomsError: null as unknown,
   chatError: null as unknown,
   chatRows: [] as Array<{ assignment_id: string }>,
+  invoke: vi.fn(),
   chatCalls: 0,
   assignmentCalls: 0,
   // When set, the assignment list for that school waits for an explicit release (stale-response tests).
@@ -30,7 +31,7 @@ vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => null 
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => mocks.auth }));
 vi.mock('../lib/supabase', () => ({ supabase: {
   rpc: () => Promise.resolve({ data: null, error: null }),
-  functions: { invoke: vi.fn() },
+  functions: { invoke: mocks.invoke },
   from: (table: string) => {
     let selected = '';
     let school: string | null = null;
@@ -56,7 +57,7 @@ vi.mock('../lib/supabase', () => ({ supabase: {
         mocks.chatCalls += 1;
         result = mocks.chatError ? { data: null, error: mocks.chatError } : { data: mocks.chatRows, error: null };
       }
-      return Promise.resolve(result).then(resolve, reject);
+      return Promise.resolve({...result,count:Array.isArray(result.data)?result.data.length:0}).then(resolve, reject);
     };
     return query;
   },
@@ -91,6 +92,64 @@ beforeEach(() => {
   mocks.deferred = {};
   mocks.deferSchools = new Set();
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
+});
+
+describe('Assessment rerun outcomes', () => {
+  it.each([
+    [{ success: true, assignments_queued: 0, assignments_kept: 1 }, 'Existing feedback was kept. No new review was created.'],
+    [{ success: true, assignments_queued: 0, assignments_reused: 1 }, 'Saved scores were reused. No new assessment was generated.'],
+    [{ success: true, assignments_queued: 1, assignments_unscored: 1 }, 'Review saved without a score. Open the feedback for details.'],
+    [{ success: true, assignments_queued: 0 }, 'No completed assignment was available to review.'],
+    [{ success: true, assignments_queued: 1 }, 'Assessment updated.'],
+    [{ success: false, errors: ['internal details'] }, 'The assessment could not be confirmed. Check the saved feedback before trying again.'],
+    [{ success: false, refusal_codes: { 'asg-a': 'saved_scores_no_activity' } }, 'No learner activity was recorded. The saved scores were kept.'],
+    [{ success: false, refusal_codes: { 'asg-a': 'missing_nurse_page' } }, 'No first nurse page was recorded. Existing feedback and grades are unchanged.'],
+  ] as const)('reports the actual outcome for %s', async (data, expected) => {
+    mocks.assignmentsBySchool['syn-school-a'] = [{
+      ...row('asg-a', '210', 'Synthetic Student A', 'syn-school-a'), status: 'completed',
+    }];
+    const confirm = vi.fn<(message: string) => boolean>().mockReturnValue(true);
+    vi.stubGlobal('confirm', confirm);
+    const alert = vi.fn();
+    vi.stubGlobal('alert', alert);
+    mocks.invoke.mockResolvedValueOnce({ data, error: null });
+    try {
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Rerun Assessment' }));
+      await waitFor(() => expect(alert).toHaveBeenCalledWith(expected));
+      expect(confirm.mock.calls[0][0]).not.toContain('will regenerate');
+      expect(mocks.invoke).toHaveBeenCalledWith('rerun-assessments', { body: { assignment_ids: ['asg-a'] } });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('Saved feedback in the assignment list', () => {
+  it.each([
+    ['failed', 0, 0, 0, false, 'Feedback unavailable', 'Communication 0/5 · MDM 0/5'],
+    ['failed', 5, 4, null, false, 'Feedback unavailable', 'Communication 5/5 · MDM 4/5'],
+    ['completed', 4, 4, 77, false, 'Feedback provided', 'Communication 4/5 · MDM 4/5'],
+    ['completed', 0, null, null, true, 'Feedback provided', 'Communication 0/5'],
+    ['completed', null, null, null, true, 'No score assigned', null],
+    ['processing', 3, 2, null, false, 'Feedback pending', 'Communication 3/5 · MDM 2/5'],
+    ['pending', null, null, null, false, 'Feedback pending', null],
+    [null, null, null, 0, false, 'Saved feedback', null],
+  ] as const)('shows %s with saved %s and %s, legacy %s', async (feedback_status,communication_score,mdm_score,legacy,technical_incomplete,label,scores) => {
+    mocks.assignmentsBySchool['syn-school-a'] = [{
+      ...row('assigned', '204', 'Synthetic Student A', 'syn-school-a'), status:'completed',
+      feedback_status,communication_score,mdm_score,technical_incomplete,
+      nurse_feedback: legacy == null ? null : {overall_score:legacy},
+    }];
+    renderPage();
+    await screen.findByText('Synthetic Student A');
+    expect(screen.getByText(label)).toBeInTheDocument();
+    if (label !== 'Feedback provided') expect(screen.queryByText('Feedback provided')).toBeNull();
+    if (scores) expect(screen.getByText(scores)).toBeInTheDocument();
+    else expect(screen.queryByText(/Communication [0-9]/)).toBeNull();
+    if (legacy != null) expect(screen.getByText(new RegExp('Legacy score: '+legacy+' '))).toBeInTheDocument();
+    expect(screen.getByText('View timeline / Export')).toBeInTheDocument();
+  });
 });
 
 describe('Assignment list chat evidence', () => {

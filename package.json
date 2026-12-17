@@ -11,7 +11,7 @@
     "migrate:case-blueprints": "node scripts/migrate-rooms-to-case-blueprints.mjs",
     "qa:patient-chat-idempotency": "node scripts/qa-patient-chat-idempotency.mjs",
     "test": "vitest",
-    "test:deno": "deno test -A supabase/functions/consultant-chat/ supabase/functions/_shared/feedback-comments.test.ts supabase/functions/_shared/feedback-operations_test.ts",
+    "test:deno": "deno test -A supabase/functions/consultant-chat/ supabase/functions/_shared/feedback-comments.test.ts supabase/functions/_shared/feedback-operations_test.ts supabase/functions/_shared/admin-school-create_test.ts",
     "test:ui": "vitest --ui",
     "test:run": "vitest run",
     "test:coverage": "vitest run --coverage"
@@ -26,6 +26,7 @@
     "@types/react-pdf": "^7.0.0",
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.1",
+    "exceljs": "4.4.0",
     "lucide-react": "^0.344.0",
     "openai": "^4.86.2",
     "react": "^18.3.1",

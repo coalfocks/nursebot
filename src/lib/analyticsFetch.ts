@@ -9,7 +9,8 @@
 // Now: keyset pagination over the unique total order (created_at DESC NULLS FIRST, id DESC), the exact server count
 // taken with the first page, and a post-load check that unique ids == count. A mismatch retries once, then fails the
 // load visibly instead of computing partial totals. Rows are de-duplicated by assignment id.
-import { buildAnalyticsSelect, isMissingCaseStartColumn } from './analyticsQuery';
+import { roomClinicalTags, type ClinicalRoomTagRelation } from './clinicalRoomTags';
+import { buildAnalyticsSelect, isMissingAnalyticsTags, isMissingCaseStartColumn } from './analyticsQuery';
 import type { AnalyticsRow } from './analyticsMetrics';
 
 export type RawAnalyticsRecord = {
@@ -24,6 +25,7 @@ export type RawAnalyticsRecord = {
   communication_score: number | null;
   mdm_score: number | null;
   grade: number | null;
+  technical_incomplete?: boolean | null;
   created_at: string | null;
   scoring_start_at: string | null;
   case_started_at?: string | null;
@@ -36,12 +38,13 @@ export type RawAnalyticsRecord = {
   nurse_feedback: Record<string, unknown> | null;
   feedback_debrief: Record<string, unknown> | null;
   student: { id: string; full_name: string | null; role: string | null } | null;
-  room: { id: number; room_number: string | null; specialty_id: string | null; specialty_ids: string[] | null } | null;
+  room: (ClinicalRoomTagRelation & { id: number; room_number: string | null; specialty_id: string | null; specialty_ids: string[] | null }) | null;
 };
 
 export type AnalyticsQueryResult = { data: unknown[] | null; error: unknown; count?: number | null };
 /** The subset of the PostgREST query builder this module uses (satisfied by supabase-js and postgrest-js). */
 export interface AnalyticsQuery extends PromiseLike<AnalyticsQueryResult> {
+  abortSignal?(signal: AbortSignal): AnalyticsQuery;
   order(column: string, options: { ascending: boolean; nullsFirst?: boolean }): AnalyticsQuery;
   eq(column: string, value: unknown): AnalyticsQuery;
   or(filters: string): AnalyticsQuery;
@@ -52,8 +55,8 @@ export type AnalyticsFetchClient = {
   from(table: 'student_room_assignments'): { select(columns: string, options?: { count?: 'exact' }): AnalyticsQuery };
 };
 
-export type AnalyticsFetchOptions = { schoolId: string | null; includeTest: boolean; pageSize?: number };
-export type AnalyticsFetchResult = { rows: RawAnalyticsRecord[]; caseStartAvailable: boolean; expectedCount: number; attempts: number };
+export type AnalyticsFetchOptions = { schoolId: string | null; includeTest: boolean; pageSize?: number; signal?: AbortSignal; onPage?: () => void };
+export type AnalyticsFetchResult = { rows: RawAnalyticsRecord[]; caseStartAvailable: boolean; clinicalTagsAvailable: boolean; expectedCount: number; attempts: number };
 
 export const ANALYTICS_PAGE_SIZE = 1000;
 
@@ -83,19 +86,41 @@ export const keysetAfter = (last: Pick<RawAnalyticsRecord, 'id' | 'created_at'>)
   : `created_at.lt.${quote(last.created_at)},and(created_at.eq.${quote(last.created_at)},id.lt.${quote(last.id)})`;
 
 class MissingCaseStartColumn extends Error {}
+class MissingClinicalTags extends Error {}
 
-async function fetchOnce(client: AnalyticsFetchClient, { schoolId, includeTest, pageSize = ANALYTICS_PAGE_SIZE }: AnalyticsFetchOptions, withCaseStart: boolean) {
+// PostgreSQL also reports 57014 for deliberate cancellations. Never retry those.
+function isStatementTimeout(error: unknown) {
+  if (!error || typeof error !== 'object') return false;
+  const { code, message } = error as { code?: unknown; message?: unknown };
+  return code === '57014' && typeof message === 'string' && /statement timeout/i.test(message);
+}
+
+type PageBudget = { limit: number; retried: boolean };
+
+async function fetchOnce(client: AnalyticsFetchClient, { schoolId, includeTest, signal, onPage }: AnalyticsFetchOptions, withCaseStart: boolean, withTags: boolean, budget: PageBudget) {
   const byId = new Map<string, RawAnalyticsRecord>();
   let expected: number | null = null;
   let cursor: RawAnalyticsRecord | null = null;
   while (true) {
-    let query = client.from('student_room_assignments').select(buildAnalyticsSelect(withCaseStart), cursor ? undefined : { count: 'exact' });
+    signal?.throwIfAborted();
+    let query = client.from('student_room_assignments').select(buildAnalyticsSelect(withCaseStart, withTags), cursor ? undefined : { count: 'exact' });
     if (!includeTest) query = query.eq('is_sandbox', false);
     if (schoolId) query = query.eq('school_id', schoolId);
     if (cursor) query = query.or(keysetAfter(cursor));
-    query = query.order('created_at', { ascending: false, nullsFirst: true }).order('id', { ascending: false }).limit(pageSize);
+    query = query.order('created_at', { ascending: false, nullsFirst: true }).order('id', { ascending: false }).limit(budget.limit);
+    if (signal && query.abortSignal) query = query.abortSignal(signal);
+    onPage?.();
     const result = await query;
+    signal?.throwIfAborted();
     if (result.error) {
+      // One smaller retry per load, including count retries and schema fallback.
+      // Keep this cursor, all filters and the original exact-count check.
+      if (!budget.retried && budget.limit > 1 && isStatementTimeout(result.error)) {
+        budget.limit = Math.max(1, Math.floor(budget.limit / 4));
+        budget.retried = true;
+        continue;
+      }
+      if (withTags && isMissingAnalyticsTags(result.error)) throw new MissingClinicalTags();
       if (withCaseStart && isMissingCaseStartColumn(result.error)) throw new MissingCaseStartColumn();
       throw result.error;
     }
@@ -104,6 +129,16 @@ async function fetchOnce(client: AnalyticsFetchClient, { schoolId, includeTest, 
       expected = result.count;
     }
     const page = (result.data ?? []) as RawAnalyticsRecord[];
+    // Never calculate a report from a mixed or incorrectly joined response.
+    // A shared room can have another owning school. Check the assignment's school instead.
+    for (const row of page) {
+      if (!row.id || (schoolId && row.school_id !== schoolId) || (!includeTest && row.is_sandbox === true)
+        || (row.school && row.school.id !== row.school_id)
+        || (row.student && row.student.id !== row.student_id)
+        || (row.room && row.room.id !== row.room_id)) {
+        throw new Error('The records did not match this report. Refresh the selected school and try again.');
+      }
+    }
     let added = 0;
     for (const row of page) if (!byId.has(row.id)) { byId.set(row.id, row); added += 1; }
     // Stop only when the verified total is reached, or the server has nothing further (empty page / no progress).
@@ -119,18 +154,23 @@ async function fetchOnce(client: AnalyticsFetchClient, { schoolId, includeTest, 
  * still disagree with the server's exact count after one retry; never returns a partial set.
  */
 export async function fetchAnalyticsAttempts(client: AnalyticsFetchClient, options: AnalyticsFetchOptions): Promise<AnalyticsFetchResult> {
+  const budget = { limit: options.pageSize ?? ANALYTICS_PAGE_SIZE, retried: false };
   let caseStartAvailable = true;
+  let clinicalTagsAvailable = true;
   let last: { rows: RawAnalyticsRecord[]; expected: number } | null = null;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
-    try {
-      last = await fetchOnce(client, options, caseStartAvailable);
-    } catch (error) {
-      if (!(error instanceof MissingCaseStartColumn)) throw error;
-      // Pre-migration database: drop only case_started_at, keep every other analytic, and mark timing unavailable.
-      caseStartAvailable = false;
-      last = await fetchOnce(client, options, false);
+    // Rebuild the complete set after any projection change, sharing a single timeout retry.
+    for (;;) {
+      try {
+        last = await fetchOnce(client, options, caseStartAvailable, clinicalTagsAvailable, budget);
+        break;
+      } catch (error) {
+        if (caseStartAvailable && error instanceof MissingCaseStartColumn) caseStartAvailable = false;
+        else if (clinicalTagsAvailable && error instanceof MissingClinicalTags) clinicalTagsAvailable = false;
+        else throw error;
+      }
     }
-    if (last.rows.length === last.expected) return { rows: last.rows, caseStartAvailable, expectedCount: last.expected, attempts: attempt };
+    if (last.rows.length === last.expected) return { rows: last.rows, caseStartAvailable, clinicalTagsAvailable, expectedCount: last.expected, attempts: attempt };
   }
   throw new AnalyticsIncompleteError(last?.rows.length ?? 0, last?.expected ?? null);
 }
@@ -139,16 +179,18 @@ export async function fetchAnalyticsAttempts(client: AnalyticsFetchClient, optio
 export const specialtyIdsFor = (raw: RawAnalyticsRecord[]): string[] =>
   [...new Set(raw.flatMap((item) => [item.room?.specialty_id, ...(item.room?.specialty_ids ?? [])]).filter((id): id is string => Boolean(id)))];
 
-/** One fetched record as the dashboard/export row. Unchanged from the page's previous inline mapping. */
+/** One fetched record as the dashboard/export row. */
 export const mapAnalyticsRecord = (item: RawAnalyticsRecord, specialtyMap: Map<string, string>, caseStartAvailable: boolean): AnalyticsRow => {
   const room = item.room;
   const ids = [room?.specialty_id, ...(room?.specialty_ids ?? [])].filter((id): id is string => Boolean(id));
+  const specialties = [...new Set(ids.map((id) => specialtyMap.get(id)?.trim()).filter((name): name is string => Boolean(name)))];
   return {
     id: item.id, schoolId: item.school_id, schoolName: item.school?.name ?? null, studentId: item.student_id, studentName: item.student?.full_name ?? 'Unknown learner',
-    studentRole: item.student?.role ?? null, roomId: item.room_id, roomNumber: room?.room_number ?? String(item.room_id),
-    specialty: ids.map((id: string) => specialtyMap.get(id)).filter(Boolean).join(', ') || 'Unspecified',
+    studentRole: item.student?.role ?? null, roomId: item.room_id, roomNumber: room?.room_number?.trim() || String(item.room_id),
+    clinicalTags: room ? roomClinicalTags(room) : [],
+    specialty: specialties.join(', ') || 'Unspecified', specialties,
     status: item.status, feedbackStatus: item.feedback_status, communicationScore: item.communication_score,
-    mdmScore: item.mdm_score,
+    mdmScore: item.mdm_score, legacyGrade: item.grade, technicalIncomplete: item.technical_incomplete,
     overallScore: item.communication_score != null && item.mdm_score != null
       ? Number(((item.communication_score + item.mdm_score) / 2).toFixed(2))
       : null,

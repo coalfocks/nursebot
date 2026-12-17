@@ -4,7 +4,7 @@ import { Loader2, Send, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { ConsultantAudience, ConsultantService, CONSULTANT_DIRECTORY_BY_ID, searchConsultants } from '../lib/consultantDirectory';
 
-type Props = { assignmentId: string; open: boolean; onClose: () => void };
+type Props = { assignmentId: string; open: boolean; readOnly?: boolean; onClose: () => void };
 export type ConsultantMessage = {
   id?: string;
   role: 'student' | 'consultant';
@@ -20,7 +20,7 @@ type Drafts = Record<string, string>;
 const selectedServiceStorageKey = (assignmentId: string) => `consultant:selected:${assignmentId}`;
 const threadKey = (service: ConsultantService) => `${service.audience}:${service.id}` as ThreadKey;
 
-export function ConsultantPortal({ assignmentId, open, onClose }: Props) {
+export function ConsultantPortal({ assignmentId, open, readOnly = false, onClose }: Props) {
   const [audience, setAudience] = useState<ConsultantAudience | ''>('');
   const [serviceId, setServiceId] = useState('');
   const [search, setSearch] = useState('');
@@ -101,7 +101,7 @@ export function ConsultantPortal({ assignmentId, open, onClose }: Props) {
 
   const send = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!selectedService || loading || !draft.trim() || loadingHistory) return;
+    if (readOnly || !selectedService || loading || !draft.trim() || loadingHistory) return;
     const capturedEpoch = scopeEpoch.current;
     const capturedService = selectedService;
     const capturedDraft = draft.trim();
@@ -131,7 +131,7 @@ export function ConsultantPortal({ assignmentId, open, onClose }: Props) {
   if (!open) return null;
   return <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" role="dialog" aria-modal="true" aria-labelledby="consultant-portal-title">
     <div className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-xl bg-white shadow-xl">
-      <div className="flex items-center justify-between border-b p-4"><div><h2 id="consultant-portal-title" className="text-lg font-semibold">Consultant Portal</h2><p className="text-xs text-slate-500">Choose an audience and consultant, then send your question.</p></div><button type="button" onClick={onClose} aria-label="Close consultant portal"><X className="h-5 w-5" /></button></div>
+      <div className="flex items-center justify-between border-b p-4"><div><h2 id="consultant-portal-title" className="text-lg font-semibold">Consultant Portal</h2><p className="text-xs text-slate-500">{readOnly ? 'Completed case · consult history only' : 'Choose an audience and consultant, then send your question.'}</p></div><button type="button" onClick={onClose} aria-label="Close consultant portal"><X className="h-5 w-5" /></button></div>
       <div className="grid gap-3 border-b p-4 sm:grid-cols-[9rem_1fr]">
         <label className="text-sm font-medium">Audience<select value={audience} onChange={(e) => chooseAudience(e.target.value as ConsultantAudience | '')} className="mt-1 w-full rounded-md border px-3 py-2 text-sm" aria-label="Consultant audience"><option value="">Choose</option><option value="adult">Adult</option><option value="pediatric">Pediatric</option></select></label>
         <label className="text-sm font-medium">Consultant<input value={search} onChange={(e) => setSearch(e.target.value)} className="mt-1 w-full rounded-md border px-3 py-2 text-sm" placeholder="Search consultants or aliases…" aria-label="Search consultants" /><select value={serviceId} onChange={(e) => { const service = CONSULTANT_DIRECTORY_BY_ID.get(e.target.value); if (service) chooseService(service); }} className="mt-1 w-full rounded-md border px-3 py-2 text-sm" aria-label="Consultant service"><option value="">Choose a consultant</option>{(['adult', 'pediatric'] as ConsultantAudience[]).map((group) => <optgroup key={group} label={group === 'adult' ? 'Adult services' : 'Pediatric services'}>{visibleServices.filter((item) => item.audience === group).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</optgroup>)}</select></label>
@@ -140,7 +140,7 @@ export function ConsultantPortal({ assignmentId, open, onClose }: Props) {
       <div className="min-h-[220px] flex-1 space-y-3 overflow-y-auto bg-slate-50 p-4">{!selectedService && <p className="text-sm text-slate-500">Choose a consultant to view its conversation.</p>}{selectedService && selectedThread.length === 0 && !loadingHistory && <p className="text-sm text-slate-500">No messages for this consultant yet.</p>}{selectedThread.map((message, index) => <div key={message.id ?? `${index}-${message.content}`} className={`rounded-lg p-3 text-sm ${message.role === 'student' ? 'ml-8 bg-blue-50' : 'mr-8 bg-white shadow-sm'}`}><span className="mb-1 block text-xs font-semibold uppercase text-slate-500">{message.role === 'student' ? 'Your message' : `${selectedService.label} response`}</span>{message.content}</div>)}</div>
       {disposition === 'assumes_care' && <p className="border-t bg-amber-50 px-4 py-2 text-sm text-amber-900">The consultant has assumed care. Follow the authored encounter instructions.</p>}
       {error && <p role="alert" className="border-t bg-red-50 px-4 py-2 text-sm text-red-800">{error}</p>}
-      {selectedService && <form onSubmit={send} className="border-t p-4"><label className="block text-sm font-medium">Message<textarea value={draft} onChange={(e) => updateDraft(e.target.value)} rows={3} className="mt-1 w-full rounded-md border px-3 py-2 text-sm" placeholder="Please send your message." aria-label="Consultant message" /></label><div className="mt-3 flex justify-end gap-2"><button type="button" onClick={onClose} className="rounded-md border px-3 py-2 text-sm">Close</button><button type="submit" disabled={loading || loadingHistory || !draft.trim()} className="inline-flex items-center rounded-md bg-blue-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">{loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}Send</button></div></form>}
+      {!readOnly && selectedService && <form onSubmit={send} className="border-t p-4"><label className="block text-sm font-medium">Message<textarea value={draft} onChange={(e) => updateDraft(e.target.value)} rows={3} className="mt-1 w-full rounded-md border px-3 py-2 text-sm" placeholder="Please send your message." aria-label="Consultant message" /></label><div className="mt-3 flex justify-end gap-2"><button type="button" onClick={onClose} className="rounded-md border px-3 py-2 text-sm">Close</button><button type="submit" disabled={loading || loadingHistory || !draft.trim()} className="inline-flex items-center rounded-md bg-blue-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">{loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}Send</button></div></form>}
     </div>
   </div>;
 }
