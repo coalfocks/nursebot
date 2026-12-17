@@ -1,7 +1,7 @@
 import { assignedLearnerCount, isClassroomAttempt } from '../lib/classroomAttempts';
 import './AnalyticsAttempts.css';
 import { clinicalTagKey } from '../lib/clinicalRoomTags';
-import { outcomeKeys, reviewCounts, reviewKeys, reviewLabels, type ReviewFocus } from '../lib/analyticsReview';
+import { hasStatusMismatch, mismatchNote, outcomeKeys, reviewCounts, reviewKeys, reviewLabels, type ReviewFocus } from '../lib/analyticsReview';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Download, ExternalLink, FileText, Loader2, RefreshCw } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -350,6 +350,14 @@ export default function AdminAnalytics() {
             <span id={`${target}-shortcut-detail`} className="mt-1 block text-xs text-slate-600">{detail}</span>
           </button>)}
         </nav>
+        {counts.statusMismatch > 0 && <aside aria-label="Completion status review"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <span>Some open attempts have saved feedback. Their scores are excluded from completed averages.</span>
+          <button type="button" className="font-semibold underline underline-offset-2"
+            onClick={() => { updateScope({focus:'statusMismatch'}); jumpTo('analytics-learner-attempts'); }}>
+            Review {counts.statusMismatch} status {counts.statusMismatch === 1 ? 'mismatch' : 'mismatches'}
+          </button>
+        </aside>}
         <section aria-label="Completion and feedback" className="rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="grid grid-cols-3 divide-x divide-slate-100">{[
             ['Completed / assigned', `${metrics.completedAssignments} / ${metrics.eligibleAssignments}`, `${pct(metrics.completionRate)} completed · ${metrics.participatingLearners} of ${metrics.eligibleLearners} learners participating`],
@@ -428,6 +436,7 @@ function OutcomeChart({counts, completed, focus, select}: {
 function Panel({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) { return <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h2 className="font-semibold text-slate-900">{title}</h2><p className="mt-1 text-xs text-slate-500">{subtitle}</p><div className="mt-4">{children}</div></section>; }
 function EmptyState({ noData }: { noData: boolean }) { return <div role="status" className="rounded-2xl border border-slate-200 bg-white p-12 text-center"><FileText className="mx-auto h-8 w-8 text-slate-400" /><h2 className="mt-3 font-semibold text-slate-900">{noData ? 'No authorized attempts in this school scope yet' : 'No authorized attempts match these filters'}</h2><p className="mt-1 text-sm text-slate-600">{noData ? 'Analytics loaded successfully and returned no attempts. Choose another school or include test/sandbox data.' : 'Analytics loaded successfully. Try widening the date, case, or learner filters.'} Missing data is shown as unavailable, not as zero.</p></div>; }
 function FeedbackLabel({ row }: { row: AnalyticsRow }) {
+  if (hasStatusMismatch(row)) return <span className="font-medium text-amber-900">{mismatchNote}</span>;
   const reason = unscoredFeedbackReason(row);
   return reason ? <span>Not scored · {reason}</span> : <>{row.feedbackStatus ?? 'missing'}</>;
 }

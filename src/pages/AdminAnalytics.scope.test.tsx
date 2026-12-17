@@ -703,3 +703,32 @@ it('keeps excluded test accounts out of report filters until inclusion is enable
   await waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(2));
   expect(mocks.download.mock.calls[1][0].map((x:{id:string}) => x.id).sort()).toEqual([rows[0].id, simulation.id].sort());
 });
+
+it('surfaces open attempts with saved feedback and follows their evidence without granting feedback access', async () => {
+  mocks.fallback = { data: [
+    rawAnalyticsRecord(analyticsFixture(0, {status:'bedside',completedAt:null})),
+    rawAnalyticsRecord(analyticsFixture(1, {status:'bedside'})),
+    rawAnalyticsRecord(analyticsFixture(2)),
+    rawAnalyticsRecord(analyticsFixture(3, {status:'assigned',feedbackStatus:'pending',completedAt:null})),
+  ], error: null };
+  renderAt('/admin/analytics');
+  await screen.findByText('Completed / assigned');
+  fireEvent.click(screen.getByRole('button',{name:'Review 2 status mismatches'}));
+  expect(scopeText()).toContain('2 attempts in scope');
+  expect(screen.getByLabelText('Review focus')).toHaveValue('statusMismatch');
+  expect(screen.getByRole('region', {name:'Completion and feedback'})).toHaveTextContent('0 / 2');
+  const table = screen.getByRole('table',{name:'Learner attempts'});
+  expect(within(table).getAllByText(/Excluded from completed averages/)).toHaveLength(2);
+  expect(within(table).queryByRole('button',{name:'Open saved feedback'})).toBeNull();
+  fireEvent.click(within(table).getAllByRole('button',{name:'Open evidence'})[0]);
+  await screen.findByText(/Reviewing synthetic-attempt-[01] \(evidence\)/);
+  fireEvent.click(screen.getByRole('link',{name:'Back to Analytics'}));
+  await screen.findByText('Completed / assigned');
+  expect(screen.getByLabelText('Review focus')).toHaveValue('statusMismatch');
+  fireEvent.click(exportButton());
+  await waitFor(()=>expect(mocks.download).toHaveBeenCalledOnce());
+  const [records, description, path] = mocks.download.mock.calls[0];
+  expect(records.map((r:{id:string})=>r.id).sort()).toEqual(['synthetic-attempt-0','synthetic-attempt-1']);
+  expect(description).toContain('Completion status mismatch');
+  expect(path).toContain('focus=statusMismatch');
+});
