@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const { from, rpc } = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn() }));
 vi.mock('../../../lib/supabase', () => ({ supabase: { from, rpc } }));
 
-import { AttemptStartUnavailableError, emrApi } from './api';
+import { AttemptStartUnavailableError, emrApi, FlowsheetReadError } from './api';
+import { acquireChartVitals, getChartVitalsRead, releaseChartVitals, retryChartVitals } from './chartVitalsRead';
+import { resolveWeightFromRead } from './patientWeight';
 
 const EDIT_AT = '2026-12-13T03:00:00Z';
 const legacy = { id: 't1', patient_id: 'p', room_id: 7, override_scope: 'room', timestamp: '2026-12-12T08:00:00Z', heart_rate: 112, deleted_at: null };
@@ -82,3 +84,71 @@ describe('emrApi.listFlowsheetVitals attempt isolation', () => {
     expect(result).toEqual({ ok: false, kind: 'invalid', message: expect.stringMatching(/does not belong to this patient/) });
   });
 });
+
+describe('weight when loading the vitals for a staged assignment', () => {
+  const start = { data: { case_started_at: '2026-12-13T04:00:00Z' }, error: null };
+  const current = { data: { continues_from: 6 }, error: null };
+  const first = { data: { continues_from: null }, error: null };
+  const priorWeight = { ...legacy, room_id: 5, weight: 18 };
+  const scope = { patientId: 'p', assignmentId: 'att-1', roomId: 7 };
+  const lineage = (end: Result) => {
+    from.mockReturnValueOnce(thenable(current)).mockReturnValueOnce(thenable(end));
+  };
+
+  it.each([
+    ['unavailable', { data: null, error: { message: 'timeout' } }],
+    ['missing', { data: null, error: null }],
+    ['missing link field', { data: {}, error: null }],
+    ['cyclic', { data: { continues_from: 7 }, error: null }],
+  ] as const)('keeps the stale record weight hidden for prior stage (%s) and recovers on retry', async (_, end) => {
+    setup({ start, rows: [priorWeight, { ...edit, room_id: 5, weight: 19 }] });
+    lineage(end);
+    const key = acquireChartVitals(scope);
+    try {
+      const settled = async () => {
+        await vi.waitFor(() => expect(getChartVitalsRead(key)?.status).not.toBe('loading'));
+        return resolveWeightFromRead(24, getChartVitalsRead(key)!);
+      };
+      expect(await settled()).toEqual({ status: 'unavailable' });
+      lineage({ data: { continues_from: 5 }, error: null });
+      from.mockReturnValueOnce(thenable(first));
+      retryChartVitals(key);
+      expect(await settled()).toMatchObject({ status: 'known', source: 'vitals', kg: 18 });
+    } finally {
+      releaseChartVitals(key);
+    }
+  });
+
+  it('keeps the authoring view from presenting an incomplete sequence as empty vitals', async () => {
+    setup({ start, rows: [priorWeight] });
+    lineage({ data: null, error: null });
+    await expect(emrApi.listFlowsheetVitals('p', undefined, 7)).rejects.toBeInstanceOf(FlowsheetReadError);
+  });
+
+  it.each([null, {}, 'not a row list'])('treats a malformed successful response (%j) as unavailable', async data => {
+    setup({ start });
+    rpc.mockReturnValueOnce(thenable({ data, error: null }));
+    await expect(emrApi.listFlowsheetVitals('p', 'att-1', 7)).rejects.toBeInstanceOf(FlowsheetReadError);
+  });
+
+  it.each([
+    { ...legacy, patient_id: 'other' },
+    { ...legacy, id: null },
+    { ...legacy, timestamp: 'not a date' },
+  ])('rejects a partial or mismatched row instead of publishing the rest of the list', async invalid => {
+    setup({ start, rows: [legacy, invalid] });
+    await expect(emrApi.listFlowsheetVitals('p', 'att-1', 7)).rejects.toBeInstanceOf(FlowsheetReadError);
+  });
+
+  it.each([{}, { case_started_at: 'invalid' }])('requires an explicit null or a valid start time', async data => {
+    setup({ start: { data, error: null } });
+    await expect(emrApi.listFlowsheetVitals('p', 'att-1', 7)).rejects.toBeInstanceOf(AttemptStartUnavailableError);
+  });
+
+  it('preserves the record fallback after an explicitly empty list and successful room lookup', async () => {
+    setup({ start, rows: [] });
+    const rows = await emrApi.listFlowsheetVitals('p', 'att-1', 7);
+    expect(resolveWeightFromRead(24, { status: 'ok', rows })).toEqual({ status: 'known', source: 'patient', kg: 24 });
+  });
+});
+
