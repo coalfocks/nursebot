@@ -9,6 +9,7 @@ import { safeAnalyticsReturnPath } from '../lib/analyticsScope';
 type Result = { data: unknown; error: unknown };
 const mocks = vi.hoisted(() => ({
   signals: [] as AbortSignal[],
+  reads: [] as Array<{ columns: string; filters: Record<string, unknown> }>,
   responses: [] as Array<Promise<Result>>,
   fallback: { data: [], error: null } as Result,
   download: vi.fn(),
@@ -19,8 +20,19 @@ vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => <span
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => mocks.auth }));
 vi.mock('../lib/analyticsExport', () => ({ downloadAnalyticsWorkbook: mocks.download }));
 vi.mock('../lib/supabase', () => ({ supabase: { from: () => {
-  const query = { abortSignal: (signal: AbortSignal) => { mocks.signals.push(signal); return query; }, select: () => query, order: () => query, range: () => query, eq: () => query, in: () => query, or: () => query, limit: () => query,
+  const read = { columns: '', filters: {} as Record<string, unknown> };
+  const query = { abortSignal: (signal: AbortSignal) => { mocks.signals.push(signal); return query; }, select: (columns: string) => { read.columns = columns; mocks.reads.push(read); return query; }, order: () => query, range: () => query, eq: (column: string, value: unknown) => { read.filters[column] = value; return query; }, in: () => query, or: () => query, limit: () => query,
     then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) => (mocks.responses.shift() ?? Promise.resolve(mocks.fallback))
+      .then(result => {
+        if (!Array.isArray(result.data) || !read.columns.includes('room_id')) return result;
+        const data = result.data.filter(row => ['student_id', 'room_id'].every(key =>
+          !(key in read.filters) || row[key] === read.filters[key]));
+        // A directory response deliberately has no scores, comments or assessment status.
+        const selected = data.map(row => read.columns.includes('feedback_debrief') ? row
+          : Object.fromEntries(Object.entries(row).filter(([key]) =>
+            ['id', 'school_id', 'is_sandbox', 'student_id', 'room_id', 'created_at', 'student', 'room', 'school'].includes(key))));
+        return { ...result, data: selected };
+      })
       // PostgREST reports the exact total when asked; these fixtures are single-page, so it is the page length.
       .then((result) => ({ count: Array.isArray(result.data) ? result.data.length : null, ...result })).then(resolve, reject) };
   return query;
@@ -47,6 +59,7 @@ const exportButton = () => screen.getByRole('button', { name: /Download Excel|Pr
 beforeEach(() => {
   mocks.responses = [];
   mocks.signals = [];
+  mocks.reads = [];
   mocks.fallback = { data: rows, error: null };
   mocks.download.mockReset();
   mocks.auth.profile.id = 'synthetic-admin';
@@ -731,4 +744,62 @@ it('surfaces open attempts with saved feedback and follows their evidence withou
   expect(records.map((r:{id:string})=>r.id).sort()).toEqual(['synthetic-attempt-0','synthetic-attempt-1']);
   expect(description).toContain('Completion status mismatch');
   expect(path).toContain('focus=statusMismatch');
+});
+
+describe('Returning to a selected case or learner', () => {
+  it('reads full assessments only for the selected pair and preserves the full filter list', async () => {
+    renderAt('/admin/analytics?case=2&learner=synthetic-learner-3');
+    await screen.findByText('Completed / assigned');
+    expect(mocks.reads[0].columns).not.toMatch(/feedback|breakdown|safety_result|grade|score/);
+    expect(mocks.reads[0].filters).toEqual({ school_id: 'synthetic-school', is_sandbox: false });
+    expect(mocks.reads[1].filters).toEqual({ ...mocks.reads[0].filters, room_id: 2, student_id: 'synthetic-learner-3' });
+    expect(mocks.reads[1].columns).toContain('feedback_debrief');
+    expect(within(screen.getByLabelText('Learner')).getAllByRole('option')).toHaveLength(5);
+    expect(within(screen.getByLabelText('Case')).getAllByRole('option')).toHaveLength(3);
+    fireEvent.click(exportButton());
+    await waitFor(() => expect(mocks.download).toHaveBeenCalledOnce());
+    expect(mocks.download.mock.calls[0][0].map((row: { id: string }) => row.id)).toEqual([rows[3].id]);
+    fireEvent.change(screen.getByLabelText('Learner'), { target: { value: 'all' } });
+    expect(await screen.findByText('Learner attempts and evidence links (2)')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Case'), { target: { value: 'all' } });
+    expect(await screen.findByText('Learner attempts and evidence links (4)')).toBeInTheDocument();
+    const calls = mocks.reads.length;
+    fireEvent.change(screen.getByLabelText('Case'), { target: { value: '1' } });
+    expect(screen.getByText('Learner attempts and evidence links (2)')).toBeInTheDocument();
+    expect(mocks.reads).toHaveLength(calls);
+  });
+
+  it('keeps export closed if different assignments replace the selected rows during loading', async () => {
+    mocks.responses.push(Promise.resolve({ data: rows, error: null }),
+      Promise.resolve({ data: [{ ...rows[2], id: 'different' }], error: null }));
+    renderAt('/admin/analytics?learner=synthetic-learner-2');
+    await act(async () => { await Promise.resolve(); });
+    expect(exportButton()).toBeDisabled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/changed|match/i);
+    expect(screen.queryByText('Completed / assigned')).toBeNull();
+  });
+});
+
+it('blocks totals and export if the room label changes between picker and detail reads', async () => {
+  const original = rows[3];
+  mocks.responses.push(Promise.resolve({ data: rows, error: null }),
+    Promise.resolve({ data: [{ ...original, room: { ...original.room, room_number: '999' } }], error: null }));
+  renderAt('/admin/analytics?case=2&learner=synthetic-learner-3');
+  await act(async () => { await Promise.resolve(); });
+  expect(exportButton()).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent(/changed|match/i);
+});
+
+it('ignores late details from an abandoned selection even after the next report is ready', async () => {
+  const slow = deferred();
+  mocks.responses.push(Promise.resolve({ data: rows, error: null }), slow.promise);
+  renderAt('/admin/analytics?case=2&learner=synthetic-learner-3');
+  await waitFor(() => expect(mocks.reads).toHaveLength(2));
+  expect(exportButton()).toBeDisabled();
+  fireEvent.click(screen.getByRole('checkbox', { name: /Include test/ }));
+  await screen.findByText('Completed / assigned');
+  expect(mocks.signals[1].aborted).toBe(true);
+  await act(async () => { slow.resolve({ data: [], error: null }); });
+  expect(screen.getByText('Learner attempts and evidence links (1)')).toBeVisible();
+  expect(exportButton()).toBeEnabled();
 });

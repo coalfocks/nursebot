@@ -10,7 +10,7 @@
 // taken with the first page, and a post-load check that unique ids == count. A mismatch retries once, then fails the
 // load visibly instead of computing partial totals. Rows are de-duplicated by assignment id.
 import { roomClinicalTags, type ClinicalRoomTagRelation } from './clinicalRoomTags';
-import { buildAnalyticsSelect, isMissingAnalyticsTags, isMissingCaseStartColumn } from './analyticsQuery';
+import { buildAnalyticsDirectorySelect, buildAnalyticsSelect, isMissingAnalyticsTags, isMissingCaseStartColumn } from './analyticsQuery';
 import type { AnalyticsRow } from './analyticsMetrics';
 
 export type RawAnalyticsRecord = {
@@ -95,17 +95,25 @@ function isStatementTimeout(error: unknown) {
   return code === '57014' && typeof message === 'string' && /statement timeout/i.test(message);
 }
 
+type DirectoryRecord = Pick<RawAnalyticsRecord,
+  'id' | 'created_at' | 'school_id' | 'school' | 'is_sandbox' | 'student_id' | 'student' | 'room_id' | 'room'>;
+type ReadOptions = AnalyticsFetchOptions & { directoryOnly?: boolean; roomId?: number; learnerId?: string };
+
 type PageBudget = { limit: number; retried: boolean };
 
-async function fetchOnce(client: AnalyticsFetchClient, { schoolId, includeTest, signal, onPage }: AnalyticsFetchOptions, withCaseStart: boolean, withTags: boolean, budget: PageBudget) {
-  const byId = new Map<string, RawAnalyticsRecord>();
+async function fetchOnce<T extends DirectoryRecord>(client: AnalyticsFetchClient,
+  { schoolId, includeTest, signal, onPage, directoryOnly, roomId, learnerId }: ReadOptions, withCaseStart: boolean, withTags: boolean, budget: PageBudget) {
+  const byId = new Map<string, T>();
   let expected: number | null = null;
-  let cursor: RawAnalyticsRecord | null = null;
+  let cursor: T | null = null;
   while (true) {
     signal?.throwIfAborted();
-    let query = client.from('student_room_assignments').select(buildAnalyticsSelect(withCaseStart, withTags), cursor ? undefined : { count: 'exact' });
+    const columns = directoryOnly ? buildAnalyticsDirectorySelect(withTags) : buildAnalyticsSelect(withCaseStart, withTags);
+    let query = client.from('student_room_assignments').select(columns, cursor ? undefined : { count: 'exact' });
     if (!includeTest) query = query.eq('is_sandbox', false);
     if (schoolId) query = query.eq('school_id', schoolId);
+    if (roomId !== undefined) query = query.eq('room_id', roomId);
+    if (learnerId !== undefined) query = query.eq('student_id', learnerId);
     if (cursor) query = query.or(keysetAfter(cursor));
     query = query.order('created_at', { ascending: false, nullsFirst: true }).order('id', { ascending: false }).limit(budget.limit);
     if (signal && query.abortSignal) query = query.abortSignal(signal);
@@ -128,11 +136,13 @@ async function fetchOnce(client: AnalyticsFetchClient, { schoolId, includeTest, 
       if (typeof result.count !== 'number') throw new AnalyticsIncompleteError(0, null);
       expected = result.count;
     }
-    const page = (result.data ?? []) as RawAnalyticsRecord[];
+    const page = (result.data ?? []) as T[];
     // Never calculate a report from a mixed or incorrectly joined response.
     // A shared room can have another owning school. Check the assignment's school instead.
     for (const row of page) {
       if (!row.id || (schoolId && row.school_id !== schoolId) || (!includeTest && row.is_sandbox === true)
+        || (roomId !== undefined && row.room_id !== roomId)
+        || (learnerId !== undefined && row.student_id !== learnerId)
         || (row.school && row.school.id !== row.school_id)
         || (row.student && row.student.id !== row.student_id)
         || (row.room && row.room.id !== row.room_id)) {
@@ -153,16 +163,16 @@ async function fetchOnce(client: AnalyticsFetchClient, { schoolId, includeTest, 
  * Every authorized attempt in scope, each exactly once. Throws AnalyticsIncompleteError when the retrieved unique ids
  * still disagree with the server's exact count after one retry; never returns a partial set.
  */
-export async function fetchAnalyticsAttempts(client: AnalyticsFetchClient, options: AnalyticsFetchOptions): Promise<AnalyticsFetchResult> {
+async function readPages<T extends DirectoryRecord>(client: AnalyticsFetchClient, options: ReadOptions) {
   const budget = { limit: options.pageSize ?? ANALYTICS_PAGE_SIZE, retried: false };
   let caseStartAvailable = true;
   let clinicalTagsAvailable = true;
-  let last: { rows: RawAnalyticsRecord[]; expected: number } | null = null;
+  let last: { rows: T[]; expected: number } | null = null;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     // Rebuild the complete set after any projection change, sharing a single timeout retry.
     for (;;) {
       try {
-        last = await fetchOnce(client, options, caseStartAvailable, clinicalTagsAvailable, budget);
+        last = await fetchOnce<T>(client, options, caseStartAvailable, clinicalTagsAvailable, budget);
         break;
       } catch (error) {
         if (caseStartAvailable && error instanceof MissingCaseStartColumn) caseStartAvailable = false;
@@ -175,12 +185,58 @@ export async function fetchAnalyticsAttempts(client: AnalyticsFetchClient, optio
   throw new AnalyticsIncompleteError(last?.rows.length ?? 0, last?.expected ?? null);
 }
 
+export function fetchAnalyticsAttempts(client: AnalyticsFetchClient, options: AnalyticsFetchOptions): Promise<AnalyticsFetchResult> {
+  return readPages<RawAnalyticsRecord>(client, options);
+}
+
+// Compare only the values common to both reads. A changed label must not put
+// one case or learner in the header and another in the spreadsheet.
+function directoryIdentity(row: DirectoryRecord) {
+  return JSON.stringify([
+    row.created_at, row.is_sandbox, row.school_id, row.school?.name,
+    row.student_id, row.student?.role, row.student?.full_name,
+    row.room_id, row.room?.room_number, row.room?.specialty_id, row.room?.specialty_ids,
+    row.room?.room_clinical_tags?.labels,
+  ]);
+}
+
+// A return link may target two records out of thousands. Keep the whole authorized
+// filter directory, but request large assessment payloads only for the requested
+// case and learner. Both reads enforce the same school, sandbox and count checks.
+export async function fetchAnalyticsReport(client: AnalyticsFetchClient, options: AnalyticsFetchOptions,
+  caseId: string, learnerId: string) {
+  if (caseId === 'all' && learnerId === 'all') {
+    const report = await fetchAnalyticsAttempts(client, options);
+    return { ...report, directory: report.rows };
+  }
+  const directory = await readPages<DirectoryRecord>(client, { ...options, directoryOnly: true });
+  const selected = directory.rows.filter(row =>
+    (caseId === 'all' || String(row.room_id) === caseId) && (learnerId === 'all' || row.student_id === learnerId));
+  if (!selected.length) {
+    return { directory: directory.rows, rows: [], caseStartAvailable: true, clinicalTagsAvailable: directory.clinicalTagsAvailable };
+  }
+
+  // Take filter values from authorized rows, never from a raw query string.
+  const report = await readPages<RawAnalyticsRecord>(client, {
+    ...options,
+    roomId: caseId === 'all' ? undefined : selected[0].room_id,
+    learnerId: learnerId === 'all' ? undefined : selected[0].student_id,
+  });
+  const expected = new Map(selected.map(row => [row.id, row]));
+  if (expected.size !== report.rows.length || report.rows.some(row => {
+    const prior = expected.get(row.id);
+    return !prior || directoryIdentity(prior) !== directoryIdentity(row);
+  })) {
+    throw new Error('The selected attempts changed while loading. Refresh to verify the report.');
+  }
+  return { ...report, directory: directory.rows, clinicalTagsAvailable: directory.clinicalTagsAvailable && report.clinicalTagsAvailable };
+}
+
 /** Specialty ids referenced by the fetched rooms (for the follow-up specialties lookup). */
-export const specialtyIdsFor = (raw: RawAnalyticsRecord[]): string[] =>
+export const specialtyIdsFor = (raw: DirectoryRecord[]): string[] =>
   [...new Set(raw.flatMap((item) => [item.room?.specialty_id, ...(item.room?.specialty_ids ?? [])]).filter((id): id is string => Boolean(id)))];
 
-/** One fetched record as the dashboard/export row. */
-export const mapAnalyticsRecord = (item: RawAnalyticsRecord, specialtyMap: Map<string, string>, caseStartAvailable: boolean): AnalyticsRow => {
+export const mapAnalyticsChoice = (item: DirectoryRecord, specialtyMap: Map<string, string>) => {
   const room = item.room;
   const ids = [room?.specialty_id, ...(room?.specialty_ids ?? [])].filter((id): id is string => Boolean(id));
   const specialties = [...new Set(ids.map((id) => specialtyMap.get(id)?.trim()).filter((name): name is string => Boolean(name)))];
@@ -189,6 +245,13 @@ export const mapAnalyticsRecord = (item: RawAnalyticsRecord, specialtyMap: Map<s
     studentRole: item.student?.role ?? null, roomId: item.room_id, roomNumber: room?.room_number?.trim() || String(item.room_id),
     clinicalTags: room ? roomClinicalTags(room) : [],
     specialty: specialties.join(', ') || 'Unspecified', specialties,
+  };
+};
+
+/** Only full records can contribute to totals, evidence and Excel. */
+export const mapAnalyticsRecord = (item: RawAnalyticsRecord, specialtyMap: Map<string, string>, caseStartAvailable: boolean): AnalyticsRow => {
+  return {
+    ...mapAnalyticsChoice(item, specialtyMap),
     status: item.status, feedbackStatus: item.feedback_status, communicationScore: item.communication_score,
     mdmScore: item.mdm_score, legacyGrade: item.grade, technicalIncomplete: item.technical_incomplete,
     overallScore: item.communication_score != null && item.mdm_score != null

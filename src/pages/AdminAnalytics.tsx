@@ -11,7 +11,7 @@ import { useAuthStore } from '../stores/authStore';
 import { hasAdminAccess, isSuperAdmin } from '../lib/roles';
 import { supabase } from '../lib/supabase';
 import { CASE_START_UNAVAILABLE_NOTICE, describeAnalyticsLoadError } from '../lib/analyticsQuery';
-import { dedupeByAssignmentId, fetchAnalyticsAttempts, mapAnalyticsRecord, specialtyIdsFor, type AnalyticsFetchClient } from '../lib/analyticsFetch';
+import { fetchAnalyticsReport, mapAnalyticsChoice, mapAnalyticsRecord, specialtyIdsFor, type AnalyticsFetchClient } from '../lib/analyticsFetch';
 import { unscoredFeedbackReason, analyticsSpecialtyNames, normalizeThemeMinimum, THEME_MINIMUM_OPTIONS, buildLearnerOverview, safetyFlagFor, computeDashboardMetrics, computeGroupedAnalytics, extractRecurringBehaviorThemes, extractRubricComponentThemes, isAssessed, isEvaluated, type AnalyticsRow } from '../lib/analyticsMetrics';
 import { ANALYTICS_PATH, ANALYTICS_STATUSES, buildAttemptReviewPath, DEFAULT_ANALYTICS_SCOPE, describeAnalyticsScope, effectiveFromDate, effectiveToDate, filterAnalyticsRows, formatScopeDescription, matchesAnalyticsSpecialty, parseAnalyticsScope, serializeAnalyticsScope, TIME_SCOPE_LABELS, TIME_SCOPES, type AnalyticsScope, type AttemptReviewPanel } from '../lib/analyticsScope';
 
@@ -23,7 +23,7 @@ const pct = (value: number | null) => value == null ? '—' : `${value}%`;
 /** Loading, failed, and loaded are distinct: nothing renders as 0/empty until a load has succeeded. */
 type LoadState = { status: 'loading' }
   | { status: 'error'; message: string }
-  | { status: 'ready'; rows: AnalyticsRow[]; caseStartUnavailable: boolean; tagsUnavailable: boolean; missingSpecialties: boolean };
+  | { status: 'ready'; rows: AnalyticsRow[]; directory?: ReturnType<typeof mapAnalyticsChoice>[]; caseStartUnavailable: boolean; tagsUnavailable: boolean; missingSpecialties: boolean };
 const EMPTY_ANALYTICS_ROWS: AnalyticsRow[] = [];
 
 export default function AdminAnalytics() {
@@ -54,9 +54,16 @@ export default function AdminAnalytics() {
 
   const scope = useMemo(() => parseAnalyticsScope(searchParams), [searchParams]);
   const urlSchoolParam = superAdmin ? scopedSchoolId ?? 'all' : null;
-  const loadKey = JSON.stringify([userId, profile?.role, scopedSchoolId, scope.includeTest, reloadKey]);
+  const baseKey = JSON.stringify([userId, profile?.role, scopedSchoolId, scope.includeTest, reloadKey]);
+  // Once a full report is loaded, narrowing filters remains instantaneous.
+  const fullReport = snapshot.key === baseKey && snapshot.load.status === 'ready';
+  const caseFilter = fullReport ? 'all' : scope.caseId;
+  const learnerFilter = fullReport ? 'all' : scope.learnerId;
+  const loadKey = caseFilter === 'all' && learnerFilter === 'all'
+    ? baseKey : JSON.stringify([baseKey, caseFilter, learnerFilter]);
   const load: LoadState = snapshot.key === loadKey ? snapshot.load : { status: 'loading' };
-  const rows = load.status === 'ready' ? load.rows : EMPTY_ANALYTICS_ROWS;
+  const rows = load.status === 'ready' ? load.directory ?? load.rows : EMPTY_ANALYTICS_ROWS;
+  const attempts = load.status === 'ready' ? load.rows : EMPTY_ANALYTICS_ROWS;
   const caseStartUnavailable = load.status === 'ready' && load.caseStartUnavailable;
   const updateScope = (patch: Partial<AnalyticsScope>) => {
     const next = { ...scope, ...patch };
@@ -98,11 +105,15 @@ export default function AdminAnalytics() {
     const run = async () => {
       try {
         // Every authorized attempt exactly once (keyset paging + exact-count check); throws rather than return a partial set.
-        const { rows: raw, caseStartAvailable, clinicalTagsAvailable } = await fetchAnalyticsAttempts(supabase as unknown as AnalyticsFetchClient, { schoolId: scopedSchoolId, includeTest, signal, onPage: watchRequest });
+        const { rows: raw, directory, caseStartAvailable, clinicalTagsAvailable } = await fetchAnalyticsReport(
+          supabase as unknown as AnalyticsFetchClient, { schoolId: scopedSchoolId, includeTest, signal, onPage: watchRequest },
+          caseFilter, learnerFilter,
+        );
         if (signal.aborted) return;
         // Test users can also have non-sandbox attempts. Apply the same scope to every selector and report.
         const eligible = includeTest ? raw : raw.filter(isClassroomAttempt);
-        const specialtyIds = specialtyIdsFor(eligible);
+        const choices = directory === raw ? eligible : includeTest ? directory : directory.filter(isClassroomAttempt);
+        const specialtyIds = specialtyIdsFor(choices);
         const specialtyMap = new Map<string, string>();
         if (specialtyIds.length) {
           watchRequest();
@@ -112,8 +123,10 @@ export default function AdminAnalytics() {
             if (item.name?.trim()) specialtyMap.set(item.id, item.name.trim());
           }
         }
-        const mapped: AnalyticsRow[] = dedupeByAssignmentId(eligible).map((item) => mapAnalyticsRecord(item, specialtyMap, caseStartAvailable));
-        if (!signal.aborted) setSnapshot({ key: loadKey, load: { status: 'ready', rows: mapped, caseStartUnavailable: !caseStartAvailable,
+        const mapped: AnalyticsRow[] = eligible.map((item) => mapAnalyticsRecord(item, specialtyMap, caseStartAvailable));
+        if (!signal.aborted) setSnapshot({ key: loadKey, load: { status: 'ready', rows: mapped,
+          directory: directory === raw ? undefined : choices.map(item => mapAnalyticsChoice(item, specialtyMap)),
+          caseStartUnavailable: !caseStartAvailable,
           tagsUnavailable: clinicalTagsAvailable === false, missingSpecialties: specialtyIds.some(id => !specialtyMap.has(id)) } });
       } catch (err) {
         if (!signal.aborted) setSnapshot({ key: loadKey, load: { status: 'error', message: describeAnalyticsLoadError(err) } });
@@ -123,7 +136,7 @@ export default function AdminAnalytics() {
     };
     run();
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [userId, adminAccess, schoolMissing, scopedSchoolId, scope.includeTest, loadKey]);
+  }, [userId, adminAccess, schoolMissing, scopedSchoolId, scope.includeTest, loadKey, caseFilter, learnerFilter]);
 
   const ready = load.status === 'ready';
   const incompleteLabels = load.status === 'ready' && load.missingSpecialties;
@@ -160,7 +173,7 @@ export default function AdminAnalytics() {
   const dateProblem = invalidDate ? 'Enter a valid date for each boundary, or clear the date filter.'
     : scope.time === 'custom' && scope.from && scope.from > effectiveToDate(scope, asOf)
       ? 'Choose an end date on or after the start date.' : null;
-  const filteredRows = useMemo(() => dateProblem || specialtyBlocked || topicBlocked ? EMPTY_ANALYTICS_ROWS : filterAnalyticsRows(rows, scope, asOf), [rows, scope, asOf, dateProblem, specialtyBlocked, topicBlocked]);
+  const filteredRows = useMemo(() => dateProblem || specialtyBlocked || topicBlocked ? EMPTY_ANALYTICS_ROWS : filterAnalyticsRows(attempts, scope, asOf), [attempts, scope, asOf, dateProblem, specialtyBlocked, topicBlocked]);
   const selectedLearner = scope.learnerId === 'all' ? null : learners.find((item) => item.id === scope.learnerId) ?? null;
   const selectedCase = scope.caseId === 'all' ? null : cases.find((item) => String(item.id) === scope.caseId) ?? null;
   const schoolName = !scopedSchoolId ? (superAdmin ? 'All schools' : 'Your school')
