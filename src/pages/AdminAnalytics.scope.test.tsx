@@ -46,7 +46,7 @@ const deferred = () => { let resolve!: (value: Result) => void; const promise = 
 function ReviewStub() {
   const [params] = useSearchParams();
   const back = safeAnalyticsReturnPath(params.get('returnTo'));
-  return <div><p>Reviewing {params.get('attempt')} ({params.get('panel')})</p>{back && <Link to={back}>Back to Analytics</Link>}</div>;
+  return <div><p>Reviewing {params.get('attempt')} ({params.get('panel')})</p>{back && <Link to={back} state={{ reviewedAttempt: params.get('attempt') }}>Back to Analytics</Link>}</div>;
 }
 function LocationProbe() { const location = useLocation(); return <output aria-label="location">{location.pathname}{location.search}</output>; }
 const renderAt = (entry: string) => render(<MemoryRouter initialEntries={[entry]}><Routes>
@@ -802,4 +802,36 @@ it('ignores late details from an abandoned selection even after the next report 
   await act(async () => { slow.resolve({ data: [], error: null }); });
   expect(screen.getByText('Learner attempts and evidence links (1)')).toBeVisible();
   expect(exportButton()).toBeEnabled();
+});
+
+describe('Returning to a reviewed attempt', () => {
+  it.each(['Open evidence', 'Open saved feedback'])('restores the exact page and focuses the row after %s', async (button) => {
+    const records = Array.from({ length: 28 }, (_, i) => rawAnalyticsRecord(analyticsFixture(i)));
+    mocks.fallback = { data: records, error: null };
+    renderAt('/admin/analytics');
+    fireEvent.click(await screen.findByRole('button', { name: 'Learner attempts and evidence (28)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next learner attempts' }));
+    const table = () => within(screen.getByRole('table', { name: 'Learner attempts' }));
+    const action = table().getAllByRole('button', { name: button })[1];
+    const learner = action.closest('tr')!.cells[0].textContent!;
+    fireEvent.click(action);
+    fireEvent.click(await screen.findByText('Back to Analytics'));
+    await screen.findByText('Completed / assigned');
+    expect(table().getByText(learner).closest('tr')).toHaveFocus();
+    expect(screen.getByText('26–28 of 28')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Previous learner attempts' }));
+    expect(table().queryByText(learner)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Previous learner attempts' })).toBeDisabled();
+  });
+
+  it('leaves the report collapsed if the reviewed attempt is no longer in scope', async () => {
+    renderAt('/admin/analytics');
+    fireEvent.click(await screen.findByRole('button', { name: 'Learner attempts and evidence (4)' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Open evidence' })[0]);
+    mocks.fallback = { data: [rawAnalyticsRecord(analyticsFixture(74))], error: null };
+    fireEvent.click(await screen.findByText('Back to Analytics'));
+    await screen.findByText('Completed / assigned');
+    expect(screen.getByRole('table', { name: 'Learner attempts' }).closest('details')).not.toHaveAttribute('open');
+    expect(scopeText()).toContain('1 attempt in scope');
+  });
 });

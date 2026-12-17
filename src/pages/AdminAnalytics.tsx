@@ -4,7 +4,7 @@ import { clinicalTagKey } from '../lib/clinicalRoomTags';
 import { hasStatusMismatch, mismatchNote, outcomeKeys, reviewCounts, reviewKeys, reviewLabels, type ReviewFocus } from '../lib/analyticsReview';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Download, ExternalLink, FileText, Loader2, RefreshCw } from 'lucide-react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import AdminLayout from '../components/admin/AdminLayout';
 import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
 import { useAuthStore } from '../stores/authStore';
@@ -415,7 +415,7 @@ export default function AdminAnalytics() {
             </Panel>
         <GroupedTable rows={filteredRows} groupBy="specialty" />
         {superAdmin && <GroupedTable rows={filteredRows} groupBy="school" />}</div></details>
-        <details id="analytics-learner-attempts" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5"><summary className="cursor-pointer font-semibold text-slate-900">Learner attempts and evidence links ({filteredRows.length})</summary><div className="mt-3"><p className="mb-4 text-xs text-slate-500">These are the same attempts the Download Excel button exports.</p><PagedRows rows={filteredRows} label="learner attempts" pageSize={25}>{(page) => <LearnerTable rows={page} onOpen={openAttempt} />}</PagedRows></div></details>
+        <AttemptList rows={filteredRows} onOpen={openAttempt} />
       </>}
       <p className="text-xs text-slate-600">These results describe simulation performance. They do not certify clinical competence. Completion and performance exclude cancelled assignments. Missing scores are excluded from averages.</p>
     </div>
@@ -453,7 +453,36 @@ function FeedbackLabel({ row }: { row: AnalyticsRow }) {
   const reason = unscoredFeedbackReason(row);
   return reason ? <span>Not scored · {reason}</span> : <>{row.feedbackStatus ?? 'missing'}</>;
 }
-function LearnerTable({ rows, onOpen }: { rows: AnalyticsRow[]; onOpen: (attemptId: string, panel?: AttemptReviewPanel) => void }) {
+type AttemptListProps = { rows: AnalyticsRow[]; onOpen: (attemptId: string, panel?: AttemptReviewPanel) => void };
+
+function AttemptList({ rows, onOpen }: AttemptListProps) {
+  // The return hint can only locate an already authorized row. Never widen the scope to find it.
+  const { state } = useLocation();
+  const reviewedId = typeof state?.reviewedAttempt === 'string' ? state.reviewedAttempt : null;
+  const index = reviewedId ? rows.findIndex(row => row.id === reviewedId) : -1;
+  return (
+    <details id="analytics-learner-attempts" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5">
+      <summary className="cursor-pointer font-semibold text-slate-900">Learner attempts and evidence links ({rows.length})</summary>
+      <div className="mt-3">
+        <p className="mb-4 text-xs text-slate-500">These are the same attempts the Download Excel button exports.</p>
+        <PagedRows rows={rows} label="learner attempts" pageSize={25} initialIndex={index}>
+          {page => <LearnerTable rows={page} onOpen={onOpen} reviewedId={reviewedId} />}
+        </PagedRows>
+      </div>
+    </details>
+  );
+}
+
+function LearnerTable({ rows, onOpen, reviewedId }: AttemptListProps & { reviewedId: string | null }) {
+  const reviewedRow = useRef<HTMLTableRowElement>(null);
+  useLayoutEffect(() => {
+    const row = reviewedRow.current;
+    const list = row?.closest('details');
+    if (!row || !list) return;
+    list.open = true;
+    row.focus({ preventScroll: true });
+    row.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+  }, []);
   const headings = ['Learner', 'Case', 'Status', 'Feedback', 'Communication', 'Clinical reasoning', 'Review'];
   const score = (value: number | null) => value == null ? '—' : `${value}/5`;
   return <div className="analytics-attempts">
@@ -462,7 +491,8 @@ function LearnerTable({ rows, onOpen }: { rows: AnalyticsRow[]; onOpen: (attempt
         <tr role="row">{headings.map(title => <th key={title} scope="col" role="columnheader">{title}</th>)}</tr>
       </thead>
       <tbody role="rowgroup">
-        {rows.map(row => <tr role="row" key={row.id} className="border-b border-slate-200 last:border-0">
+        {rows.map(row => <tr role="row" key={row.id} tabIndex={-1} ref={row.id === reviewedId ? reviewedRow : undefined}
+          className="border-b border-slate-200 last:border-0 focus:bg-blue-50 focus:outline focus:outline-2 focus:outline-blue-600">
           <td role="cell" className="font-semibold">{row.studentName}</td>
           <td role="cell">Room {row.roomNumber}<span className="block text-xs text-slate-500">{row.specialty}</span>
             {!!row.clinicalTags?.length && <span className="block text-xs text-teal-800">{row.clinicalTags.join(' · ')}</span>}
