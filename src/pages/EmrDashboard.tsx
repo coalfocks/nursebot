@@ -643,7 +643,7 @@ export default function EmrDashboard() {
   }, [selectedPatient, effectiveAssignmentId, capturePatientRequest, isCurrentPatientRequest, setBaselineEditForm, setRoomMeta]);
 
   // Active medications: read on opening a chart and again EVERY time Overview is shown (a medication discontinued in Orders
-  // must not linger). A pending or failed read is never "No active medications recorded"; a late response from another chart,
+  // must not linger). A pending or failed read is never "No active orders in the Medication category"; a late response from another chart,
   // or from before a local change, is discarded (and re-read).
   const medsLoadSeq = useRef(0);
   const medsMutations = useRef(0);
@@ -1515,7 +1515,7 @@ export default function EmrDashboard() {
                   <CardHeader>
                     <CardTitle className="flex items-center gap-2">
                       <Pill className="h-5 w-5" />
-                      Active Medications
+                      Active Medication Orders
                     </CardTitle>
                   </CardHeader>
                   <CardContent>
@@ -1537,21 +1537,22 @@ export default function EmrDashboard() {
                           </div>
                         ))}
                         {isSuperAdmin(profile) && orderAccess.allowed && (
-                          <div className="flex gap-2">
-                            <Button size="sm" variant="outline" onClick={() => setActiveTab('orders')}>
-                              Manage orders
-                            </Button>
-                            <Button size="sm" variant="outline" onClick={() => setShowMedModal(true)}>
-                              Add medication
-                            </Button>
-                          </div>
+                          <Button size="sm" variant="outline" onClick={() => setShowMedModal(true)}>
+                            Add medication
+                          </Button>
                         )}
                       </div>
                     ) : medsState.incomplete ? (
                       <p className="text-sm text-muted-foreground" data-testid="meds-unconfirmed">Active medications cannot be confirmed until the earlier stage history is read.</p>
                     ) : (
-                      <p className="text-sm text-muted-foreground">No active medications recorded.</p>
+                      <p className="text-sm text-muted-foreground">No active orders in the Medication category.</p>
                     )}
+                    <div className="mt-3 flex flex-wrap gap-2 border-t pt-3">
+                      <Button size="sm" variant="outline" onClick={() => setActiveTab('orders')}>
+                        {isSuperAdmin(profile) && orderAccess.allowed ? 'Manage orders' : 'All orders'}
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => setActiveTab('mar')}>MAR history</Button>
+                    </div>
                     {medsState.status === 'ready' && medsState.incomplete && (
                       <div role="alert" data-testid="meds-history-incomplete" className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
                         <span>Earlier stage history could not be fully read ({medsState.incomplete}). Medications from earlier stages may be missing.</span>
