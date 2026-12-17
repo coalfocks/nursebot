@@ -244,3 +244,27 @@ it.each([
   expect(db.write).not.toHaveBeenCalled();
   expect(db.generate).not.toHaveBeenCalled();
 });
+
+it('keeps a timed-out saved feedback check separate from a retry and drops its late result', async () => {
+  vi.useFakeTimers();
+  db.read.mockResolvedValueOnce(response('first', { feedback_status: 'failed' }));
+  await open();
+  const finish = hold();
+  fireEvent.click(screen.getByRole('button', { name: 'Check saved feedback' }));
+  expect(screen.getByRole('button', { name: 'Checking…' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Retry feedback generation' })).toBeDisabled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(15001); });
+  expect(screen.queryByText(/No new feedback was found/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Retry feedback generation' })).toBeNull();
+  db.read.mockResolvedValueOnce(response('first', {
+    updated_at: '2026-12-15T01:00:02Z', technical_incomplete: true,
+    feedback_debrief: { reason: 'no_learner_activity' },
+  }));
+  fireEvent.click(screen.getByRole('button', { name: 'Reload saved feedback' }));
+  await tick();
+  await finish(response('first', { communication_score: 5, updated_at: '2026-12-15T01:00:03Z' }));
+  expect(screen.getByText('No score assigned')).toBeVisible();
+  expect(screen.queryByText('Feedback ready')).toBeNull();
+  expect(db.generate).not.toHaveBeenCalled();
+  expect(db.write).not.toHaveBeenCalled();
+});

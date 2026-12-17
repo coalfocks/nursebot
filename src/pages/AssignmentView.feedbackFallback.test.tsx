@@ -45,6 +45,37 @@ describe('AssignmentView: missed realtime update while feedback is generating', 
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-12T10:00:00Z')); calls.length = 0; channelHandlers = []; ownRow = base(); setVisibility('visible'); vi.spyOn(console, 'log').mockImplementation(() => {}); });
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
+  it('checks an opener-only failed attempt without regenerating feedback or assigning a grade', async () => {
+    ownRow = { ...base(), feedback_status: 'failed', updated_at: '2026-12-12T10:00:00.312471Z' };
+    await mount();
+    const check = () => screen.getByRole('button', { name: 'Check saved feedback' });
+    const reads = () => calls.filter(c => c.op === 'select' && c.table === 'student_room_assignments').length;
+    const initial = reads();
+    await act(async () => check().click());
+    expect(reads()).toBe(initial + 1);
+    expect(screen.getByText(/No new feedback was found/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Retry feedback generation' })).toBeEnabled();
+    ownRow = { ...ownRow, feedback_status: 'completed', technical_incomplete: true,
+      feedback_debrief: { reason: 'no_learner_activity' }, updated_at: '2026-12-12T10:00:00.312472+00:00' };
+    await act(async () => check().click());
+    expect(reads()).toBe(initial + 2);
+    expect(screen.getByText('No score assigned')).toBeVisible();
+    expect(screen.getByText(/No learner actions were recorded/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Retry feedback generation' })).toBeNull();
+    expect(writes()).toEqual([]);
+  });
+
+  it('finds a separately saved zero without starting a second assessment', async () => {
+    ownRow = { ...base(), feedback_status: 'failed' };
+    await mount();
+    ownRow = { ...ownRow, feedback_status: 'completed', communication_score: 0, mdm_score: 0,
+      updated_at: '2026-12-12T10:05:00Z' };
+    await act(async () => screen.getByRole('button', { name: 'Check saved feedback' }).click());
+    expect(screen.getByText('Feedback ready')).toBeVisible();
+    expect(screen.queryByText('No score assigned')).toBeNull();
+    expect(writes()).toEqual([]);
+  });
+
   it.each([
     ['same time', '2026-12-12T10:00:00Z', false],
     ['older', '2026-12-12T09:59:59Z', false],

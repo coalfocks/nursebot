@@ -1,3 +1,5 @@
+import { instantNs } from '../../supabase/functions/_shared/learner-activity';
+
 /**
  * Fallback for a missed realtime update on the learner's own assignment while feedback is being generated.
  *
@@ -29,7 +31,13 @@ export const isWaitingForFeedback = (a: { status?: string | null; feedback_statu
 
 type RowLike = { id?: string | null; student_id?: string | null; status?: string | null; feedback_status?: FeedbackStatus; updated_at?: string | null };
 
-const ms = (v: string | null | undefined): number | null => { if (!v) return null; const t = Date.parse(v); return Number.isNaN(t) ? null : t; };
+// Realtime and readbacks can arrive out of order within the same millisecond.
+// Keep the database precision for ordering and retain the legacy date fallback.
+const versionTime = (value: string | null | undefined): bigint | null => {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? instantNs(value) ?? BigInt(ms) * BigInt(1_000_000) : null;
+};
 
 /**
  * Applies a row that arrived by ANY route (the realtime message or our own read) to what the page already holds, unless it
@@ -46,7 +54,7 @@ export function mergeFeedbackRow<T extends RowLike>(prev: T | null, row: RowLike
   if (row.student_id != null && prev.student_id != null && row.student_id !== prev.student_id) return prev;
   // A completed case does not go back to in progress because a row says so (a mismatched or mangled update).
   if (prev.status === 'completed' && row.status != null && row.status !== 'completed') return prev;
-  const rowAt = ms(row.updated_at); const prevAt = ms(prev.updated_at);
+  const rowAt = versionTime(row.updated_at); const prevAt = versionTime(prev.updated_at);
   const comparable = rowAt != null && prevAt != null;
   if (comparable && rowAt < prevAt) return prev;
   const newer = comparable && rowAt > prevAt;
