@@ -1287,6 +1287,23 @@ export default function AssignmentManager() {
     (!normalizedBulkSpecialty || specialtyKey(student.specialization_interest) === normalizedBulkSpecialty),
   );
   const selectedBulkStudentIds = new Set(selectedBulkStudents);
+  const recipientCount = targetingMode === 'individual'
+    ? Number(Boolean(selectedStudent) && assignableStudents.some(student => student.id === selectedStudent))
+    : selectedBulkStudents.length;
+  const assignmentCount = recipientCount * selectedRooms.length;
+  const missingInput = (() => {
+    // Retries use the original saved request, independent of the current form.
+    if (!showAssignModal || pendingAssignmentCreate || createInFlight) return '';
+    if (!recipientCount) return targetingMode === 'individual'
+      ? 'Select a student.' : 'Select at least one student.';
+    if (!selectedRooms.length) return 'Select at least one case.';
+    if (!windowStart || !windowEnd) return 'Enter the window start and end times.';
+    return '';
+  })();
+  const assignmentLabel = assignmentCount === 0 ? 'Create assignments'
+    : `Create ${assignmentCount} assignment${assignmentCount === 1 ? '' : 's'}` +
+      (targetingMode === 'bulk' ? ` for ${recipientCount} student${recipientCount === 1 ? '' : 's'}` : '');
+
 
   const filteredAssignments = assignments.filter((assignment) => {
     if (filters.status && assignment.status !== filters.status) return false;
@@ -2414,20 +2431,20 @@ export default function AssignmentManager() {
                   </div>
                 </div>
               </div>
+              {missingInput && (
+                <p id="assignment-next-step" role="status" className="mt-4 text-sm text-slate-700">
+                  {missingInput}
+                </p>
+              )}
               <div className="mt-5 sm:mt-6 sm:grid sm:grid-cols-2 sm:gap-3 sm:grid-flow-row-dense">
                 <button
                   type="button"
                   onClick={handleAssign}
-                  disabled={createInFlight}
-                  className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-blue-600 text-base font-medium text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 sm:col-start-2"
+                  disabled={createInFlight || Boolean(missingInput)}
+                  aria-describedby={missingInput ? 'assignment-next-step' : undefined}
+                  className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-blue-600 text-base font-medium text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 sm:col-start-2 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600 disabled:shadow-none"
                 >
-                  {createInFlight ? 'Creating…' : pendingAssignmentCreate ? 'Retry original assignment request' : (() => {
-                    const studentCount = targetingMode === 'individual' ? 1 : selectedBulkStudents.length;
-                    const totalAssignments = studentCount * selectedRooms.length;
-                    return targetingMode === 'individual'
-                      ? `Create ${totalAssignments} assignment${totalAssignments !== 1 ? 's' : ''}`
-                      : `Create ${totalAssignments} assignment${totalAssignments !== 1 ? 's' : ''} for ${studentCount} student${studentCount !== 1 ? 's' : ''}`;
-                  })()}
+                  {createInFlight ? 'Creating…' : pendingAssignmentCreate ? 'Retry original assignment request' : assignmentLabel}
                 </button>
                 <button
                   type="button"
