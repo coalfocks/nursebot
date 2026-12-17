@@ -47,7 +47,11 @@ vi.mock('../lib/supabase', () => ({ supabase: {
     query.then = (resolve: (value: unknown) => unknown) => {
       if(table==='student_room_assignments' && selected.includes('student:')){
         pages.push({start,end,scoped,sandbox,sort,exact})
-        const part=rows.slice(start,Math.min(start+1000,end+1))
+        const part = rows.slice(start, Math.min(start + (fault === 'capped' ? 200 : 1000), end + 1))
+        if (fault === 'capped' && start === 200) {
+          return gate.then(() => resolve({ data:part, count:rows.length, error:null }))
+        }
+        if (fault === 'gap' && start === 500) part.pop()
         if(start && fault==='repeat')part[0]=rows[0]
         return Promise.resolve({data:part,count:exact?rows.length+(start&&fault==='shift'?1:0):null,
           error:start&&fault==='fail'?new Error('page interrupted'):null}).then(resolve)
@@ -89,6 +93,7 @@ beforeEach(() => {
 
 const rows=Array.from({length:1020},(_,i)=>({id:'a-'+i,room:{id:1,room_number:'204'},room_id:1,student_id:'s-'+i,student:{id:'s-'+i,study_year:1,full_name:'Fixture '+i},created_at:recent,status:'assigned',window_start:recent,window_end:recent}))
 const pages:unknown[]=[]
+let gate = Promise.resolve()
 let fault=''
 beforeEach(()=>{pages.length=0;fault=''})
 it('lists, pages and searches 1,020 assignments with deterministic ordering and scope on every request',async()=>{
@@ -107,5 +112,30 @@ it.each(['repeat','fail','shift'])('withholds partial results if later pages %s'
   render(<MemoryRouter><AssignmentManager /></MemoryRouter>)
   await waitFor(()=>expect(pages.length).toBeGreaterThan(1))
   expect(await screen.findByText(/page interrupted|incomplete or changed/)).toBeVisible()
+  expect(screen.queryByText('Fixture 0')).toBeNull()
+})
+
+it('limits concurrent reads, preserves server page caps and withholds the list until every range arrives', async () => {
+  fault = 'capped'
+  let release!: () => void
+  gate = new Promise<void>(resolve => { release = resolve })
+  const offsets = () => pages.map(page => (page as {start:number}).start)
+  render(<MemoryRouter><AssignmentManager /></MemoryRouter>)
+  try {
+    await waitFor(() => expect(offsets()).toEqual([0, 200, 400, 600]))
+    expect(screen.queryByText('Fixture 0')).toBeNull()
+  } finally {
+    release()
+  }
+  expect(await screen.findByText('Fixture 0')).toBeVisible()
+  expect(offsets()).toEqual([0, 200, 400, 600, 800, 1000])
+  fireEvent.change(screen.getByPlaceholderText(/Search by name/), {target:{value:'Fixture 1019'}})
+  expect(screen.getByText('Fixture 1019')).toBeVisible()
+})
+
+it('rejects a short middle range even if a later range succeeds', async () => {
+  fault = 'gap'
+  render(<MemoryRouter><AssignmentManager /></MemoryRouter>)
+  expect(await screen.findByText(/incomplete or changed/)).toBeVisible()
   expect(screen.queryByText('Fixture 0')).toBeNull()
 })

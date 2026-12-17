@@ -90,22 +90,38 @@ const CATALOG_PAGE_SIZE = 500;
 async function readCatalogPages<T extends { id: string | number }>(
   fetchPage: (start: number, end: number) => PromiseLike<{ data: T[] | null; error: unknown; count: number | null }>,
   incompleteMessage = 'The assignment list is incomplete or changed while loading. Please retry.',
+  independentQueries = false,
 ) {
   const rows: T[] = [];
   const ids = new Set<T['id']>();
   const incomplete = new Error(incompleteMessage);
   let total: number | undefined;
+  // Learn the server's page cap first. Only the assignment list builds an
+  // independent query per range. Catalog and chat builders can be mutable.
+  let size = CATALOG_PAGE_SIZE;
   while (total === undefined || rows.length < total) {
-    const { data, error, count } = await fetchPage(rows.length, rows.length + CATALOG_PAGE_SIZE - 1);
-    if (error) throw error;
-    if (count === null || !Number.isSafeInteger(count) || count < 0 || !data ||
-        (total !== undefined && count !== total) || (!data.length && count > rows.length) ||
-        rows.length + data.length > count) throw incomplete;
-    total = count;
-    for (const row of data) {
-      if (ids.has(row.id)) throw incomplete;
-      ids.add(row.id);
-      rows.push(row);
+    const width = independentQueries && total !== undefined
+      ? Math.min(3, Math.ceil((total - rows.length) / size)) : 1;
+    const batch = await Promise.all(Array.from({ length: width }, (_, index) => {
+      const start = rows.length + index * size;
+      return fetchPage(start, start + size - 1);
+    }));
+    // Promise.all keeps offset order, even when the last request returns first.
+    for (const { data, error, count } of batch) {
+      if (error) throw error;
+      if (count === null || !Number.isSafeInteger(count) || count < 0 || !data ||
+          (total !== undefined && count !== total) || (!data.length && count > rows.length) ||
+          rows.length + data.length > count) throw incomplete;
+      if (independentQueries) {
+        if (total === undefined) size = Math.min(size, data.length);
+        if (data.length !== Math.min(size, count - rows.length)) throw incomplete;
+      }
+      total = count;
+      for (const row of data) {
+        if (ids.has(row.id)) throw incomplete;
+        ids.add(row.id);
+        rows.push(row);
+      }
     }
   }
   return rows;
@@ -116,7 +132,7 @@ function readAssignmentPages(scope: string | null, current: () => boolean) {
     if (!current()) throw new Error('The selected school changed.');
     const page = await buildAssignmentListQuery(assignmentListClient, scope).range(start, end);
     return { ...page, data: page.data as Assignment[] | null };
-  });
+  }, undefined, true);
 }
 
 // Only match whole aliases. Preserve custom specialty labels, including numeric suffixes.
@@ -421,8 +437,9 @@ export default function AssignmentManager() {
       // Never show rows from a previous school scope while the new scope loads (or if it fails).
       setAssignments([]);
       setChatResult(null);
+      let reading = true;
       try {
-        const assignmentsQuery = readAssignmentPages(scopedSchoolId, isCurrent);
+        const assignmentsQuery = readAssignmentPages(scopedSchoolId, () => reading && isCurrent());
 
         let studentsQuery = supabase
           .from('profiles')
@@ -502,6 +519,7 @@ export default function AssignmentManager() {
         setAssignments([]);
         setLoadError(error instanceof Error ? error.message : 'Unable to load case assignments.');
       } finally {
+        reading = false;
         if (isCurrent()) {
           setLoadedSchoolScopeKey(schoolScopeKey);
           setLoading(false);
