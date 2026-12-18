@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { collectionLabel, collectionTimeline, nextOpenOffset, priorCollectionTime, vitalSchedule } from './vitalSchedule';
+import { collectionLabel, collectionTimeline, nextOpenOffset, priorCollectionTime, stageMonitoring, vitalSchedule } from './vitalSchedule';
 import type { MedicalOrder } from './types';
 
 const patient = { id: 'p', roomId: 1 };
@@ -35,7 +35,7 @@ it('preserves each-shift, protocol and ambiguous schedules', () => {
   expect(vitalSchedule([order('Vital signs per ED protocol')], patient).label).toBe('Per protocol');
   expect(vitalSchedule([order('Vitals q4h'), order('VS q8h')], patient).hours).toBeUndefined();
   expect(vitalSchedule([order('Glucose every 6 hours')], patient).hours).toBeUndefined();
-  expect(vitalSchedule([order('Vitals every 4 hours', { orderName:'Postpartum care' })], {...patient,room:'L&D 04 A'}).hours).toBeUndefined();
+  expect(vitalSchedule([order('Vitals every 4 hours', { orderName:'Postpartum care' })], {...patient,room:'L&D 04 A'}).hours).toBe(4);
   expect(vitalSchedule([order('Vitals per protocol', { orderName:'Labor induction' })], {...patient,room:'L&D 05 C'}).label).toBe('Review active orders');
 });
 
@@ -58,4 +58,22 @@ it('keeps distinct intervals in disconnected series without showing calendar gap
     expect(rows.map(timeFor)).toEqual(expected);
     expect(timeFor({id:'invalid'})).toBe('Time unavailable');
   }
+});
+
+it('separates postpartum monitoring from induction without changing past, learner or sibling orders', () => {
+  const c = {id:'p', roomId:41,room:'L&D 05 C'};
+  const item = order('Continuous electronic fetal and uterine monitoring. Maternal vital signs per labor protocol',
+    {roomId:41, orderName:'Nursing - Labor induction and gestational hypertension monitoring'});
+  const shown = stageMonitoring([item], c);
+  expect(shown[0].instructions).toContain('postpartum');
+  expect(shown[0].instructions).not.toMatch(/fetal|labor protocol/i);
+  expect(vitalSchedule(shown,c).label).toBe('Per protocol');
+  expect(stageMonitoring([item],c,'a','2026-12-20')[0]).toEqual(shown[0]);
+  for (const before of [undefined,'invalid','2026-12-10']) expect(stageMonitoring([item],c,'a',before)[0]).toBe(item);
+  for (const room of ['L&D 05 A','L&D 05 B']) expect(stageMonitoring([item],{...c,room})[0]).toBe(item);
+  for (const other of [{roomId:22},{assignmentId:'a'},{patientId:'q'},{instructions:'Customized'},{status:'Discontinued' as const}]) {
+    const source = {...item,...other};
+    expect(stageMonitoring([source],c)[0]).toBe(source);
+  }
+  expect(item.instructions).toContain('fetal');
 });

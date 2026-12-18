@@ -428,7 +428,7 @@ describe('shared stages that cannot be verified, and links into verified sets', 
 // A chart remount/focus restoration is not a fresh user tab activation.
 describe('latest explicit chart tab survives loading and navigation', () => {
   const chooseTab = (name: string) => {
-    const tab = screen.getByRole('tab', { name, exact: true });
+    const tab = screen.getByRole('tab', { name });
     fireEvent.mouseDown(tab, { button: 0 });
     fireEvent.click(tab);
   };
@@ -440,14 +440,14 @@ describe('latest explicit chart tab survives loading and navigation', () => {
     api.listVitals.mockImplementation((id: string) => id === 'p205' ? pendingVitals : Promise.resolve([]));
     render(navUi(`${path}?patientId=p201&roomId=201&tab=vitals`));
     await waitFor(() => expect(header()).toHaveTextContent('MRN-p201'));
-    expect(screen.getByRole('tab', { name: 'Vitals', exact: true })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Vitals' })).toHaveAttribute('aria-selected', 'true');
     pickListed('p205');
     await waitFor(() => expect(header()).toHaveTextContent('MRN-p205'));
     chooseTab('Notes');
     // Mimic a late focus restoration from the old active tab, not a click/Enter.
-    fireEvent.focus(screen.getByRole('tab', { name: 'Vitals', exact: true }));
+    fireEvent.focus(screen.getByRole('tab', { name: 'Vitals' }));
     finishVitals([]);
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Notes', exact: true })).toHaveAttribute('aria-selected', 'true'));
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Notes' })).toHaveAttribute('aria-selected', 'true'));
     expect(loc().get('tab')).toBe('notes');
     expect(loc().get('patientId')).toBe('p205');
     expect(header()).not.toHaveTextContent('MRN-p201');
@@ -465,12 +465,12 @@ describe('latest explicit chart tab survives loading and navigation', () => {
     expect(screen.queryByTestId('emr-patient-header')).not.toBeInTheDocument();
     finishDirectory(DIRECTORY);
     await waitFor(() => expect(header()).toHaveTextContent('Room L&D 04 B'));
-    expect(screen.getByRole('tab', { name: 'Notes', exact: true })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Notes' })).toHaveAttribute('aria-selected', 'true');
     const address = screen.getByTestId('loc').textContent ?? '';
     view.unmount();
     render(navUi(`${path}${address}`));
     await waitFor(() => expect(header()).toHaveTextContent('Room L&D 04 B'));
-    expect(screen.getByRole('tab', { name: 'Notes', exact: true })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Notes' })).toHaveAttribute('aria-selected', 'true');
     expect(loc().get('roomId')).toBe('4402');
   });
 
@@ -478,9 +478,9 @@ describe('latest explicit chart tab survives loading and navigation', () => {
     signIn('school_admin', SA);
     render(navUi('/ehr?patientId=p201&roomId=201&tab=vitals'));
     await waitFor(() => expect(header()).toHaveTextContent('MRN-p201'));
-    const notes = screen.getByRole('tab', { name: 'Notes', exact: true });
+    const notes = screen.getByRole('tab', { name: 'Notes' });
     fireEvent.focus(notes);
-    expect(screen.getByRole('tab', { name: 'Vitals', exact: true })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Vitals' })).toHaveAttribute('aria-selected', 'true');
     fireEvent.keyDown(notes, { key: 'Enter' });
     await waitFor(() => expect(notes).toHaveAttribute('aria-selected', 'true'));
     expect(loc().get('tab')).toBe('notes');
@@ -491,11 +491,11 @@ it.each(['/ehr', '/emr'])('%s honors a new deep link after an explicit tab selec
   signIn('school_admin', SA);
   render(navUi(`${path}?patientId=p201&roomId=201&tab=vitals`));
   await waitFor(() => expect(header()).toHaveTextContent('MRN-p201'));
-  fireEvent.mouseDown(screen.getByRole('tab', { name: 'Notes', exact: true }), { button: 0 });
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'Notes' }), { button: 0 });
   expect(loc().get('tab')).toBe('notes');
   const reads = api.listPatientDirectory.mock.calls.length;
   click('nav-imaging');
-  await waitFor(() => expect(screen.getByRole('tab', { name: 'Imaging', exact: true })).toHaveAttribute('aria-selected', 'true'));
+  await waitFor(() => expect(screen.getByRole('tab', { name: 'Imaging' })).toHaveAttribute('aria-selected', 'true'));
   expect(api.listPatientDirectory).toHaveBeenCalledTimes(reads);
   expect(header()).toHaveTextContent('MRN-p201');
 });
@@ -504,7 +504,7 @@ it.each(['/ehr', '/emr'])('%s keeps the new chart target when Notes is activated
   signIn('school_admin', SA);
   render(navUi(`${path}?patientId=p201&roomId=201&tab=vitals`));
   await waitFor(() => expect(header()).toHaveTextContent('MRN-p201'));
-  const notes = screen.getByRole('tab', { name: 'Notes', exact: true });
+  const notes = screen.getByRole('tab', { name: 'Notes' });
   act(() => {
     pickListed('p205');
     fireEvent.mouseDown(notes, { button: 0 });
@@ -512,5 +512,5 @@ it.each(['/ehr', '/emr'])('%s keeps the new chart target when Notes is activated
   await waitFor(() => expect(header()).toHaveTextContent('MRN-p205'));
   expect(loc().get('patientId')).toBe('p205');
   expect(loc().get('tab')).toBe('notes');
-  expect(screen.getByRole('tab', { name: 'Notes', exact: true })).toHaveAttribute('aria-selected', 'true');
+  expect(screen.getByRole('tab', { name: 'Notes' })).toHaveAttribute('aria-selected', 'true');
 });

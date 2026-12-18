@@ -12,7 +12,7 @@ import { hasAdminAccess, isSuperAdmin } from '../lib/roles';
 import { supabase } from '../lib/supabase';
 import { CASE_START_UNAVAILABLE_NOTICE, describeAnalyticsLoadError } from '../lib/analyticsQuery';
 import { fetchAnalyticsReport, mapAnalyticsChoice, mapAnalyticsRecord, specialtyIdsFor, type AnalyticsFetchClient } from '../lib/analyticsFetch';
-import { unscoredFeedbackReason, analyticsSpecialtyNames, normalizeThemeMinimum, THEME_MINIMUM_OPTIONS, buildLearnerOverview, safetyFlagFor, computeDashboardMetrics, computeGroupedAnalytics, extractRecurringBehaviorThemes, extractRubricComponentThemes, isAssessed, isEvaluated, type AnalyticsRow } from '../lib/analyticsMetrics';
+import { completionMinutesFor, formatCompletionDuration, unscoredFeedbackReason, analyticsSpecialtyNames, normalizeThemeMinimum, THEME_MINIMUM_OPTIONS, buildLearnerOverview, safetyFlagFor, computeDashboardMetrics, computeGroupedAnalytics, extractRecurringBehaviorThemes, extractRubricComponentThemes, isAssessed, isEvaluated, type AnalyticsRow } from '../lib/analyticsMetrics';
 import { ANALYTICS_PATH, ANALYTICS_STATUSES, buildAttemptReviewPath, DEFAULT_ANALYTICS_SCOPE, describeAnalyticsScope, effectiveFromDate, effectiveToDate, filterAnalyticsRows, formatScopeDescription, matchesAnalyticsSpecialty, parseAnalyticsScope, serializeAnalyticsScope, TIME_SCOPE_LABELS, TIME_SCOPES, type AnalyticsScope, type AttemptReviewPanel } from '../lib/analyticsScope';
 
 import { downloadAnalyticsWorkbook } from '../lib/analyticsExport';
@@ -265,6 +265,20 @@ export default function AdminAnalytics() {
     }
   };
 
+  const [printLearner, setPrintLearner] = useState(false);
+  useEffect(() => {
+    const clear = () => setPrintLearner(false);
+    window.addEventListener('afterprint', clear);
+    return () => window.removeEventListener('afterprint', clear);
+  }, []);
+  const canReport = ready && !!filteredRows.length && !dateProblem;
+  const canPrintLearner = Boolean(canReport && selectedLearner && learnerOverview &&
+    filteredRows.every(row => row.studentId === selectedLearner?.id));
+  useEffect(() => {
+    if (!printLearner) return;
+    if (canPrintLearner) window.print();
+    setPrintLearner(false);
+  }, [printLearner, canPrintLearner]);
   if (!adminAccess || schoolMissing) return <main role="alert" className="p-6">
     <p>{schoolMissing ? 'A school must be attached to your account to view analytics.' : 'Unable to verify your administrator profile.'}</p>
     <button type="button" onClick={() => navigate('/dashboard')} className="mt-3 underline">Return to dashboard</button>
@@ -272,9 +286,26 @@ export default function AdminAnalytics() {
 
   const label = 'min-w-0 text-xs font-medium text-slate-600';
   const control = 'mt-1 block w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm font-normal text-slate-900 focus:ring-2 focus:ring-blue-600';
-  const canReport = ready && !!filteredRows.length && !dateProblem;
   return <AdminLayout pageTitle="Analytics & review">
-    <div className="mx-auto max-w-[1520px] space-y-3 px-3 py-3 sm:px-5 sm:py-4">
+    {printLearner && canPrintLearner && learnerOverview && <article className="faculty-sheet hidden print:block">
+      <h1>{learnerName}</h1>
+      <p>Clinical simulation performance · {scopeDescription}</p>
+      <p>{metrics.completedAssignments} of {metrics.eligibleAssignments} completed · {metrics.assessedAssignments} with feedback · Average elapsed time {formatCompletionDuration(metrics.caseTiming.averageMinutes)} ({metrics.caseTiming.validSamples} timed)</p>
+      <table><thead><tr><th>Room</th><th>Outcome</th><th>Communication / 5</th><th>Reasoning / 5</th><th>Elapsed</th></tr></thead>
+        <tbody>{filteredRows.map(row => <tr key={row.id}>
+          <td>{row.roomNumber}</td><td>{unscoredFeedbackReason(row) ?? (row.status === 'completed' && row.feedbackStatus !== 'completed' ? 'Feedback pending' : row.status?.replace(/_/g,' '))}</td>
+          <td>{isAssessed(row) ? row.communicationScore ?? '—' : '—'}</td><td>{isAssessed(row) ? row.mdmScore ?? '—' : '—'}</td>
+          <td>{formatCompletionDuration(completionMinutesFor(row))}</td>
+        </tr>)}</tbody>
+      </table>
+      <p>Elapsed time includes pauses. A dash means no eligible measurement.</p>
+      {([['Strengths',learnerOverview.strengths],['Next practice',learnerOverview.nextPractice],
+        ['Saved comments without linked evidence',learnerOverview.unsupported]] as const).map(([title, entries]) =>
+        entries.length > 0 && <section key={title}><h2>{title}</h2>{entries.slice(0,3).map((entry,i) =>
+          <p key={i}><strong>Room {entry.caseLabel}</strong> · {entry.text}</p>)}</section>)}
+      <p>Selected comments from saved evaluations, up to three per section.</p>
+    </article>}
+    <div className={`faculty-review mx-auto max-w-[1320px] bg-white px-3 py-3 sm:px-6 sm:py-5 ${printLearner && canPrintLearner ? 'print:hidden' : ''}`}>
       <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3 print:hidden">
           <SchoolScopeSelector className="min-w-0 max-w-full break-words sm:max-w-xs" />
@@ -286,6 +317,7 @@ export default function AdminAnalytics() {
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2 py-2 text-xs font-medium disabled:opacity-50 sm:text-sm">
               <RefreshCw className="h-4 w-4" />Refresh
             </button>
+            {canPrintLearner && <button className="faculty-print" type="button" onClick={() => setPrintLearner(true)}>Print learner report</button>}
             <button type="button" onClick={() => window.print()} disabled={!canReport} aria-label="Print current view"
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2 py-2 text-xs font-medium disabled:opacity-50 sm:text-sm">
               <FileText className="h-4 w-4" /><span className="hidden sm:inline">Print</span>
@@ -313,7 +345,7 @@ export default function AdminAnalytics() {
             onChange={(event) => updateScope({focus: event.target.value as ReviewFocus})}>
             {reviewKeys.map(key => <option key={key} value={key}>{reviewLabels[key]}</option>)}
           </select></label>
-          <label className={label}>Learner<select value={scope.learnerId} onChange={(e) => updateScope({ learnerId: e.target.value })} className={`${control} max-w-52`}><option value="all">All learners</option>{learners.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}{scope.learnerId !== 'all' && !selectedLearner && <option value={scope.learnerId}>{ready ? 'Learner not in this scope' : 'Loading…'}</option>}</select></label>
+          <label className={label}>Learner<select id="faculty-learner" value={scope.learnerId} onChange={(e) => updateScope({ learnerId: e.target.value })} className={`${control} max-w-52`}><option value="all">All learners</option>{learners.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}{scope.learnerId !== 'all' && !selectedLearner && <option value={scope.learnerId}>{ready ? 'Learner not in this scope' : 'Loading…'}</option>}</select></label>
         </div>
         <div className="mt-3 flex flex-wrap items-end gap-1.5"><span className="mr-2 self-center text-xs font-semibold uppercase tracking-wide text-slate-500">Dates</span>{TIME_SCOPES.map((value) => <button key={value} type="button" aria-pressed={scope.time === value} onClick={() => updateScope({ time: value })} className={`rounded-md px-2.5 py-2 text-xs ${scope.time === value ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'}`}>{TIME_SCOPE_LABELS[value]}</button>)}
           {scope.time === 'custom' && <><label className={label}>From<input type="date" value={scope.from} onChange={(e) => updateScope({ from: e.target.value })} className={control} /></label><label className={label}>To<input type="date" value={scope.to} onChange={(e) => updateScope({ to: e.target.value })} className={control} /></label></>}
@@ -350,7 +382,7 @@ export default function AdminAnalytics() {
         </div>
         : specialtyBlocked || topicBlocked ? null : !filteredRows.length ? <EmptyState noData={!rows.length} /> : <>
         {caseStartUnavailable && <div role="status" className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{CASE_START_UNAVAILABLE_NOTICE}</div>}
-        <nav aria-label="Review shortcuts" className="grid gap-1.5 sm:grid-cols-3">
+        <nav aria-label="Review shortcuts" className="faculty-links">
           {reviewShortcuts.map(({ target, label, detail, urgent }) => <button
             key={target}
             type="button"
@@ -360,7 +392,7 @@ export default function AdminAnalytics() {
             className={`rounded-lg border px-3 py-2 text-left text-sm hover:border-blue-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600 ${urgent ? 'border-amber-300 bg-amber-50 text-amber-950' : 'border-slate-200 bg-white text-slate-900'}`}
           >
             <span className="block font-semibold">{label}</span>
-            <span id={`${target}-shortcut-detail`} className="mt-1 block text-xs text-slate-600">{detail}</span>
+            <span id={`${target}-shortcut-detail`} className="sr-only">{detail}</span>
           </button>)}
         </nav>
         {counts.statusMismatch > 0 && <aside aria-label="Completion status review"
@@ -372,9 +404,10 @@ export default function AdminAnalytics() {
           </button>
         </aside>}
         <section aria-label="Completion and feedback" className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <div className="grid grid-cols-3 divide-x divide-slate-100">{[
+          <div className="faculty-counts">{[
             ['Completed / assigned', `${metrics.completedAssignments} / ${metrics.eligibleAssignments}`, `${pct(metrics.completionRate)} completed · ${metrics.participatingLearners} of ${metrics.eligibleLearners} learners participating`],
             ['Completed with feedback', `${metrics.assessedAssignments} / ${metrics.completedAssignments}`, `${pct(metrics.assessmentCoverageRate)} of completed attempts have saved feedback`],
+            ['Average completion time', formatCompletionDuration(metrics.caseTiming.averageMinutes), 'First open to completion, including pauses'],
             ['Median completion time', metrics.caseTiming.medianMinutes == null ? '—' : `${metrics.caseTiming.medianMinutes} min`,
               `${metrics.caseTiming.validSamples} timed · ${counts.noTime} excluded`],
           ].map(([label, value, detail]) => <div key={label} className="min-w-0 px-2 py-3 sm:px-5">
@@ -385,6 +418,22 @@ export default function AdminAnalytics() {
           {metrics.completedAssignments > 0 && <OutcomeChart counts={counts} completed={metrics.completedAssignments}
             focus={scope.focus} select={focus => updateScope({focus})} />}
         </section>
+        <nav className="faculty-index" aria-label="Teaching review">
+          <button type="button" onClick={() => jumpTo('faculty-specialties')}>Compare specialties</button>
+          <button type="button" onClick={() => {
+            if (learnerOverview) return jumpTo('faculty-learner-summary');
+            setFiltersOpen(true);
+            requestAnimationFrame(() => jumpTo('faculty-learner'));
+          }}>{learnerOverview ? 'Review learner' : 'Choose a learner'}</button>
+          <button type="button" onClick={() => jumpTo('faculty-time')}>Time by case</button>
+          <button type="button" onClick={() => jumpTo('faculty-themes')}>Recurring needs</button>
+        </nav>
+        <div id="faculty-specialties" tabIndex={-1}>
+          <SpecialtyComparison rows={filteredRows} selected={scope.specialty} onChoose={specialty => {
+            updateScope({specialty});
+            jumpTo('faculty-specialties');
+          }} />
+        </div>
         <SafetyReview rows={filteredRows} onOpen={(id) => openAttempt(id, 'evidence')} />
         <section id="analytics-feedback-review" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="font-semibold text-slate-900">Feedback processing review ({reviewQueue.length})</h2>
@@ -396,9 +445,9 @@ export default function AdminAnalytics() {
           </div>
         </section>
         <DomainPerformance metrics={metrics} />
-        <Panel title="Selected learner summary" subtitle="Strengths and next practice goals taken from this learner's saved evaluations, with links to the source case and evaluation.">{learnerOverview ? <LearnerSummary overview={learnerOverview} learnerName={learnerName} onOpen={openAttempt} /> : <p className="text-sm text-slate-600">Choose a learner in the filters to see their summary.</p>}</Panel>
-        <Panel title="Completion time by case" subtitle="Compare median elapsed time and open the evidence for any timing sample."><CaseTiming metrics={metrics} onOpen={(id) => openAttempt(id, 'evidence')} /></Panel>
-        <details className="rounded-2xl border border-slate-200 bg-white p-5"><summary className="cursor-pointer font-semibold text-slate-900">Recurring themes and component evidence</summary>
+        <div id="faculty-learner-summary" tabIndex={-1}><Panel title="Selected learner summary" subtitle="Strengths and next practice goals taken from this learner's saved evaluations, with links to the source case and evaluation.">{learnerOverview ? <LearnerSummary overview={learnerOverview} learnerName={learnerName} onOpen={openAttempt} /> : <p className="text-sm text-slate-600">Choose a learner in the filters to see their summary.</p>}</Panel></div>
+        <div id="faculty-time" tabIndex={-1}><Panel title="Completion time by case" subtitle="Compare average and median time, then open an attempt to review its timeline."><CaseTiming metrics={metrics} onOpen={(id) => openAttempt(id, 'evidence')} /></Panel></div>
+        <details id="faculty-themes" tabIndex={-1} className="rounded-2xl border border-slate-200 bg-white p-5"><summary className="cursor-pointer font-semibold text-slate-900">Recurring themes and component evidence</summary>
           <p className="mt-3 rounded bg-slate-50 p-2 text-xs text-slate-700" aria-label="Theme scope">{themeScope === 'cohort'
             ? <><strong>Cohort themes</strong> for the scope shown above: {assessedThemeRows.length} assessed attempt{assessedThemeRows.length === 1 ? '' : 's'} from {themeLearners} learner{themeLearners === 1 ? '' : 's'}. Choose a learner in the filters to see that learner's themes instead.</>
             : <><strong>Selected learner themes</strong> for {learnerName}: {assessedThemeRows.length} assessed attempt{assessedThemeRows.length === 1 ? '' : 's'} in the scope shown above. Individual learner summaries have no threshold. Set Learner to “All learners” to see cohort themes.</>}</p>
@@ -413,7 +462,7 @@ export default function AdminAnalytics() {
             <Panel title="Attempts over time" subtitle="Dates use completion when recorded and otherwise assignment creation. Select a date to review the attempts.">
               <ActivityTrend points={metrics.trend} onSelectDate={openActivityDate} />
             </Panel>
-        <GroupedTable rows={filteredRows} groupBy="specialty" />
+        
         {superAdmin && <GroupedTable rows={filteredRows} groupBy="school" />}</div></details>
         <AttemptList rows={filteredRows} onOpen={openAttempt} />
       </>}
@@ -520,4 +569,42 @@ function LearnerTable({ rows, onOpen, reviewedId }: AttemptListProps & { reviewe
 function GroupedTable({ rows, groupBy }: { rows: AnalyticsRow[]; groupBy: 'school' | 'specialty' }) {
   const groups = [...computeGroupedAnalytics(rows, groupBy).entries()];
   return <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h2 className="font-semibold text-slate-900">{groupBy === 'school' ? 'School participation' : 'Specialty / cohort comparison'}</h2><p className="mt-1 text-xs text-slate-500">{groupBy === 'school' ? 'School IDs are shown only when the Super Admin explicitly selects All schools.' : 'Cases with multiple specialties contribute to each applicable group. Overall totals count each attempt once.'}</p><div className="mt-4 overflow-x-auto"><table className="w-full min-w-[600px] text-left text-sm"><thead><tr className="border-b text-xs uppercase text-slate-500"><th className="py-2">Group</th><th>Attempts</th><th>Completed</th><th>Assessed</th><th>Communication</th><th>Clinical Reasoning</th></tr></thead><tbody>{groups.map(([name, value]) => <tr key={name} className="border-b last:border-0"><td className="py-3 font-medium">{name}</td><td>{value.attempts}</td><td>{value.completed} / {value.attempts}</td><td>{value.assessed} / {value.completed}</td><td>{value.communication.length ? `${(value.communication.reduce((a, b) => a + b, 0) / value.communication.length).toFixed(2)} / 5 (${value.communication.length})` : '—'}</td><td>{value.mdm.length ? `${(value.mdm.reduce((a, b) => a + b, 0) / value.mdm.length).toFixed(2)} / 5 (${value.mdm.length})` : '—'}</td></tr>)}</tbody></table></div></section>;
+}
+
+function SpecialtyComparison({ rows, selected, onChoose }: {
+  rows: AnalyticsRow[]; selected: string; onChoose: (name: string) => void;
+}) {
+  const groups = [...computeGroupedAnalytics(rows, 'specialty')];
+  const summary = groups.filter(([name]) => selected === 'all' || name === selected).map(([name, group]) => {
+    const completed = rows.filter(row => row.status === 'completed' && analyticsSpecialtyNames(row).includes(name));
+    const times = completed.map(completionMinutesFor).filter((t): t is number => t != null);
+    const flags = completed.map(safetyFlagFor).filter(Boolean);
+    return {name, group, critical: flags.filter(f => f?.level === 'critical').length, flagged: flags.length,
+      average: times.length ? times.reduce((sum,t) => sum+t,0)/times.length : null, timed:times.length};
+  }).sort((a,b) => b.critical-a.critical || b.flagged-a.flagged || a.name.localeCompare(b.name));
+  const score = (values: number[]) => {
+    if (!values.length) return <span>—</span>;
+    const mean = values.reduce((a,b) => a+b,0)/values.length;
+    return <span className="faculty-value"><span>{mean.toFixed(2)} <small>n={values.length}</small></span>
+      <span aria-hidden="true"><i style={{width:Math.min(100, Math.max(0,mean*20))+'%'}} /></span></span>;
+  };
+  return <section className="faculty-comparison">
+    <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <h2>Specialty / cohort comparison</h2>
+      {selected !== 'all' && <button type="button" onClick={() => onChoose('all')}>All specialties</button>}
+    </div>
+    <p>Select a specialty to review its cases and feedback. Scores are out of 5. Shared cases count once in each applicable specialty.</p>
+    <div className="faculty-row faculty-labels" aria-hidden="true"><span>Specialty</span><span>Completed</span><span>Critical / all flags</span><span>Communication</span><span>Reasoning</span><span>Avg. time</span></div>
+    {summary.map(({name,group,critical,flagged,average,timed}) =>
+      <button type="button" key={name} className="faculty-row" aria-pressed={selected===name}
+        onClick={() => onChoose(selected===name ? 'all' : name)}>
+        <strong>{name}</strong>
+        <span><small>Completed</small>{group.completed} / {group.attempts}</span>
+        <span className={critical ? 'font-semibold text-amber-900':''}><small>Critical / all flags</small>{critical} / {flagged}</span>
+        <span><small>Communication</small>{score(group.communication)}</span>
+        <span><small>Reasoning</small>{score(group.mdm)}</span>
+        <span><small>Avg. time</small>{formatCompletionDuration(average)} <span className="text-xs text-slate-600">n={timed}</span></span>
+      </button>)}
+    <p>Flag counts come from saved safety assessments. Zero recorded flags does not establish a safe performance. Time includes pauses.</p>
+  </section>;
 }

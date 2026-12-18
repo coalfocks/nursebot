@@ -7,7 +7,7 @@ export function DomainPerformance({ metrics }: Props) {
   return <section className="rounded-2xl border border-blue-200 bg-white p-5 shadow-sm">
     <h2 className="text-lg font-semibold text-slate-900">Domain performance and subscores</h2>
     <p className="mt-1 text-sm text-slate-600">Averages use completed attempts with saved feedback. Each row shows its scored sample; missing values are not treated as zero.</p>
-    <div className="mt-4 grid gap-5 lg:grid-cols-2">{metrics.domainPerformance.map((domain) => <div key={domain.domain} className="rounded-xl border border-slate-200 p-4">
+    <div className="mt-4 grid gap-5 lg:grid-cols-2">{metrics.domainPerformance.map((domain) => <div key={domain.domain} className="border-t border-slate-200 py-4">
       <h3 className="flex justify-between font-semibold">{domain.domain}<span className="text-blue-700">{domain.average ?? '—'} / 5</span></h3>
       <p className="mt-1 text-xs text-slate-500">{domain.scored} scored / {domain.eligible} completed attempts</p>
       {domain.average != null && domain.average >= 0 && domain.average <= 5 && (
@@ -17,9 +17,9 @@ export function DomainPerformance({ metrics }: Props) {
           aria-valuemin={0}
           aria-valuemax={5}
           aria-valuenow={domain.average}
-          className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100"
+          className="mt-3 h-1.5 overflow-hidden bg-slate-100"
         >
-          <div aria-hidden="true" className="h-full rounded-full bg-blue-600" style={{ width: `${domain.average * 20}%` }} />
+          <div aria-hidden="true" className="h-full bg-teal-700" style={{ width: `${domain.average * 20}%` }} />
         </div>
       )}
       <table className="mt-3 w-full text-left text-sm"><thead><tr className="border-b text-xs text-slate-500"><th className="py-2">Component</th><th>Average</th><th>Scored</th></tr></thead><tbody>

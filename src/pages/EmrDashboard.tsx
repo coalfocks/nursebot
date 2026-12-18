@@ -1921,7 +1921,7 @@ export default function EmrDashboard() {
             </TabsContent>
 
             <TabsContent value="vitals">
-              <VitalSignsComponent patient={selectedPatient} assignmentId={effectiveAssignmentId} />
+              <VitalSignsComponent attemptStartedAt={noteClock} patient={selectedPatient} assignmentId={effectiveAssignmentId} />
             </TabsContent>
 
             <TabsContent value="notes">
@@ -1959,6 +1959,7 @@ export default function EmrDashboard() {
 
             <TabsContent value="orders">
               <OrdersManagement
+                attemptStartedAt={noteClock}
                 patient={selectedPatient}
                 assignmentId={effectiveAssignmentId}
                 studentView={!educatorAccess}

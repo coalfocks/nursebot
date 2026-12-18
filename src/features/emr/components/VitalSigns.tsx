@@ -1,4 +1,4 @@
-import { collectionTimeline, vitalSchedule, type VitalSchedule } from '../lib/vitalSchedule';
+import { collectionTimeline, stageMonitoring, vitalSchedule, type VitalSchedule } from '../lib/vitalSchedule';
 import { useEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
 import { Button } from './ui/Button';
@@ -52,11 +52,12 @@ import {
 } from '../lib/vitalEdit';
 
 interface VitalSignsProps {
+  attemptStartedAt?: string;
   patient: Patient;
   assignmentId?: string;
 }
 
-export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) {
+export function VitalSignsComponent({ patient, assignmentId, attemptStartedAt }: VitalSignsProps) {
   const [vitals, setVitals] = useState<VitalSigns[]>([]);
   const [isLoadingVitals, setIsLoadingVitals] = useState(true);
   // The list read failed (distinct from a confirmed read with no rows): show an error + Retry, never "No data".
@@ -118,14 +119,14 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
       try {
         const orders = await emrApi.listOrders(id, assignmentId, roomId ?? null,
           () => { if (active) unavailable(); }, () => { if (active) unavailable(); });
-        if (active) setChecks({ identity: requestIdentity, value: vitalSchedule(orders, { id, roomId, room }) });
+        if (active) setChecks({ identity: requestIdentity, value: vitalSchedule(stageMonitoring(orders, {id, roomId, room}, assignmentId, attemptStartedAt), { id, roomId, room }) });
       } catch {
         if (active) unavailable();
       }
     }
     void loadSchedule();
     return () => { active = false; };
-  }, [requestIdentity, patient.id, patient.roomId, patient.room, assignmentId]);
+  }, [requestIdentity, patient.id, patient.roomId, patient.room, assignmentId, attemptStartedAt]);
 
   // Identity change closes the Data Table editor and drops its draft/notice (never carried to another chart/account).
   useEffect(() => {

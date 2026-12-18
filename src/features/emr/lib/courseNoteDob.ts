@@ -30,3 +30,17 @@ export function courseNoteDob(text: string, patient: Header, note: Source) {
   }
   return lines.join('\n');
 }
+
+// Reader-only formatting. Never change the stored note, learner submission or audit trail.
+export function admissionNarrative(text: string, note: Source) {
+  if (note.type !== 'H&P') return text;
+  const teaching = !note.assignmentId && note.overrideScope !== 'assignment' && !/^(student|learner)\b/i.test(note.author ?? '');
+  const cleaned = text.split(/\r?\n/).map(line => {
+    const fields = line.split('|').filter(part => !/^\s*(?:DOB|date of birth|birthdate|birthday|date)\s*:?\s*(?:[A-Z]+\s+\d|\d)/i.test(part));
+    return fields.join('|').trimEnd();
+  }).join('\n').replace(/\n{3,}/g,'\n\n').trim();
+  return teaching ? cleaned
+    .replace('Subsequent deterioration and its diagnostic workup are not part of this admission baseline.', '')
+    .replace('Sustained atrial fibrillation and event-specific therapy are not present at this baseline.', '')
+    .trim() : cleaned;
+}
