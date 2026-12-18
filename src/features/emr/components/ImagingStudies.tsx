@@ -1,3 +1,4 @@
+import { contrastSubtitle } from '../lib/imagingContrast';
 import { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
 import { Button } from './ui/Button';
@@ -422,12 +423,7 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
       ) : (
         <div className="space-y-6">
           {studies.map((study) => {
-            const contrastLabel =
-              study.contrast === 'with'
-                ? 'With contrast'
-                : study.contrast === 'without'
-                ? 'Without contrast'
-                : null;
+            const contrastLabel = contrastSubtitle(study.orderName || study.studyType, study.contrast);
             return (
               <Card key={study.id}>
                 <CardHeader>

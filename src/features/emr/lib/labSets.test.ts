@@ -80,10 +80,10 @@ describe('groupBaselineLabSets', () => {
     expect(set.label).toBe('12 hours prior');
   });
 
-  it('labels a legacy set with no timing plain Baseline rather than inventing one', () => {
+  it('shows an untimed set without an invented age', () => {
     const [set] = groupBaselineLabSets([lab('l1', 'WBC')]);
     expect(set.offsetHours).toBeNull();
-    expect(set.label).toBe('Baseline');
+    expect(set.label).toBe('Prior to encounter');
   });
 
   it('treats rows without a scope as baseline (legacy rows)', () => {
@@ -149,4 +149,11 @@ describe('label-only set edits', () => {
       resultTime: '2026-11-03T10:00:00.000Z',
     });
   });
+});
+
+it('suppresses calendar stamps only on historical case rows without an order or attempt',()=>{
+  const old = lab('old','WBC',{overrideScope:'room',roomId:2,assignmentId:undefined,sourceOrderId:undefined});
+  expect(showsPerResultTiming(old)).toBe(false);
+  expect(showsPerResultTiming({...old,sourceOrderId:'order-2'})).toBe(true);
+  expect(showsPerResultTiming({...old,assignmentId:'attempt-2'})).toBe(true);
 });

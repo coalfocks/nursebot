@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useAuthStore } from '../stores/authStore';
 import { supabase } from '../lib/supabase';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Plus, Loader2, Edit, ChevronDown, ChevronUp, Trash2, Archive, RotateCcw, AlertTriangle } from 'lucide-react';
 import AdminLayout from '../components/admin/AdminLayout';
 import RoomEditor from '../components/RoomEditor';
@@ -535,6 +535,15 @@ function RoomDirectory() {
                               </div>
                             </div>
                             <div className="flex items-center gap-2">
+                              {room.patient_id && isSuperAdmin(profile) && (
+                                <Link
+                                  to={`/emr?roomId=${room.id}&tab=notes`}
+                                  aria-label={`Open chart for room ${room.room_number}`}
+                                  className="rounded-md px-2 py-1 text-sm font-medium text-blue-700 hover:bg-blue-50"
+                                >
+                                  Open chart
+                                </Link>
+                              )}
                               {canEdit ? (
                               <button
                                 onClick={() => handleEditRoom(room)}

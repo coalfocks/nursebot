@@ -3,6 +3,7 @@ import {
   STAFF_PLACEHOLDER as S,
   isLearnerChartView,
   learnerSafeAuthorLabel,
+  simulationNoteAuthor,
   redactStaffIdentity,
 } from './staffIdentityRedaction';
 import type { Profile } from '../../../lib/roles';
@@ -119,5 +120,27 @@ describe('documented limits (conservative by design)', () => {
   it('does not mask ALL-CAPS names or lowercase signature values', () => {
     expect(r('Signed by JANE DOE')).toBe('Signed by JANE DOE');
     expect(r('signed by jane doe')).toBe('signed by jane doe');
+  });
+});
+
+describe('display names for authored simulation notes', () => {
+  const note = { type: 'Progress', title: 'Overnight progress', author: 'An Author' } as const;
+  it.each(['H&P','Discharge','Progress'] as const)('labels earlier %s notes', type => {
+    expect(simulationNoteAuthor({...note,type})).toBe('Dr. Yost');
+  });
+  it('uses the nurse alias even for unsigned nursing notes', () => {
+    expect(simulationNoteAuthor({...note,type:'Nurse'})).toBe('Nurse Althea');
+  });
+  it('leaves student work and assignment notes alone', () => {
+    expect(simulationNoteAuthor({...note,author:'Student'})).toBe('Student');
+    expect(simulationNoteAuthor({...note,assignmentId:'learner'})).toBeNull();
+    expect(simulationNoteAuthor({...note,overrideScope:'assignment'})).toBeNull();
+  });
+  it.each(['Physical therapy', 'Occupational Therapy', 'RT Assessment', 'Speech Therapy', 'Lactation', 'Nutrition', 'Social Work', 'Pharmacy'])('keeps %s separate',title=>{
+    expect(simulationNoteAuthor({...note,title})).toBeNull();
+  });
+  it('requires physician attribution for a generic consult', () => {
+    expect(simulationNoteAuthor({...note,type:'Consult'})).toBeNull();
+    expect(simulationNoteAuthor({...note,type:'Consult',author:'Test Person, MD'})).toBe('Dr. Yost');
   });
 });

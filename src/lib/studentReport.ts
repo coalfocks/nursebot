@@ -13,7 +13,7 @@ type Attempt = {
   saved_number?: string | null;
   feedback_debrief: unknown; nurse_feedback?: unknown; room: { room_number: string | null } | null;
 };
-const score = (v: number | null) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 5 ? v : null;
+export const isReportScore = (v: number | null): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 5;
 function average(values: (number | null)[]) {
   const scores = values.filter((v): v is number => v != null);
   return { n: scores.length, mean: scores.length ? scores.reduce((a,b) => a+b, 0) / scores.length : null };
@@ -23,12 +23,11 @@ export function reportFor(profile: Person, rows: Attempt[]) {
   const cases = rows.map(row => {
     const done = row.status === 'completed';
     const finalized = done && row.feedback_status === 'completed';
-    const communication = done ? score(row.communication_score) : null;
-    const reasoning = done ? score(row.mdm_score) : null;
+    const communication = done && isReportScore(row.communication_score) ? row.communication_score : null;
+    const reasoning = done && isReportScore(row.mdm_score) ? row.mdm_score : null;
     const scored = communication !== null || reasoning !== null;
-    const unscored = row.technical_incomplete && !scored;
+    const unscored = finalized && row.technical_incomplete && !scored;
     const label = !done ? assignmentStatusLabel(row.status)
-      : unscored ? 'No score assigned'
       : finalized ? (scored ? 'Completed' : 'No score assigned')
       : row.feedback_status === 'failed' ? 'Feedback unavailable' : 'Feedback pending';
     const date = row.completed_at;

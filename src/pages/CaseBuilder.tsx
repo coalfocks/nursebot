@@ -1,3 +1,4 @@
+import { inferContrast } from '../features/emr/lib/imagingContrast';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { Loader2, Plus, Wand2, ClipboardCopy, CheckCircle, RefreshCw, FileText, UploadCloud } from 'lucide-react';
@@ -232,11 +233,7 @@ const deriveImagingDetails = (orderName: string) => {
   else if (normalized.includes('echo')) studyType = 'Echocardiogram';
   else if (normalized.includes('x-ray') || normalized.includes('xray')) studyType = 'X-ray';
 
-  let contrast: 'with' | 'without' | null = null;
-  if (normalized.includes('with') && normalized.includes('contrast')) contrast = 'with';
-  else if (normalized.includes('without') || normalized.includes('no contrast')) contrast = 'without';
-
-  return { studyType, contrast };
+  return { studyType, contrast: inferContrast(orderName) };
 };
 
 const isUniqueViolation = (error: unknown) =>

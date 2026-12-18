@@ -6,7 +6,7 @@ import type { LabResult } from './types';
  * lab_results (select/update/insert with eq/is/in filters).
  */
 const { db, from } = vi.hoisted(() => {
-  const db: { rows: Record<string, unknown>[]; nextId: number } = { rows: [], nextId: 1 };
+  const db: { rows: Record<string, unknown>[]; nextId: number; returnedTime?: unknown } = { rows: [], nextId: 1 };
   const from = (table: string) => {
     if (table === 'rooms') {
       const rooms = {
@@ -51,7 +51,10 @@ const { db, from } = vi.hoisted(() => {
       then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) => {
         const matched = db.rows.filter((row) => filters.every((filter) => filter(row)));
         if (updatePayload) matched.forEach((row) => Object.assign(row, updatePayload));
-        return Promise.resolve({ data: matched.map((row) => ({ ...row })), error: null }).then(resolve, reject);
+        return Promise.resolve({ data: matched.map((row) => ({
+          ...row,
+          ...(updatePayload && 'returnedTime' in db ? { baseline_relative_offset_hours: db.returnedTime } : {}),
+        })), error: null }).then(resolve, reject);
       },
     };
     return query;
@@ -134,7 +137,7 @@ describe('historical lab sets save/reopen round trip', () => {
     // Relabel the 18h set via the header text; label-only change.
     const parsed = parseBaselineOffsetInput('1 day prior');
     expect(parsed).toEqual({ ok: true, hours: 24 });
-    expect(await emrApi.updateBaselineSetRelativeOffset(PATIENT, 'set-18', parsed.ok ? parsed.hours : null)).toBe(true);
+    expect(await emrApi.updateBaselineSetRelativeOffset(PATIENT, 'set-18', parsed.ok ? parsed.hours : null, sets.find(s => s.setId === 'set-18')!.labs.map(l => l.id))).toBe(true);
 
     const reopened = await reopen('assignment-1');
     sets = groupBaselineLabSets(reopened);
@@ -173,7 +176,7 @@ describe('historical lab sets save/reopen round trip', () => {
     expect(sets).toHaveLength(1);
     expect(sets[0]).toMatchObject({ setId: null, label: '36 hours prior' });
 
-    const assigned = await emrApi.assignLegacyBaselineSet(PATIENT, legacyTime, 48);
+    const assigned = await emrApi.assignLegacyBaselineSet(PATIENT, legacyTime, 48, ['legacy-1','legacy-2']);
     expect(assigned).toEqual(expect.any(String));
 
     sets = groupBaselineLabSets(await reopen());
@@ -183,5 +186,83 @@ describe('historical lab sets save/reopen round trip', () => {
       ['legacy-1', 11, legacyTime, legacyTime, 36],
       ['legacy-2', 138, legacyTime, legacyTime, 36],
     ]);
+  });
+});
+
+it('does not confirm a set update when zero rows are returned', async()=>{
+  db.rows=[];
+  expect(await emrApi.updateBaselineSetRelativeOffset(PATIENT,'missing',12,['missing-id'])).toBe(false);
+});
+it('rejects a partial or different set receipt, even for the same patient', async()=>{
+  db.rows=[];
+  const time='2026-12-08T09:00:00.000Z';
+  await emrApi.addLabResults([authored('WBC',12,'known',12,time)],null);
+  const [saved]=await reopen();
+  expect(await emrApi.updateBaselineSetRelativeOffset(PATIENT,'known',14,[saved.id,'missing'])).toBe(false);
+  expect(await emrApi.updateBaselineSetRelativeOffset(PATIENT,'known',15,['not-this-row'])).toBe(false);
+  expect((await reopen())[0].baselineRelativeOffsetHours).toBe(12);
+  expect(await emrApi.updateBaselineSetRelativeOffset(PATIENT,'known',16,[saved.id])).toBe(true);
+});
+
+
+it.each([
+  [null, 'bad', false],
+  [null, null, true],
+  [0, '', false],
+  [0, '  ', false],
+  [0, false, false],
+  [0, 0, true],
+  [12, '12.00', true],
+  [18, '12', false],
+] as const)('checks an offset of %s against the returned time %s', async (offset, receipt, expected) => {
+  db.rows = [];
+  await emrApi.addLabResults([authored('WBC', 12, 'known', 12, '2026-12-08T09:00:00.000Z')], null);
+  const [saved] = await reopen();
+  db.returnedTime = receipt;
+  try {
+    expect(await emrApi.updateBaselineSetRelativeOffset(PATIENT, 'known', offset, [saved.id])).toBe(expected);
+  } finally {
+    delete db.returnedTime;
+  }
+});
+
+it.each([-1, 1.5, 721, Infinity, NaN])('keeps the last set time on invalid input %s', async hours => {
+  db.rows = [];
+  await emrApi.addLabResults([authored('WBC', 12, 'known', 12, '2026-12-08T09:00:00.000Z')], null);
+  const [saved] = await reopen();
+  expect(await emrApi.updateBaselineSetRelativeOffset(PATIENT, 'known', hours, [saved.id])).toBe(false);
+  expect((await reopen())[0].baselineRelativeOffsetHours).toBe(12);
+});
+
+describe('authored panels with no collection timestamp', () => {
+  const legacy = (id: string, hours: number | null, result: string | null = null) => ({
+    id, patient_id: PATIENT, override_scope: 'baseline', test_name: id, value: 1,
+    collection_time: null, result_time: result, relative_offset_hours: hours,
+  });
+  it.each([null, '2026-11-02T15:45:00Z'])('relabels only the reviewed group, result time %s', async resultTime => {
+    db.rows = [
+      legacy('a', 18, resultTime), legacy('b', 18, resultTime), legacy('c', 12, resultTime),
+      { ...legacy('order', 18, resultTime), source_order_id: 'order-1' },
+      { ...legacy('attempt', 18, resultTime), assignment_id: 'assignment-1' },
+      { ...legacy('other', 18, resultTime), patient_id: 'other-patient' },
+    ];
+    const untouched = structuredClone(db.rows.slice(2));
+    const id = await emrApi.assignLegacyBaselineSet(PATIENT, {
+      resultTime, savedHours: null, legacyHours: 18,
+    }, 10, ['a', 'b']);
+    expect(id).toBeTruthy();
+    const rows = await reopen();
+    expect(rows.filter(l => l.baselineSetId === id).map(l=>l.id).sort()).toEqual(['a','b']);
+    expect(db.rows[0]).toMatchObject({collection_time:null,result_time:resultTime,baseline_relative_offset_hours:10});
+    expect(db.rows.slice(2)).toEqual(untouched);
+  });
+
+  it('refuses an unreviewed addition to an untimed panel', async () => {
+    db.rows = [legacy('a', null), legacy('b', null)];
+    const before = structuredClone(db.rows);
+    expect(await emrApi.assignLegacyBaselineSet(PATIENT, {
+      resultTime:null, savedHours:null, legacyHours:null,
+    }, 12, ['a'])).toBeNull();
+    expect(db.rows).toEqual(before);
   });
 });

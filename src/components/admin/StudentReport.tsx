@@ -12,7 +12,7 @@ const value = (n: number | null) => n == null ? '—' : n.toFixed(2) + ' / 5';
 function Highlights({title,items}:{title:string;items:Report['strengths']}) {
   return <section><h3>{title}</h3>
     {items.length ? <ul>{items.map(({text,room,count})=><li key={text}><span>{text}</span>
-      <small>{count>1 ? count+' cases' : room}</small></li>)}</ul> : <p>No saved comments yet.</p>}
+      <small>{count>1 ? count+' attempts' : room}</small></li>)}</ul> : <p>No saved comments yet.</p>}
   </section>;
 }
 
@@ -21,7 +21,7 @@ function Sheet({ report:r, date }:{ report:Report; date:string }) {
     <header><span>Nurse Althea &nbsp; / &nbsp; Simulation report</span><span>{date}</span></header>
     <h2>{r.name}</h2>
     <dl>
-      <div><dt>Cases completed</dt><dd>{r.completed} of {r.cases.length}</dd></div>
+      <div><dt>Attempts completed</dt><dd>{r.completed} of {r.cases.length}</dd></div>
       <div><dt>Communication</dt><dd>{value(r.communication.mean)}</dd><small>{r.communication.n} scored</small></div>
       <div><dt>Clinical reasoning</dt><dd>{value(r.reasoning.mean)}</dd><small>{r.reasoning.n} scored</small></div>
     </dl>
@@ -31,13 +31,13 @@ function Sheet({ report:r, date }:{ report:Report; date:string }) {
       <Highlights title="Strengths" items={r.strengths} />
       <Highlights title="Next steps" items={r.improvements} />
     </div>
-    <h3>All classroom cases</h3>
+    <h3>Classroom cases at the current school</h3>
     <p>Each attempt appears separately. A dash marks missing data. Only scores with completed feedback count toward averages.</p>
     {r.cases.length ? <table>
       <thead><tr className="summary-repeat"><th colSpan={5}>{r.name} · Scores out of 5</th></tr><tr><th>Case</th><th>Completed</th><th>Status</th><th>Communication</th><th>Clinical reasoning</th></tr></thead>
       <tbody>{r.cases.map(c=><tr key={c.id}><th scope="row">{c.room}</th><td>{c.done ? dateLabel(c.date) : '—'}</td>
         <td>{c.label}</td><td>{c.communication ?? '—'}</td><td>{c.reasoning ?? '—'}</td></tr>)}</tbody>
-    </table> : <p>No classroom cases assigned.</p>}
+    </table> : <p>No classroom cases assigned at this school.</p>}
     <footer>Confidential student record &nbsp; · &nbsp; {r.name}</footer>
   </article>;
 }

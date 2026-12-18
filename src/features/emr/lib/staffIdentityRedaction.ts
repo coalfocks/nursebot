@@ -1,3 +1,4 @@
+import type { ClinicalNote } from './types';
 import type { Profile } from '../../../lib/roles';
 import { hasAdminAccess } from '../../../lib/roles';
 
@@ -33,6 +34,23 @@ export const learnerSafeAuthorLabel = (author: string | null | undefined): strin
   const value = (author ?? '').trim();
   if (!value) return null;
   return SYSTEM_AUTHOR_LABELS.some((pattern) => pattern.test(value)) ? value : null;
+};
+
+type DisplayNote = Pick<ClinicalNote, 'type' | 'title' | 'author' | 'assignmentId' | 'overrideScope' | 'openingNurseNote' | 'openingHistoryAndPhysical'>;
+
+// Only the rendered byline changes. Protected assignment work keeps its existing learner label.
+export const simulationNoteAuthor = (note: DisplayNote): string | null => {
+  const safe = learnerSafeAuthorLabel(note.author);
+  if (safe) return safe;
+  // Authored notes remain case history even when copied into a new attempt.
+  if (note.type === 'Nurse' && note.openingNurseNote) return 'Nurse Althea';
+  if (note.type === 'H&P' && note.openingHistoryAndPhysical) return 'Dr. Yost';
+  if (note.assignmentId || note.overrideScope === 'assignment') return safe;
+  const attribution = (note.title + ' ' + note.author).trim();
+  if (/\b(?:physical therapy|physiotherapy|occupational therapy|respiratory therapy|speech therapy|therapy note|PT|OT|RT|RRT|SLP|DPT|RD|PharmD|lactation|nutrition|dietitian|social work|case management|pharmac(?:y|ist)|midwife|CNM|NP|APRN|PA-C|student|learner)\b/i.test(attribution)) return null;
+  if (note.type === 'Nurse' || /\b(?:nursing|nurse|RN|LPN)\b/i.test(attribution)) return 'Nurse Althea';
+  if (note.type === 'Consult' && !/\b(?:physician|Dr\.?|MD|DO)\b/i.test(attribution)) return null;
+  return ['H&P', 'Progress', 'Consult', 'Discharge'].includes(note.type) ? 'Dr. Yost' : null;
 };
 
 const CREDENTIALS =

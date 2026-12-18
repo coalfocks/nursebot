@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Loader2, Users, GraduationCap, TrendingUp, Search, BookOpen } from 'lucide-react';
+import { isReportScore } from '../lib/studentReport';
 import { StudentReport } from '../components/admin/StudentReport';
 import AdminLayout from '../components/admin/AdminLayout';
 import { supabase } from '../lib/supabase';
@@ -112,7 +113,7 @@ function ScopedStudents() {
           const scores = completedAssignments
             .filter((assignment) => assignment.feedback_status === 'completed')
             .flatMap((assignment) => [assignment.communication_score, assignment.mdm_score])
-            .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+            .filter(isReportScore);
 
           const averageScore = scores.length
             ? Number((scores.reduce((sum, score) => sum + score, 0) / scores.length).toFixed(2))

@@ -1,3 +1,4 @@
+import { inferContrast } from '../lib/imagingContrast';
 import { useEffect, useRef, useState } from 'react';
 import './orderRows.css';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
@@ -220,14 +221,7 @@ export function OrdersManagement({
       studyType = 'X-ray';
     }
 
-    let contrast: ImagingStudy['contrast'] = null;
-    if (normalized.includes('with') && normalized.includes('contrast')) {
-      contrast = 'with';
-    } else if (normalized.includes('without') || normalized.includes('no contrast')) {
-      contrast = 'without';
-    }
-
-    return { studyType, contrast };
+    return { studyType, contrast: inferContrast(orderName) };
   };
 
   const createImagingStudyForOrder = async (
