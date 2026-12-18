@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Link } from 'react-router-dom';
 import type { Patient, VitalSigns } from '../features/emr/lib/types';
 
 // Overview > Edit vitals chart isolation: a late save or reload for patient A must never land on patient B's chart.
@@ -397,4 +397,47 @@ describe('Overview > Edit vitals chart isolation', () => {
     expect(field('O2 Sat').value).toBe('96');
     expect(api.correctFlowsheetVital).toHaveBeenCalledTimes(1);
   });
+});
+
+it('ignores a late A response after navigating to B for the same patient', async () => {
+  const waiting = deferred<Patient>();
+  api.listPatients.mockResolvedValue([PA]);
+  api.getPatientByRoomId.mockImplementation((roomId: number) =>
+    roomId === PA.roomId ? waiting.promise : Promise.resolve({ ...PA, roomId, room: String(roomId) }));
+  api.listVitals.mockImplementation(async (_id, _assignment, roomId) =>
+    [vital('stage', PA, roomId === PB.roomId ? 98 : 94, 80)]);
+  render(<MemoryRouter initialEntries={['/?roomId=3102']}>
+    <Link to="/?roomId=3201">Next stage</Link>
+    <EmrDashboard />
+  </MemoryRouter>);
+  await waitFor(() => expect(api.getPatientByRoomId).toHaveBeenCalledWith(3102));
+  fireEvent.click(screen.getByRole('link', { name: 'Next stage' }));
+  await waitFor(() => expect(spo2()).toBe('98%'));
+  await act(async () => waiting.resolve(PA));
+  expect(spo2()).toBe('98%');
+});
+
+it('rejects a malformed room link without opening a different stage', async () => {
+  render(<MemoryRouter initialEntries={['/?roomId=3102B']}><EmrDashboard /></MemoryRouter>);
+  await screen.findByText('Unable to open this EHR');
+  expect(api.getPatientByRoomId).not.toHaveBeenCalled();
+});
+
+it('keeps the selected shared patient stage bound to its own attempt across sidebar changes', async () => {
+  auth.profile = { id:'student',role:'student',school_id:'school' };
+  auth.user = { id:'student' };
+  const a = {...PA,room:'04A',roomId:31,assignmentId:'old'};
+  const b = {...PA,room:'04B',roomId:32,assignmentId:'current'};
+  api.listPatientsForStudent.mockResolvedValue([a,b]);
+  api.getMarAssignmentContext.mockImplementation(async (assignmentId) => ({
+    assignmentId,patientId:PA.id,schoolId:'school',roomId:assignmentId === 'old' ? 31 : 32,status:'completed',
+  }));
+  render(<MemoryRouter initialEntries={['/?roomId=32&patientId=pA']}><EmrDashboard /></MemoryRouter>);
+  await waitFor(() => expect(api.listVitals).toHaveBeenCalledWith('pA','current',32));
+  const sidebar = within(document.querySelector('.patient-sidebar') as HTMLElement);
+  expect(document.querySelectorAll('.patient-sidebar .border-primary')).toHaveLength(1);
+  fireEvent.click(sidebar.getByText('Room 04A'));
+  await waitFor(() => expect(api.listVitals).toHaveBeenCalledWith('pA','old',31));
+  expect(document.querySelectorAll('.patient-sidebar .border-primary')).toHaveLength(1);
+  expect(api.listVitals.mock.calls.every(([,id,room]) => (room === 31 && id === 'old') || (room === 32 && id === 'current'))).toBe(true);
 });

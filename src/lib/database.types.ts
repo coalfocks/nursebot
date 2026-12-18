@@ -2320,6 +2320,42 @@ export type Database = {
         Args: { p_patient_id: string; p_expected_school_id: string | null; p_confirmation: string | null }
         Returns: Json
       }
+      get_room_opening_lab_history: {
+        Args: { p_room_id: number; p_patient_id: string; p_assignment_id?: string }
+        Returns: Json | null
+      }
+      save_room_opening_lab_history: {
+        Args: { p_room_id: number; p_patient_id: string; p_sets: Json; p_expected_revision?: string }
+        Returns: Json
+      }
+      get_room_opening_nurse_note: {
+        Args: { p_room_id: number; p_patient_id: string; p_assignment_id?: string }
+        Returns: Json | null
+      }
+      save_room_opening_chart_notes: {
+        Args: { p_room_id: number; p_patient_id: string; p_title: string; p_content: string; p_expected_note_id: string | null; p_history: Json; p_nurse_note_id?: string; p_nurse_version?: number; p_duplicate_pair?: Json }
+        Returns: Json
+      }
+      save_room_opening_nurse_note: {
+        Args: { p_room_id: number; p_patient_id: string; p_title: string; p_content: string; p_expected_note_id?: string }
+        Returns: Json
+      }
+      get_room_opening_history_and_physical: {
+        Args: { p_room_id: number; p_patient_id: string; p_assignment_id?: string }
+        Returns: Json | null
+      }
+      publish_room_opening_history_and_physical: {
+        Args: {
+          p_room_id: number
+          p_patient_id: string
+          p_expected_revision?: string
+          p_title?: string
+          p_content?: string
+          p_source_note_id?: string
+          p_source_record_version?: number
+        }
+        Returns: Json
+      }
       auto_complete_assignments: { Args: never; Returns: undefined }
     }
     Enums: {
