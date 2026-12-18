@@ -21,11 +21,12 @@ export function vitalSchedule(orders: MedicalOrder[], patient: Pick<Patient, 'id
       continue;
     }
     const clause = text.slice(match.index).split(/[.;\n]/)[0];
-    if (/\b(?:transfusion|blood product)\b/i.test(text)) {
+    // A routine care order may mention a transfusion in an unrelated sentence.
+    if (/\b(?:transfusion|blood product)\b/i.test(order.orderName + ' ' + clause)) {
       extra = true;
       continue;
     }
-    if (/\b(?:as needed|prn|recheck)\b/i.test(clause)) extra = true;
+    if (/\b(?:as needed|prn|recheck|reassess)\b/i.test(clause)) extra = true;
     const timing = clause + ' ' + (order.frequency ?? '');
     const interval = /\b(?:q\.?|every)\s*(\d{1,2})\s*(h(?:ours?|rs?)?|min(?:ute)?s?)\b/i.exec(timing);
     if (interval && Number(interval[1]) > 0) {

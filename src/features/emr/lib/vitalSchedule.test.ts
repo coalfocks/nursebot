@@ -18,9 +18,16 @@ it('uses the current active order for this chart only', () => {
   expect(vitalSchedule([
     order(old, {roomId:2}), order(old, {patientId:'other'}), order(old, {deletedAt:'deleted'}),
     order(old, {status:'Discontinued'}), order(old, {category:'Medication'}),
-    order('Vital signs and neurologic checks every4hours. Glucose every 6 hours.'),
+    order('Strict intake/output and vital signs every4hours; wound care. Use separate access during transfusion.'),
     order('Vital signs before transfusion and every 15 min')
   ], patient)).toEqual({label:'q4h', hours:4, extra:true});
+});
+
+it('keeps the regular schedule alongside a separate reassessment or glucose check', () => {
+  expect(vitalSchedule([order('CIWA-Ar and vital signs every 4 hours, and reassess 1 hour after medication.')], patient))
+    .toEqual({label:'q4h', hours:4, extra:true});
+  expect(vitalSchedule([order('Vital signs and neurologic checks every4hours. Glucose every 6 hours.')], patient))
+    .toEqual({label:'q4h', hours:4, extra:false});
 });
 
 it('preserves each-shift, protocol and ambiguous schedules', () => {
