@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { collectionLabel, nextOpenOffset, priorCollectionTime, vitalSchedule } from './vitalSchedule';
+import { collectionLabel, collectionTimeline, nextOpenOffset, priorCollectionTime, vitalSchedule } from './vitalSchedule';
 import type { MedicalOrder } from './types';
 
 const patient = { id: 'p', roomId: 1 };
@@ -46,4 +46,16 @@ it('allows irregular intervals without creating calendar labels or filling skipp
   expect(collectionLabel(priorCollectionTime('1.25', anchor, true)!, time)).toBe('1h 15m later');
   expect(nextOpenOffset(4, anchor, [time, '2025-12-01T06:23:00Z'])).toBe('8');
   for (const input of ['',time,'-1','abc']) expect(priorCollectionTime(input, anchor)).toBeNull();
+});
+
+it('keeps distinct intervals in disconnected series without showing calendar gaps', () => {
+  const rows = ['2024-01-01T07:15Z','2024-01-01T11:15Z','2024-01-01T11:15Z','2025-06-01T12:00Z',
+    '2026-06-01T09:00Z','2026-06-01T11:00Z'].map((timestamp,i)=>({id:String(i),timestamp}));
+  const expected = ['Prior series 1 · start','Prior series 1 +4h · 1','Prior series 1 +4h · 2',
+    'Prior series 2 · start','2h earlier','Latest'];
+  for (const list of [rows,[...rows].reverse()]) {
+    const timeFor = collectionTimeline(list,rows[5].timestamp);
+    expect(rows.map(timeFor)).toEqual(expected);
+    expect(timeFor({id:'invalid'})).toBe('Time unavailable');
+  }
 });

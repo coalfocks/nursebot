@@ -67,3 +67,43 @@ export function nextOpenOffset(hours: number, anchor: number, times: string[]) {
   }
   return '';
 }
+
+/**
+ * Imported charts can contain several disconnected recording windows. Keep real
+ * spacing within each window without implying a continuous months-long stay.
+ * Number vitals in chronological order regardless of the current sort direction.
+ */
+export function collectionTimeline(rows: { id: string; timestamp?: string }[], anchor?: string) {
+  const result = new Map<string, string>();
+  const start = Date.parse(anchor ?? '');
+  const ordered = rows.map(row => ({ ...row, ms: Date.parse(row.timestamp ?? '') }))
+    .filter(row => Number.isFinite(row.ms))
+    .sort((a, b) => a.ms - b.ms || a.id.localeCompare(b.id));
+  let series = 0;
+  let origin = Number.NaN;
+  for (const row of ordered) {
+    const label = collectionLabel(row.timestamp, anchor);
+    if (!Number.isFinite(start) || (label !== 'Earlier series' && label !== 'Later series')) {
+      result.set(row.id, label);
+      continue;
+    }
+    if (!Number.isFinite(origin) || row.ms - origin > 31 * 86400000) {
+      series++;
+      origin = row.ms;
+    }
+    const prefix = (row.ms < start ? 'Prior' : 'Later') + ' series ' + series;
+    const elapsed = collectionLabel(row.timestamp, new Date(origin).toISOString());
+    result.set(row.id, prefix + (row.ms === origin ? ' · start' : ' +' + elapsed.replace(/ later$/, '')));
+  }
+  // Keep separate observations distinguishable even when recorded in the same second.
+  const counts = new Map<string, number>();
+  for (const label of result.values()) counts.set(label, (counts.get(label) ?? 0) + 1);
+  const sequence = new Map<string, number>();
+  for (const [id, label] of result) {
+    if ((counts.get(label) ?? 0) <= 1) continue;
+    const index = (sequence.get(label) ?? 0) + 1;
+    sequence.set(label, index);
+    result.set(id, label + ' · ' + index);
+  }
+  return (row: { id: string; timestamp?: string }) => result.get(row.id) ?? collectionLabel(row.timestamp, anchor);
+}

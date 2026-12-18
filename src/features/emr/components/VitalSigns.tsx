@@ -1,4 +1,4 @@
-import { collectionLabel, vitalSchedule, type VitalSchedule } from '../lib/vitalSchedule';
+import { collectionTimeline, vitalSchedule, type VitalSchedule } from '../lib/vitalSchedule';
 import { useEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
 import { Button } from './ui/Button';
@@ -322,6 +322,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
   };
 
   const latestVitals = selectLatestVitals(vitals, assignmentId);
+  const timeFor = collectionTimeline(vitals, latestVitals?.timestamp);
   const resolvedWeight = sharedWeight;
 
   const openVitalEditor = (vital: VitalSigns) => {
@@ -483,7 +484,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
   // Prepare data for trending charts
   const vitalTrends = vitals
     .map((vital) => ({
-      time: collectionLabel(vital.timestamp, latestVitals?.timestamp),
+      time: timeFor(vital),
       temperature: fahrenheitToCelsius(vital.temperature),
       systolic: vital.bloodPressureSystolic,
       diastolic: vital.bloodPressureDiastolic,
@@ -878,7 +879,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
                           {vital.pain == null ? '—' : vital.pain + '/10'}
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground">
-                          {collectionLabel(vital.timestamp, latestVitals?.timestamp)}
+                          {timeFor(vital)}
                         </TableCell>
                         {isAdmin && (
                           <TableCell>
@@ -902,7 +903,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
               <div>
                 <h3 className="text-lg font-semibold">Edit vital sign</h3>
                 <p className="text-xs text-muted-foreground break-all">
-                  Row {editingVital.id} · collected {collectionLabel(editingVital.timestamp, latestVitals?.timestamp)} (timestamp is preserved)
+                  Row {editingVital.id} · collected {timeFor(editingVital)} (timestamp is preserved)
                 </p>
               </div>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-3">

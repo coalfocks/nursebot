@@ -1,4 +1,4 @@
-import { collectionLabel, nextOpenOffset, priorCollectionTime, type VitalSchedule } from '../lib/vitalSchedule';
+import { collectionTimeline, nextOpenOffset, priorCollectionTime, type VitalSchedule } from '../lib/vitalSchedule';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from './ui/Button';
 import { emrApi } from '../lib/api';
@@ -158,6 +158,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
   };
 
   const latest = selectLatestFlowsheetVitals(observations, assignmentId);
+  const timeFor = collectionTimeline(observations, latest?.timestamp);
 
   // An unconfirmed save keeps its editor: no other editor may replace it until it is confirmed or explicitly cancelled.
   const hasUnconfirmed = Boolean(edit?.pending || addDraft?.pending);
@@ -487,7 +488,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
       {readback && (
         <div role="status" data-testid="flowsheet-readback" className="rounded border border-green-300 bg-green-50 p-2 text-sm">
           <strong>Saved</strong> ({readback.kind === 'correction' ? 'correction' : 'new observation'}) — collected{' '}
-          <span>{collectionLabel(readback.vital.timestamp, latest?.timestamp)}</span> · version {readback.vital.version ?? 1} · edited by{' '}
+          <span>{timeFor(readback.vital)}</span> · version {readback.vital.version ?? 1} · edited by{' '}
           {readback.vital.editedBy ?? 'unknown'}
           <div className="mt-1 text-xs">
             {FLOWSHEET_ROWS.map((row) => {
@@ -516,7 +517,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
                     data-testid="flowsheet-time-column"
                     data-collected-at={observation.timestamp}
                   >
-                    {collectionLabel(observation.timestamp, latest?.timestamp)}
+                    {timeFor(observation)}
                   </th>
                 ))}
               </tr>
@@ -573,7 +574,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
                             type="button"
                             className="w-full text-left hover:bg-yellow-50"
                             onClick={() => startEdit(observation, row.key)}
-                            aria-label={`Correct ${row.label} at ${collectionLabel(observation.timestamp, latest?.timestamp)}`}
+                            aria-label={`Correct ${row.label} at ${timeFor(observation)}`}
                           >
                             <span data-testid="cell-value">{text ?? '—'}</span>
                             {changed && (
