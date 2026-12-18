@@ -13,7 +13,7 @@ import { useAuthStore } from '../../../stores/authStore';
 import { canEditCaseContent, hasAdminAccess } from '../../../lib/roles';
 import { CaseReadOnlyNotice } from '../../../components/admin/CaseReadOnlyNotice';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
-import { firstRuntimeTime, formatStudentRelativeTime } from '../lib/studentDisplayTime';
+import { firstRuntimeTime, chartEventTime } from '../lib/studentDisplayTime';
 
 type PendingUpload = {
   id: string;
@@ -52,7 +52,7 @@ interface ImagingStudiesProps {
 
 const studyTypes = ['CT', 'MRI', 'Ultrasound', 'Echocardiogram', 'X-ray'];
 
-export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshToken, studentView = false }: ImagingStudiesProps) {
+export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshToken }: ImagingStudiesProps) {
   const { profile } = useAuthStore();
   // Imaging on the case chart (no learner attempt) is teaching content: Super Admin only, incl. for the owning
   // school. Inside an attempt the previous educator behaviour is unchanged.
@@ -112,7 +112,7 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
   const studentCaseClock = firstRuntimeTime(studies.filter((study) => (study.overrideScope ?? 'baseline') !== 'baseline').map((study) => study.orderTime ?? study.reportGeneratedAt)) ?? patient.admissionDate ?? null;
   const formatDate = (value?: string | null) => {
     if (!value) return '—';
-    return studentView ? formatStudentRelativeTime(value, studentCaseClock) : new Date(value).toLocaleString();
+    return chartEventTime(value, studentCaseClock);
   };
 
   const handleCreateStudy = async () => {

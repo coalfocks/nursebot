@@ -1,3 +1,4 @@
+import { collectionLabel, vitalSchedule, type VitalSchedule } from '../lib/vitalSchedule';
 import { useEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
 import { Button } from './ui/Button';
@@ -103,6 +104,28 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
   const requestIdentity = useRequestIdentity(
     `${accountId ?? 'anon'}:${patient.id}:${patient.roomId ?? 'none'}:${assignmentId ?? 'none'}`,
   );
+
+  const [checks, setChecks] = useState<{ identity: typeof requestIdentity; value: VitalSchedule }>();
+  const schedule = checks?.identity === requestIdentity ? checks.value : undefined;
+  useEffect(() => {
+    let active = true;
+    const id = patient.id, roomId = patient.roomId, room = patient.room;
+    const unavailable = () => {
+      active = false;
+      setChecks({ identity: requestIdentity, value: { label: 'Orders unavailable' } });
+    };
+    async function loadSchedule() {
+      try {
+        const orders = await emrApi.listOrders(id, assignmentId, roomId ?? null,
+          () => { if (active) unavailable(); }, () => { if (active) unavailable(); });
+        if (active) setChecks({ identity: requestIdentity, value: vitalSchedule(orders, { id, roomId, room }) });
+      } catch {
+        if (active) unavailable();
+      }
+    }
+    void loadSchedule();
+    return () => { active = false; };
+  }, [requestIdentity, patient.id, patient.roomId, patient.room, assignmentId]);
 
   // Identity change closes the Data Table editor and drops its draft/notice (never carried to another chart/account).
   useEffect(() => {
@@ -460,7 +483,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
   // Prepare data for trending charts
   const vitalTrends = vitals
     .map((vital) => ({
-      time: 'Run',
+      time: collectionLabel(vital.timestamp, latestVitals?.timestamp),
       temperature: fahrenheitToCelsius(vital.temperature),
       systolic: vital.bloodPressureSystolic,
       diastolic: vital.bloodPressureDiastolic,
@@ -469,8 +492,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
       oxygenSaturation: vital.oxygenSaturation,
       pain: vital.pain,
     }))
-    .reverse()
-    .map((entry, index) => ({ ...entry, time: `Run ${index + 1}` }));
+    .reverse();
 
   const getVitalStatus = (vital: string, value: number | undefined) => {
     if (!value) return 'normal';
@@ -516,13 +538,13 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
   const weightIsKnown = resolvedWeight !== 'loading' && resolvedWeight?.status === 'known';
   const weightUnavailable = resolvedWeight !== 'loading' && resolvedWeight?.status === 'unavailable';
   const weightCard = (
-    <Card>
-      <CardContent className="p-4">
-        <div className="flex items-center gap-2 mb-2">
+    <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none">
+      <CardContent className="p-3">
+        <div className="flex items-center gap-1 mb-1">
           <Activity className="h-4 w-4 text-purple-500" />
           <span className="text-sm font-medium">Weight</span>
         </div>
-        <div data-testid="vitals-weight" className={`text-2xl font-bold ${weightIsKnown ? '' : 'text-muted-foreground'}`}>
+        <div data-testid="vitals-weight" className={`text-xl font-bold ${weightIsKnown ? '' : 'text-muted-foreground'}`}>
           {resolvedWeight === 'loading' ? '…' : formatResolvedWeight(resolvedWeight)}
         </div>
         <p data-testid="vitals-weight-source" className="mt-1 text-xs text-muted-foreground">
@@ -538,10 +560,10 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
   );
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="min-w-0 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-2xl font-bold">Vital Signs</h2>
+          <h2 className="text-xl font-bold">Vital Signs</h2>
           <p className="text-muted-foreground">
             {isLoadingVitals ? 'Loading…' : vitalsLoadFailed ? 'Vitals could not be loaded' : latestVitals ? 'Latest vitals' : 'No data'}
           </p>
@@ -554,11 +576,15 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
         )}
       </div>
 
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-teal-200 bg-teal-50 px-3 py-2 text-sm text-teal-950">
+        <span className="font-semibold">Ordered vital checks</span>
+        <strong className="rounded bg-white px-2 py-1 text-teal-800">{schedule?.label ?? 'Loading…'}</strong>
+        {schedule?.extra && <span>Additional checks per order</span>}
+        <span className="ml-auto text-xs">Collection times relative to latest reading</span>
+      </div>
       {isAdmin && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-sm">Clamp AI vitals (optional)</CardTitle>
-          </CardHeader>
+        <details className="rounded-md border">
+          <summary className="cursor-pointer px-3 py-2 text-sm font-medium">Clamp AI vitals (optional)</summary>
           <CardContent className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
             {[
               { key: 'temperature', label: 'Temp (°C)' },
@@ -599,7 +625,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
               </div>
             ))}
           </CardContent>
-        </Card>
+        </details>
       )}
 
       {/* Current Vitals Overview */}
@@ -612,92 +638,92 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
         </div>
       )}
 
-      {!latestVitals && !isLoadingVitals && <div className="grid grid-cols-2 md:grid-cols-4 gap-4">{weightCard}</div>}
+      {!latestVitals && !isLoadingVitals && <div className="grid grid-cols-2 md:grid-cols-4 gap-2">{weightCard}</div>}
 
       {latestVitals && (
-        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-4">
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2 mb-2">
+        <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 8.25rem), 1fr))' }}>
+          <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none">
+            <CardContent className="p-3">
+              <div className="flex items-center gap-1 mb-1">
                 <Thermometer className="h-4 w-4 text-red-500" />
                 <span className="text-sm font-medium">Temp</span>
               </div>
               <div
-                className={`text-2xl font-bold ${getStatusColor(getVitalStatus('temperature', latestVitals.temperature))}`}
+                className={`text-xl font-bold ${getStatusColor(getVitalStatus('temperature', latestVitals.temperature))}`}
               >
-                {fahrenheitToCelsius(latestVitals.temperature)}°C
+                {latestVitals.temperature == null ? '—' : fahrenheitToCelsius(latestVitals.temperature) + '°C'}
               </div>
             </CardContent>
           </Card>
 
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2 mb-2">
+          <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none">
+            <CardContent className="p-3">
+              <div className="flex items-center gap-1 mb-1">
                 <Heart className="h-4 w-4 text-red-500" />
                 <span className="text-sm font-medium">HR</span>
               </div>
               <div
-                className={`text-2xl font-bold ${getStatusColor(getVitalStatus('heartRate', latestVitals.heartRate))}`}
+                className={`text-xl font-bold ${getStatusColor(getVitalStatus('heartRate', latestVitals.heartRate))}`}
               >
-                {latestVitals.heartRate}
+                {latestVitals.heartRate ?? '—'}
               </div>
             </CardContent>
           </Card>
 
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2 mb-2">
+          <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none">
+            <CardContent className="p-3">
+              <div className="flex items-center gap-1 mb-1">
                 <Gauge className="h-4 w-4 text-blue-500" />
                 <span className="text-sm font-medium">BP</span>
               </div>
               <div className="text-lg font-bold">
                 <span className={getStatusColor(getVitalStatus('systolic', latestVitals.bloodPressureSystolic))}>
-                  {latestVitals.bloodPressureSystolic}
+                  {latestVitals.bloodPressureSystolic ?? '—'}
                 </span>
                 /
                 <span className={getStatusColor(getVitalStatus('diastolic', latestVitals.bloodPressureDiastolic))}>
-                  {latestVitals.bloodPressureDiastolic}
+                  {latestVitals.bloodPressureDiastolic ?? '—'}
                 </span>
               </div>
             </CardContent>
           </Card>
 
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2 mb-2">
+          <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none">
+            <CardContent className="p-3">
+              <div className="flex items-center gap-1 mb-1">
                 <Activity className="h-4 w-4 text-green-500" />
                 <span className="text-sm font-medium">RR</span>
               </div>
               <div
-                className={`text-2xl font-bold ${getStatusColor(getVitalStatus('respiratoryRate', latestVitals.respiratoryRate))}`}
+                className={`text-xl font-bold ${getStatusColor(getVitalStatus('respiratoryRate', latestVitals.respiratoryRate))}`}
               >
-                {latestVitals.respiratoryRate}
+                {latestVitals.respiratoryRate ?? '—'}
               </div>
             </CardContent>
           </Card>
 
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2 mb-2">
+          <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none">
+            <CardContent className="p-3">
+              <div className="flex items-center gap-1 mb-1">
                 <Droplets className="h-4 w-4 text-blue-500" />
                 <span className="text-sm font-medium">SpO₂</span>
               </div>
               <div
-                className={`text-2xl font-bold ${getStatusColor(getVitalStatus('oxygenSaturation', latestVitals.oxygenSaturation))}`}
+                className={`text-xl font-bold ${getStatusColor(getVitalStatus('oxygenSaturation', latestVitals.oxygenSaturation))}`}
               >
-                {latestVitals.oxygenSaturation}%
+                {latestVitals.oxygenSaturation == null ? '—' : latestVitals.oxygenSaturation + '%'}
               </div>
             </CardContent>
           </Card>
 
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2 mb-2">
+          <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none">
+            <CardContent className="p-3">
+              <div className="flex items-center gap-1 mb-1">
                 <Zap className="h-4 w-4 text-yellow-500" />
                 <span className="text-sm font-medium">Pain</span>
               </div>
-              <div className={`text-2xl font-bold ${getStatusColor(getVitalStatus('pain', latestVitals.pain))}`}>
-                {latestVitals.pain}/10
+              <div className={`text-xl font-bold ${getStatusColor(getVitalStatus('pain', latestVitals.pain))}`}>
+                {latestVitals.pain == null ? '—' : latestVitals.pain + '/10'}
               </div>
             </CardContent>
           </Card>
@@ -708,14 +734,14 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
 
       {editNotice && <p className="text-sm text-green-700">{editNotice}</p>}
 
-      <Tabs defaultValue="trends" className="w-full">
-        <TabsList>
-          <TabsTrigger value="trends">Trending Charts</TabsTrigger>
-          <TabsTrigger value="table">Data Table</TabsTrigger>
+      <Tabs defaultValue="flowsheet" className="w-full">
+        <TabsList className="h-auto max-w-full flex-wrap justify-start bg-teal-50">
           <TabsTrigger value="flowsheet">Flowsheet View</TabsTrigger>
+          <TabsTrigger value="table">Data Table</TabsTrigger>
+          <TabsTrigger value="trends">Trending Charts</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="trends" className="mt-6">
+        <TabsContent value="trends" className="mt-3">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <Card>
               <CardHeader>
@@ -802,7 +828,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
           </div>
         </TabsContent>
 
-        <TabsContent value="table" className="mt-6">
+        <TabsContent value="table" className="mt-3">
           <Card>
             <CardHeader>
               <CardTitle>Vital Signs Data</CardTitle>
@@ -818,7 +844,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
                       <TableHead>RR</TableHead>
                       <TableHead>SpO₂</TableHead>
                       <TableHead>Pain</TableHead>
-                      {isAdmin && <TableHead>Timestamp</TableHead>}
+                      <TableHead>Collected</TableHead>
                       {isAdmin && <TableHead />}
                     </TableRow>
                   </TableHeader>
@@ -826,36 +852,34 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
                     {vitals.map((vital) => (
                       <TableRow key={vital.id}>
                         <TableCell className={getStatusColor(getVitalStatus('temperature', vital.temperature))}>
-                          {fahrenheitToCelsius(vital.temperature)}
+                          {fahrenheitToCelsius(vital.temperature) ?? '—'}
                         </TableCell>
                         <TableCell className={getStatusColor(getVitalStatus('heartRate', vital.heartRate))}>
-                          {vital.heartRate}
+                          {vital.heartRate ?? '—'}
                         </TableCell>
                         <TableCell>
                           <span className={getStatusColor(getVitalStatus('systolic', vital.bloodPressureSystolic))}>
-                            {vital.bloodPressureSystolic}
+                            {vital.bloodPressureSystolic ?? '—'}
                           </span>
                           /
                           <span className={getStatusColor(getVitalStatus('diastolic', vital.bloodPressureDiastolic))}>
-                            {vital.bloodPressureDiastolic}
+                            {vital.bloodPressureDiastolic ?? '—'}
                           </span>
                         </TableCell>
                         <TableCell className={getStatusColor(getVitalStatus('respiratoryRate', vital.respiratoryRate))}>
-                          {vital.respiratoryRate}
+                          {vital.respiratoryRate ?? '—'}
                         </TableCell>
                         <TableCell
                           className={getStatusColor(getVitalStatus('oxygenSaturation', vital.oxygenSaturation))}
                         >
-                          {vital.oxygenSaturation}%
+                          {vital.oxygenSaturation == null ? '—' : vital.oxygenSaturation + '%'}
                         </TableCell>
                         <TableCell className={getStatusColor(getVitalStatus('pain', vital.pain))}>
-                          {vital.pain}/10
+                          {vital.pain == null ? '—' : vital.pain + '/10'}
                         </TableCell>
-                        {isAdmin && (
-                          <TableCell className="text-xs text-muted-foreground">
-                            {vital.timestamp ? new Date(vital.timestamp).toLocaleString() : '—'}
-                          </TableCell>
-                        )}
+                        <TableCell className="text-xs text-muted-foreground">
+                          {collectionLabel(vital.timestamp, latestVitals?.timestamp)}
+                        </TableCell>
                         {isAdmin && (
                           <TableCell>
                             <Button variant="outline" className="h-7 px-2 text-xs" onClick={() => openVitalEditor(vital)}>
@@ -878,7 +902,7 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
               <div>
                 <h3 className="text-lg font-semibold">Edit vital sign</h3>
                 <p className="text-xs text-muted-foreground break-all">
-                  Row {editingVital.id} · collected {new Date(editingVital.timestamp).toLocaleString()} (timestamp is preserved)
+                  Row {editingVital.id} · collected {collectionLabel(editingVital.timestamp, latestVitals?.timestamp)} (timestamp is preserved)
                 </p>
               </div>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
@@ -926,15 +950,13 @@ export function VitalSignsComponent({ patient, assignmentId }: VitalSignsProps) 
           </div>
         )}
 
-        <TabsContent value="flowsheet" className="mt-6">
-          <Card>
-            <CardHeader>
-              <CardTitle>Flowsheet View</CardTitle>
-            </CardHeader>
-            <CardContent>
+        <TabsContent value="flowsheet" className="mt-3">
+          <Card className="min-w-0 rounded-md py-0">
+            <CardContent className="p-3">
               <VitalsFlowsheet
                 patient={patient}
                 assignmentId={assignmentId}
+                schedule={schedule}
                 canEdit={isAdmin}
                 accountId={accountId}
                 onSaved={() => void reloadVitals()}

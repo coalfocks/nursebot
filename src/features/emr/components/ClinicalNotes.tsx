@@ -1,3 +1,4 @@
+import { hasCalendarDate } from '../lib/studentDisplayTime';
 import { courseNoteDob } from '../lib/courseNoteDob';
 import { ChartHistoryEditor } from './ChartHistoryEditor';
 import { duplicateAssessment, samePair, authoredNursing, chartHeading, chartCategory, orderChartRows, parseHistory, validHistory, type ChartEntry } from '../lib/chartHistory';
@@ -35,7 +36,7 @@ export function ClinicalNotes(props: ClinicalNotesProps) {
 }
 
 function VisitNotes({ patient, assignmentId, forceBaseline, isObgynRoom = false, roomDeliveryNote }: ClinicalNotesProps) {
-  const [size, setSize] = useState(18);
+  const [size, setSize] = useState(14);
   const [notes, setNotes] = useState<ClinicalNote[]>([]);
   const [isLoadingNotes, setIsLoadingNotes] = useState(true);
   const { profile } = useAuthStore();
@@ -361,11 +362,11 @@ function VisitNotes({ patient, assignmentId, forceBaseline, isObgynRoom = false,
     else if (item.historicalEntry) {
       const entry = item.historicalEntry;
       byline = [entry.discipline === 'Nursing' ? 'Nurse Althea' : entry.discipline,
-        ...(entry.planned ? ['Plan only'] : []), displayText(chartHeading(entry.phase))].filter(Boolean).join(' · ');
+        ...(entry.planned ? ['Plan only'] : []), hasCalendarDate(entry.phase) ? 'Chart history' : displayText(chartHeading(entry.phase))].filter(Boolean).join(' · ');
     } else byline = simulationNoteAuthor(item) ?? '';
     const title = item.type !== 'Delivery' && authoredNursing(item)
       ? chartHeading(item.title) || 'Nurse Note' : item.title;
-    return { byline, title: displayText(title) };
+    return { byline, title: hasCalendarDate(title) ? item.type + ' note' : displayText(title) };
   };
 
   const isDeliveryNote = (note: ClinicalNote) =>
@@ -493,7 +494,7 @@ function VisitNotes({ patient, assignmentId, forceBaseline, isObgynRoom = false,
   return (
     <div className="min-w-0 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-2xl font-bold">Clinical Notes</h2>
+        <h2 className="text-xl font-semibold text-teal-900">Clinical Notes</h2>
         <div className="flex flex-wrap items-center gap-2">
           {canPublishOpeningHp && (
             <Button variant="outline" disabled={isLoadingNotes || notesIncomplete || showGenerator || editingOpeningHp || Boolean(openingNoteDraft)}
@@ -597,7 +598,7 @@ function VisitNotes({ patient, assignmentId, forceBaseline, isObgynRoom = false,
                       }}>
                       <option value="">Select the assessment</option>
                       {sources.filter(n => !opening?.nurseSource || n.id === opening.nurseSource.id).map(n =>
-                        <option key={n.id} value={n.id}>{n.title} · {n.timestamp || n.content.slice(0,60)}</option>)}
+                        <option key={n.id} value={n.id}>{present(n).title} · v{n.recordVersion ?? 1} · {n.id.slice(-6)}</option>)}
                     </select>
                   </label>
                   {source ? <p className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words">{source.content}</p>
@@ -682,10 +683,10 @@ function VisitNotes({ patient, assignmentId, forceBaseline, isObgynRoom = false,
       )}
 
       <Tabs key={String(Boolean(handoffs.length))} defaultValue="all" className="w-full min-w-0">
-        <TabsList aria-label="Filter notes" className="h-auto max-w-full flex-wrap justify-start gap-1">
+        <TabsList aria-label="Filter notes" className="h-auto w-full flex-wrap justify-start gap-1 rounded border border-teal-100 bg-teal-50">
           {groups.map(({ type, label, items }) => (
             <TabsTrigger key={type} value={type} disabled={!!editingNoteId}
-              className="h-auto min-h-10 flex-none px-3 data-[state=active]:bg-sky-900 data-[state=active]:text-white">
+              className="h-auto min-h-8 flex-none px-3 data-[state=active]:bg-teal-800 data-[state=active]:text-white">
               {label} ({isLoadingNotes || notesIncomplete ? '…' : items.length})
             </TabsTrigger>
           ))}

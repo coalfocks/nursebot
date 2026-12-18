@@ -45,7 +45,7 @@ const rowsFor = (patientId: string) => (patientId === 'pA' ? A_ROWS : B_ROWS);
 const hrValues = () => within(screen.getByTestId('flowsheet-row-heartRate')).getAllByTestId('cell-value').map((c) => c.textContent);
 const openAddAndFill = () => {
   fireEvent.click(screen.getByTestId('flowsheet-add-observation'));
-  fireEvent.change(screen.getByLabelText('Collection time'), { target: { value: '2026-12-12T11:00:00Z' } });
+  fireEvent.change(screen.getByLabelText('Collection time'), { target: { value: '1' } });
   fireEvent.change(screen.getByLabelText('New Heart rate'), { target: { value: '120' } });
 };
 

@@ -1387,8 +1387,8 @@ export default function EmrDashboard() {
                       {!learnerChartView && (
                         <div className="flex justify-between" data-testid="overview-vitals-collected">
                           <span className="text-sm text-muted-foreground">Collected</span>
-                          <span className="text-sm font-medium" title={overviewVitals?.timestamp ?? undefined}>
-                            {overviewVitals?.timestamp ? new Date(overviewVitals.timestamp).toLocaleString() : '—'}
+                          <span className="text-sm font-medium">
+                            {overviewVitals?.timestamp ? 'Latest reading' : '—'}
                           </span>
                         </div>
                       )}
@@ -1685,14 +1685,6 @@ export default function EmrDashboard() {
                             placeholder="Baseline set ID (e.g. admission-day-1)"
                             value={baselineLabSetId}
                             onChange={(e) => setBaselineLabSetId(e.target.value)}
-                          />
-                          <input
-                            disabled={isSavingSandboxLab}
-                            type="datetime-local"
-                            className="rounded-md border border-border px-3 py-2 text-sm"
-                            aria-label="Baseline result time"
-                            value={baselineLabTimestamp}
-                            onChange={(e) => setBaselineLabTimestamp(e.target.value)}
                           />
                           <select
                             disabled={isSavingSandboxLab}

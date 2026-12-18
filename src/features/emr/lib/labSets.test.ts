@@ -1,3 +1,5 @@
+import { formatBaselineSetLabel } from './labSets';
+import { chartEventTime } from './studentDisplayTime';
 import { describe, expect, it } from 'vitest';
 import type { LabResult } from './types';
 import {
@@ -156,4 +158,12 @@ it('suppresses calendar stamps only on historical case rows without an order or 
   expect(showsPerResultTiming(old)).toBe(false);
   expect(showsPerResultTiming({...old,sourceOrderId:'order-2'})).toBe(true);
   expect(showsPerResultTiming({...old,assignmentId:'attempt-2'})).toBe(true);
+});
+
+it('keeps authored intervals and hides legacy calendar headings', () => {
+  expect(formatBaselineSetLabel(null, 'Baseline · 2026-02-01T01:12:00Z')).toBe('Prior to encounter');
+  expect(formatBaselineSetLabel(null, '11/20/2025')).toBe('Prior to encounter');
+  expect(formatBaselineSetLabel(12, 'Oct 10, 2026')).toBe('12 hours prior');
+  expect(formatBaselineSetLabel(null, 'Hospital day 2')).toBe('Hospital day 2');
+  expect(chartEventTime('2026-02-02T00:12:00Z', '2026-02-01T23:45:00Z', 'First sample')).toBe('First sample +27m');
 });

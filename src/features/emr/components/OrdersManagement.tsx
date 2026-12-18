@@ -19,7 +19,7 @@ import { readSupabaseErrorDiagnostic } from '../../../lib/supabaseErrorDiagnosti
 import { assessPersistedLabPanel, shouldGenerateLabForOrder, validateCompleteLabPanel } from '../lib/labGeneration';
 import { ORDERS_LOAD_TIMEOUT_MS, type OrdersLoadState } from '../lib/ordersLoad';
 import { LAB_GENERATION_TIMEOUT_MS, LAB_RESULT_LOOKUP_TIMEOUT_MS, canRetryLabGeneration, isStaleLabGeneration, withTimeout } from '../lib/labGenerationRecovery';
-import { firstRuntimeTime, formatStudentRelativeTime } from '../lib/studentDisplayTime';
+import { firstRuntimeTime, chartEventTime } from '../lib/studentDisplayTime';
 import { ORDER_READ_ONLY_MESSAGES, ORDER_WRITE_REFUSED, checkOrderWriteTarget, useOrderWriteGate } from '../lib/orderAccess';
 import type { OrderWriteAccess, OrderWriteToken } from '../lib/orderAccess';
 import { CaseReadOnlyNotice } from '../../../components/admin/CaseReadOnlyNotice';
@@ -1068,8 +1068,8 @@ export function OrdersManagement({
                           {order.frequency && <div>Frequency: {order.frequency}</div>}
                           {order.route && <div>Route: {order.route}</div>}
                           {order.instructions && <div className="whitespace-pre-wrap">Notes: {order.instructions}</div>}
-                          <div>Ordered: {studentView ? formatStudentRelativeTime(order.orderTime, studentCaseClock) : (order.orderTime ? new Date(order.orderTime).toLocaleString() : 'Not recorded')}</div>
-                          {order.scheduledTime && <div>Scheduled: {studentView ? formatStudentRelativeTime(order.scheduledTime, studentCaseClock) : new Date(order.scheduledTime).toLocaleString()}</div>}
+                          <div>Ordered: {chartEventTime(order.orderTime, studentCaseClock)}</div>
+                          {order.scheduledTime && <div>Scheduled: {chartEventTime(order.scheduledTime, studentCaseClock)}</div>}
                           {(canRetryLabGeneration(order, Date.now()) || labLookupFailedOrderIds.has(order.id) || labStatusUnconfirmedOrderIds.has(order.id)) && canWriteOrder(order) && (
                             <div className="flex flex-wrap items-center gap-2 text-red-600" title={order.labGenerationError ?? undefined}>
                               <span>{labStatusUnconfirmedOrderIds.has(order.id)

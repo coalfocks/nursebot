@@ -129,7 +129,7 @@ describe('Learner/sandbox Overview: staff identity and Recent Vitals', () => {
   it.each(['super_admin', 'school_admin'])('%s: delivery in Notes is masked and the Collected row is intact', async (role) => {
     await renderAs(role);
     expect(screen.getByTestId('overview-vitals-collected')).toHaveTextContent('Collected');
-    expect(screen.getByTestId('overview-vitals-collected')).toHaveTextContent(new Date(reading.timestamp).toLocaleString());
+    expect(screen.getByTestId('overview-vitals-collected')).toHaveTextContent('Latest reading');
     const delivered = await readDelivery();
     expect(delivered).toContain(DELIVERY_NOTE.split('\n')[0]);
     for (const name of STAFF) expect(delivered).not.toContain(name);

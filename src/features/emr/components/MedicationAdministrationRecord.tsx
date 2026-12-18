@@ -1,3 +1,4 @@
+import { chartEventTime, firstRuntimeTime } from '../lib/studentDisplayTime';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
 import { Button } from './ui/Button';
@@ -644,9 +645,10 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
     return result;
   }, [events]);
 
+  const firstAdministration = firstRuntimeTime(events.filter(event => event.relativeOffsetHours == null).map(event => event.administeredAt));
   const eventTimeLabel = (event: MarAdministrationEvent) => event.relativeOffsetHours != null
     ? (event.relativeOffsetHours <= 0 ? 'During encounter' : `${event.relativeOffsetHours}h prior`)
-    : event.administeredAt ? (adminContext ? new Date(event.administeredAt).toLocaleString() : 'During encounter') : '—';
+    : event.administeredAt ? (adminContext ? chartEventTime(event.administeredAt, firstAdministration, 'First administration') : 'During encounter') : '—';
 
   const lastGivenLabel = (event: MarAdministrationEvent, order?: MedicalOrder) => {
     const key = `${order?.id ?? event.orderId ?? 'manual'}:${order?.orderName ?? event.medicationName}`;

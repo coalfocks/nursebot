@@ -13,6 +13,7 @@ interface PatientSidebarProps {
 }
 
 export function PatientSidebar({ selectedPatient, onPatientSelect, patients }: PatientSidebarProps) {
+  const [expanded, setExpanded] = useState(!selectedPatient);
   const [searchTerm, setSearchTerm] = useState('');
 
   const filteredPatients = patients.filter(
@@ -26,7 +27,11 @@ export function PatientSidebar({ selectedPatient, onPatientSelect, patients }: P
   );
 
   return (
-    <div className="patient-sidebar p-4 flex flex-col h-full">
+    <div className="patient-sidebar p-4 flex flex-col h-full" data-open={expanded}>
+      <button type="button" className="patient-toggle" aria-expanded={expanded}
+        onClick={() => setExpanded(open => !open)}>
+        {expanded ? '‹ Close list' : 'Patients ›'}
+      </button>
       <div className="mb-4">
         <h2 className="text-lg font-semibold text-foreground mb-3">Patient List</h2>
         <div className="relative">
@@ -51,7 +56,15 @@ export function PatientSidebar({ selectedPatient, onPatientSelect, patients }: P
             className={`p-3 cursor-pointer transition-colors hover:bg-accent ${
               selectedPatient?.id === patient.id && (!patient.assignmentId || (selectedPatient.roomId === patient.roomId && selectedPatient.assignmentId === patient.assignmentId)) ? 'bg-accent border-primary' : ''
             }`}
-            onClick={() => onPatientSelect(patient)}
+            role="button" tabIndex={0}
+            onKeyDown={event => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onPatientSelect(patient);
+                setExpanded(false);
+              }
+            }}
+            onClick={() => { onPatientSelect(patient); setExpanded(false); }}
           >
             <div className="flex items-start justify-between mb-2">
               <div className="flex items-center gap-2">

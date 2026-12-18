@@ -1,5 +1,5 @@
 import type { LabResult } from './types';
-import { formatPriorOffsetHours } from './studentDisplayTime';
+import { formatPriorOffsetHours, hasCalendarDate } from './studentDisplayTime';
 
 /**
  * Historical (authored baseline) lab sets.
@@ -79,7 +79,7 @@ export const effectiveBaselineOffset = (labs: Array<Pick<LabResult, 'baselineRel
 
 /** Set timing label: the authored offset when known, otherwise the case label or a neutral prior interval. */
 export const formatBaselineSetLabel = (hours: number | null | undefined, timeLabel?: string) =>
-  isKnownOffset(hours) ? formatPriorOffsetHours(hours) : (timeLabel?.trim() && timeLabel.trim().toLowerCase() !== 'baseline' ? timeLabel.trim() : UNTIMED_BASELINE_LABEL);
+  isKnownOffset(hours) ? formatPriorOffsetHours(hours) : (timeLabel?.trim() && !hasCalendarDate(timeLabel) && timeLabel.trim().toLowerCase() !== 'baseline' ? timeLabel.trim() : UNTIMED_BASELINE_LABEL);
 
 export type BaselineLabSet = {
   setKey: string;

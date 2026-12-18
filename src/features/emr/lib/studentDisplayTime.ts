@@ -28,3 +28,23 @@ export const formatPriorOffsetHours = (hours?: number | null) => {
   }
   return `${rounded} hour${rounded === 1 ? '' : 's'} prior`;
 };
+
+// Preserve minute-level gaps for collected/resulted pairs. A timestamp from an unrelated
+// authoring year must not become months of simulated hospital time.
+export const chartEventTime = (value?: string | null, anchor?: string | null, reference = 'Encounter') => {
+  if (!value) return 'Not recorded';
+  const diff = Date.parse(value) - Date.parse(anchor ?? '');
+  if (!Number.isFinite(diff)) return 'Time unavailable';
+  if (Math.abs(diff) > 31 * 24 * HOUR_MS) return 'Chart history';
+  const minutes = Math.round(Math.abs(diff) / 60_000);
+  if (!minutes) return reference;
+  const interval = [Math.floor(minutes / 60) && Math.floor(minutes / 60) + 'h',
+    minutes % 60 && minutes % 60 + 'm'].filter(Boolean).join(' ');
+  return diff < 0 ? interval + ' prior' : reference + ' +' + interval;
+};
+
+// A legacy heading can contain an authoring timestamp. Preserve encounter labels,
+// narrative and dates of birth. Never use a formatted heading for persistence.
+export const hasCalendarDate = (value: string) =>
+  /\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})(?=\b|T\d)/.test(value) ||
+  /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+\d{4}\b/i.test(value);

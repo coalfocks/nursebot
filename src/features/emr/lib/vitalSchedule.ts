@@ -1,0 +1,68 @@
+import type { MedicalOrder, Patient } from './types';
+
+export interface VitalSchedule { label: string; hours?: number; extra?: boolean }
+
+// Read the explicit order only. Never derive a clinical order from the spacing of past observations.
+export function vitalSchedule(orders: MedicalOrder[], patient: Pick<Patient, 'id' | 'roomId' | 'room'>): VitalSchedule {
+  const checks = new Map<string, number | undefined>();
+  let extra = false;
+  let conflict = false;
+  const stage = patient.room?.replace(/\s/g, '').toUpperCase();
+  for (const order of orders) {
+    if (order.status !== 'Active' || order.deletedAt || order.patientId !== patient.id ||
+      (order.roomId != null && order.roomId !== patient.roomId) ||
+      !['General', 'Nursing'].includes(order.category)) continue;
+    const text = [order.orderName, order.instructions].filter(Boolean).join(' ');
+    const match = /\b(?:vital\s*signs?|vitals|VS)\b/i.exec(text);
+    if (!match) continue;
+    if ((stage === 'L&D04A' && /postpartum/i.test(text)) ||
+        (stage === 'L&D05C' && /labor induction/i.test(text))) {
+      conflict = true;
+      continue;
+    }
+    const clause = text.slice(match.index).split(/[.;\n]/)[0];
+    if (/\b(?:transfusion|blood product)\b/i.test(text)) {
+      extra = true;
+      continue;
+    }
+    if (/\b(?:as needed|prn|recheck)\b/i.test(clause)) extra = true;
+    const timing = clause + ' ' + (order.frequency ?? '');
+    const interval = /\b(?:q\.?|every)\s*(\d{1,2})\s*(h(?:ours?|rs?)?|min(?:ute)?s?)\b/i.exec(timing);
+    if (interval && Number(interval[1]) > 0) {
+      const unit = /^h/i.test(interval[2]) ? 'h' : 'min';
+      const hours = unit === 'h' ? Number(interval[1]) : undefined;
+      checks.set((/at least/i.test(clause) ? 'At least ' : '') + 'q' + interval[1] + unit, hours);
+    } else if (/(?:each|every|per|q)\s*shift/i.test(timing)) checks.set('Each shift', undefined);
+    else if (/protocol/i.test(timing)) checks.set('Per protocol', undefined);
+    else if (/\bdaily\b/i.test(timing)) checks.set('Daily', 24);
+  }
+  if (conflict || checks.size > 1) return { label: 'Review active orders' };
+  const [label, hours] = [...checks][0] ?? ['No fixed interval documented', undefined];
+  return { label, hours, extra };
+}
+
+export function collectionLabel(value?: string, anchor?: string) {
+  const seconds = Math.round((Date.parse(anchor ?? '') - Date.parse(value ?? '')) / 1000);
+  if (!Number.isFinite(seconds)) return 'Time unavailable';
+  if (!seconds) return 'Latest';
+  if (Math.abs(seconds) > 31 * 86400) return seconds > 0 ? 'Earlier series' : 'Later series';
+  const n = Math.abs(seconds);
+  const elapsed = [Math.floor(n / 3600) && Math.floor(n / 3600) + 'h',
+    Math.floor(n / 60) % 60 && Math.floor(n / 60) % 60 + 'm',
+    n < 60 && n + 's'].filter(Boolean).join(' ');
+  return elapsed + (seconds > 0 ? ' earlier' : ' later');
+}
+
+export function priorCollectionTime(offset: string, anchor: number, later = false) {
+  if (!/^\d{1,3}(?:\.\d{1,3})?$/.test(offset.trim()) || !Number.isFinite(anchor)) return null;
+  return new Date(anchor + (later ? 1 : -1) * Math.round(Number(offset) * 3600000)).toISOString();
+}
+
+export function nextOpenOffset(hours: number, anchor: number, times: string[]) {
+  if (!Number.isFinite(hours) || hours <= 0) return '';
+  const used = new Set(times.map(time => Date.parse(time)));
+  for (let offset = hours; offset <= 999; offset += hours) {
+    if (!used.has(anchor - offset * 3600000)) return String(offset);
+  }
+  return '';
+}
