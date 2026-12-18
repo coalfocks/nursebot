@@ -1,3 +1,4 @@
+import { courseAge } from '../../../lib/coursePatient';
 import { useState } from 'react';
 import { Button } from './ui/Button';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
@@ -41,7 +42,8 @@ export function AINotesGenerator({ patient, onNoteGenerated }: AINotesGeneratorP
               caseDescription,
               patientInfo: {
                 name: `${patient.firstName} ${patient.lastName}`,
-                age: new Date().getFullYear() - new Date(patient.dateOfBirth).getFullYear(),
+                age: courseAge(patient),
+                ageMonths: patient.courseProfile?.months,
                 gender: patient.gender,
                 chiefComplaint,
                 allergies: patient.allergies,

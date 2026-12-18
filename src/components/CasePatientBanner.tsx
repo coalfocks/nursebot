@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import type { Patient } from '../features/emr/lib/types';
-import { ageFromDateOfBirth } from '../lib/patientAge';
+import { displayAge } from '../lib/coursePatient';
 import { codeStatusDisplay } from '../features/emr/lib/codeStatus';
 import { formatResolvedWeight, resolvePatientWeight, weightLabel, type ResolvedWeight } from '../features/emr/lib/patientWeight';
 
@@ -62,8 +62,8 @@ function Fact({
  * once the patient is linked; missing values use an explicit placeholder ("Not documented" / "Not recorded").
  */
 export function CasePatientBanner({ roomNumber, statusBadge, caseContext, patient, weight, onRetryWeight, onBack, compact = false }: CasePatientBannerProps) {
-  const age = ageFromDateOfBirth(patient?.dateOfBirth);
-  const ageSex = [age !== null ? `${age}y` : null, patient?.gender ?? null].filter(Boolean).join(' ');
+  const age = displayAge(patient, 'y');
+  const ageSex = [age, patient?.gender ?? null].filter(Boolean).join(' ');
   const allergies = patient?.allergies?.filter((item) => item.trim()) ?? [];
   const code = codeStatusDisplay(patient?.codeStatus);
   const weightLoading = weight === 'loading';

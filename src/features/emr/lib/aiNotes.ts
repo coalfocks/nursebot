@@ -6,7 +6,8 @@ export interface NoteGenerationRequest {
   caseDescription: string;
   patientInfo: {
     name: string;
-    age: number;
+    age: number | null;
+    ageMonths?: number;
     gender: string;
     chiefComplaint?: string;
     allergies?: string[];
@@ -30,7 +31,9 @@ const buildContext = (request: NoteGenerationRequest): NoteBuilderContext => {
   const allergies = patientInfo.allergies?.length ? patientInfo.allergies.join(', ') : 'NKDA';
   const meds = patientInfo.medications?.length ? patientInfo.medications.join(', ') : 'Refer to MAR';
   const chiefComplaint = patientInfo.chiefComplaint ?? 'Refer to triage notes for details.';
-  const demographic = `${patientInfo.age}-year-old ${patientInfo.gender.toLowerCase()}`;
+  const age = patientInfo.ageMonths ? patientInfo.ageMonths + '-month-old '
+    : patientInfo.age == null ? '' : patientInfo.age + '-year-old ';
+  const demographic = age + patientInfo.gender.toLowerCase();
 
   return {
     caseDescription,

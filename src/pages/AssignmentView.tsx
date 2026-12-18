@@ -1,3 +1,4 @@
+import { atCaseStart } from '../lib/coursePatient';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Navigate, useParams, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../stores/authStore';
@@ -59,7 +60,8 @@ function AttemptView({ assignmentId, ownerId }: { assignmentId: string; ownerId:
   }, [reviewedRoom]);
   const [consultantOpen, setConsultantOpen] = useState(false);
   const [retryingFeedback, setRetryingFeedback] = useState(false);
-  const [casePatient, setCasePatient] = useState<Patient | null>(null);
+  const [loadedPatient, setCasePatient] = useState<Patient | null>(null);
+  const casePatient = atCaseStart(loadedPatient, assignment?.case_started_at, assignment?.created_at);
   const compactViewport = isCompactViewport(useVisualViewportHeight());
   // AttemptView remounts on either account or attempt change. Match the Vitals scope.
   const { weight: casePatientWeight, retry: retryCasePatientWeight } = useResolvedPatientWeight(

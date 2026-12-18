@@ -1,3 +1,5 @@
+import { currentCoursePatient, readProfile } from '../lib/coursePatient';
+import { CourseCharts } from '../components/admin/CourseCharts';
 import { isPlausibleWeightKg } from '../features/emr/lib/patientWeight';
 import { resolveNewPatientCodeStatus } from '../features/emr/lib/codeStatus';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -53,6 +55,7 @@ export default function AdminPatients() {
 function ScopedPatients() {
   const { profile, activeSchoolId } = useAuthStore();
   const scopedSchoolId = isSuperAdmin(profile) ? activeSchoolId : profile?.school_id ?? null;
+  const [birthdays, setBirthdays] = useState(new Map<string,string>());
   const [patients, setPatients] = useState<AdminPatientRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string>('');
@@ -106,6 +109,25 @@ function ScopedPatients() {
       const rows = await fetchAdminPatients(scopedSchoolId);
       if (!sequencer.current.isCurrent(token)) return;
       setPatients(rows);
+      setBirthdays(new Map());
+      // Only fetch the profile for already-authorized directory rows. Keep the stored date out of unrelated edits.
+      void (async () => {
+        const dates = new Map<string,string>();
+        for (let i = 0; i < rows.length; i += 100) {
+          if (!sequencer.current.isCurrent(token)) return;
+          const ids = rows.slice(i,i+100).filter(p => p.teaching_chart && p.date_of_birth).map(p => p.id);
+          if (!ids.length) continue;
+          const { data, error } = await supabase.from('patients').select('id,date_of_birth,course_profile').in('id',ids);
+          if (error || !data) return;
+          for (const raw of data as unknown as {id:string; date_of_birth:string; course_profile:unknown}[]) {
+            const courseProfile = readProfile(raw.course_profile);
+            if (courseProfile && ids.includes(raw.id)) {
+              dates.set(raw.id, currentCoursePatient({dateOfBirth:raw.date_of_birth,courseProfile}).dateOfBirth);
+            }
+          }
+        }
+        if (sequencer.current.isCurrent(token)) setBirthdays(dates);
+      })().catch(() => { /* Older servers provide only the stored date. */ });
       // Mark charts linked by rooms the list cannot show (archived, QA, other schools). Label only:
       // the database guard (20261215030000) enforces read-only regardless.
       void fetchTeachingChartIds(rows.map((r) => r.id)).then((linked) => {
@@ -298,6 +320,8 @@ function ScopedPatients() {
           )}
         </div>
 
+        {isSuperAdmin(profile) && !editingId && !isSaving && !deleting && !loading && !loadError &&
+          <CourseCharts refresh={fetchPatients} />}
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-[22rem_minmax(0,1fr)]">
           <form onChange={() => setNotice('')} onSubmit={handleSubmit} className="self-start bg-white shadow rounded-lg p-5 space-y-4">
             <fieldset disabled={isSaving || !!deleting || (!editingId && !schoolIdForCreate)} className="min-w-0 space-y-4">
@@ -354,7 +378,8 @@ function ScopedPatients() {
                   <input id="chart-dob"
                     type="date"
                     className="mt-1 min-w-0 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-blue-500"
-                    value={form.dob}
+                    readOnly={!!editingId && birthdays.has(editingId)}
+                    value={(editingId && birthdays.get(editingId)) || form.dob}
                     onChange={(e) => setForm((prev) => ({ ...prev, dob: e.target.value }))}
                     required
                   />
@@ -506,7 +531,8 @@ function ScopedPatients() {
                           </td>
                           <td className="px-3 py-2 text-slate-600">{p.mrn}</td>
                           <td className="px-3 py-2 text-slate-600">
-                            {formatCalendarDate(p.date_of_birth)}
+                            {formatCalendarDate(birthdays.get(p.id) ?? p.date_of_birth)}
+                            {birthdays.has(p.id) && <span className="block text-xs text-teal-800">Automatic</span>}
                           </td>
                           <td className="px-3 py-2 text-slate-600">{rooms.length ? rooms.join(', ') : '—'}</td>
                           <td className="max-w-36 break-words px-3 py-2 text-slate-600">

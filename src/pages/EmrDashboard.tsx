@@ -70,7 +70,7 @@ import { resolveEmrTab } from '../features/emr/lib/emrTabs';
 import { datetimeLocalToUtc } from '../features/emr/lib/labDisplayTime';
 import { normalizeTemperatureC } from '../features/emr/lib/temperature';
 import { formatCalendarDate } from '../lib/adminPatients';
-import { ageFromDateOfBirth } from '../lib/patientAge';
+import { atCaseStart, displayAge } from '../lib/coursePatient';
 import { LEARNER_PATIENT_BANNER_CLASS } from '../features/emr/learnerPatientBanner';
 
 type OverviewVitalsEditor = {
@@ -302,7 +302,7 @@ export default function EmrDashboard() {
     [setBaselineEditFormDraft],
   );
   const [roomMeta, setRoomMeta] = useEpochState<RoomMeta | null>(chartDraftRef, chartDraftKey, null);
-  const patientAge = useMemo(() => ageFromDateOfBirth(selectedPatient?.dateOfBirth), [selectedPatient?.dateOfBirth]);
+  const patientAge = displayAge(selectedPatient);
 
   const isAdminViewer = hasAdminAccess(profile);
   const sidebarPatients =
@@ -389,7 +389,7 @@ export default function EmrDashboard() {
             routeRoomId,
           );
           if (stale()) return;
-          const patient = scope ? await emrApi.getPatientByRoomId(routeRoomId) : null;
+          const patient = scope ? atCaseStart(await emrApi.getPatientByRoomId(routeRoomId), scope.caseStart) : null;
           if (stale()) return;
           // Room, patient and assignment must all name the same chart; any disagreement is rejected.
           if (
