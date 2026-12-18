@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildTimelineEntries, getLabTimelineTimestamp, type AssignmentTimelineRow, type ChatMessage } from './chatTimeline';
+import { projectOpeningLabHistory } from '../features/emr/lib/openingLabHistory';
 import type { ImagingStudy, LabResult, MedicalOrder, VitalSigns } from '../features/emr/lib/types';
 
 const baseMessage = (overrides: Partial<ChatMessage>): ChatMessage => ({
@@ -151,5 +152,24 @@ describe('chatTimeline', () => {
     );
 
     expect(timestamp).toBe('2026-03-12T09:00:00.000Z');
+  });
+
+  it('leaves authored opening lab sets in the EMR and preserves the real result event', () => {
+    const reading = { id: 'hgb', testName: 'Hemoglobin', unit: 'g/dL' };
+    const openingLabs = projectOpeningLabHistory({
+      revision: 'chart-revision',
+      patientId: 'patient-1',
+      sets: [
+        { id: 'day-1', hoursPrior: 18, results: [{ ...reading, value: '11.4' }] },
+        { id: 'day-2', hoursPrior: 12, results: [{ ...reading, value: '10.8' }] },
+      ],
+    });
+    const orderedLab = baseLab({ testName: 'Hemoglobin', value: 9.5 });
+
+    const entries = buildTimelineEntries([], [], [...openingLabs, orderedLab], [], [], null);
+
+    expect(entries).toEqual([
+      expect.objectContaining({ kind: 'labs', timestamp: orderedLab.resultTime, labs: [orderedLab] }),
+    ]);
   });
 });
