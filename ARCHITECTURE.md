@@ -97,3 +97,9 @@ School creation is independent of invitations. The server uses the audited creat
 Only a verified Super Admin may request removal of an unused school. The service checks the ID, name, slug, references and audit under lock. Removing an unused school preserves its creation history. A stale or unconfirmed response requires checking the directory before trying again. The migration does not remove existing schools or change any assignments.
 
 For isolated SQL tests, apply the fixture in supabase/tests/fixtures/school-lifecycle-schema.sql to a disposable database, then migrations 20261015014836, 20261113150551, 20261214200000 and 20261216003000 in order, followed by supabase/tests/school-lifecycle.integration.sql.
+
+### Teaching chart demographics
+
+Migration 20261218140500 adds an optional course profile. No charts are enrolled by the migration. Super Admin can preview a reviewed JSON array in Patients and apply once across shared charts using enroll_teaching_charts. Each entry has patient (UUID), rooms (all forward room IDs, sorted), label, dob (expected date), age (years), months for infants and optionally expected and kg for a weight correction. The server compares the exact old values, retains the prior DOB and fallback weight and records its activation time. Never add an enrollment file to source control.
+
+At case start the displayed DOB is derived from the authored age and calendar day in Phoenix. Infant dates shift by calendar months. Profiles are read without an annual write. Older attempts use the previous demographics. Vitals precedence is unchanged. No assignment, note, or prompt updates.

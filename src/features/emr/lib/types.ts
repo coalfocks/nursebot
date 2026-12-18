@@ -15,6 +15,8 @@ export interface Patient {
   dateOfBirth: string;
   gender: 'Male' | 'Female' | 'Other';
   weightKg?: number;
+  courseProfile?: import('../../../lib/coursePatient').CourseProfile;
+  encounterDay?: string;
   room?: string;
   /**
    * School directory only: several authorized active rooms link to this chart (e.g. L&D 04 A-C share one chart).

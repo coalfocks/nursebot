@@ -1,3 +1,4 @@
+import { atCaseStart, currentCoursePatient, readProfile } from '../../../lib/coursePatient';
 import { releasedStageAttempts, type LearnerStageOptions } from './learnerStages';
 import { supabase } from '../../../lib/supabase';
 import { resolveAssignmentRoom } from '../../../lib/assignmentBaseline';
@@ -249,7 +250,8 @@ const getRoomLineage = async (roomId?: number | null, strict = false): Promise<R
 const mapPatient = (
   row: Database['public']['Tables']['patients']['Row'],
   roomIdOverride?: number | null,
-): Patient => ({
+): Patient => currentCoursePatient({
+  courseProfile: readProfile((row as { course_profile?: unknown }).course_profile),
   id: row.id,
   schoolId: row.school_id,
   roomId: roomIdOverride ?? row.room_id,
@@ -565,10 +567,11 @@ export const emrApi = {
     schoolId: string;
     status: string | null;
     caseVersion: string | null;
+    caseStart?: string | null;
   } | null> {
     let assignmentQuery = marSupabase
       .from('student_room_assignments')
-      .select('id, room_id, student_id, school_id, status, case_key_version')
+      .select('id, room_id, student_id, school_id, status, case_key_version, case_started_at, created_at')
       .eq('id', assignmentId)
       .eq('room_id', roomId);
     if (actorRole === 'student' || actorRole === 'test_user') {
@@ -601,6 +604,7 @@ export const emrApi = {
 
     return {
       assignmentId: assignment.id,
+      ...(assignment.case_started_at || assignment.created_at ? { caseStart: assignment.case_started_at || assignment.created_at } : {}),
       roomId: assignment.room_id,
       patientId: room.patient_id,
       schoolId: assignment.school_id,
@@ -768,7 +772,7 @@ export const emrApi = {
   async listPatientsForStudent(studentId: string, options: LearnerStageOptions = {}): Promise<Patient[]> {
     const { data, error } = await supabase
       .from('student_room_assignments')
-      .select('id, room_id, student_id, school_id, status, created_at, effective_date, window_start, is_sandbox, case_key_version')
+      .select('id, room_id, student_id, school_id, status, created_at, case_started_at, effective_date, window_start, is_sandbox, case_key_version')
       .eq('student_id', studentId)
       .in('status', ['assigned', 'in_progress', 'bedside', 'completed'])
       .order('created_at', { ascending: false });
@@ -786,7 +790,7 @@ export const emrApi = {
       const room = rooms.find(room => room.id === row.room_id);
       if (!room?.patient) return [];
       const patient = mapPatient(room.patient as Database['public']['Tables']['patients']['Row'], row.room_id);
-      return [{ ...patient, room: room.room_number, assignmentId: row.id,
+      return [{ ...atCaseStart(patient, row.case_started_at, row.created_at), room: room.room_number, assignmentId: row.id,
         assignmentStatus: row.status, caseVersion: row.case_key_version }];
     }).sort((a, b) => (a.room ?? '').localeCompare(b.room ?? '', undefined, { numeric: true }));
   },
