@@ -496,6 +496,17 @@ describe('full-height note reader', () => {
     expect(await screen.findByText('No consult notes for this visit.')).toBeInTheDocument();
   });
 
+  it('keeps an authored postoperative day without inventing a clock or exposing an opening hint', async () => {
+    const opening = { ...note('A'), type:'H&P', title:'Surgical evaluation · Postoperative day 1',
+      openingHistoryAndPhysical:{revision:'today'}, timestamp:'2024-01-01T10:00:00Z' };
+    listChartNotes.mockResolvedValueOnce([opening]);
+    render(<ClinicalNotes patient={{...patient('A'),admissionDate:'2026-05-01T10:00:00Z'}} />);
+    const row = await screen.findByRole('button',{name:/Postoperative day 1 Surgical evaluation/});
+    fireEvent.click(row);
+    expect(screen.getByRole('dialog')).toHaveTextContent('Postoperative day 1');
+    expect(screen.getByRole('dialog')).not.toHaveTextContent(/2024|2026|Time unavailable|Opening|Written/);
+  });
+
   it('shows distinct written times in the list and expanded reader for the active attempt', async () => {
     const progress = {...note('A'), assignmentId:'a', timestamp:'2026-06-04T23:10:00Z'};
     listChartNotes.mockResolvedValueOnce([progress, {...progress,id:'next',timestamp:'2026-06-05T01:10:00Z'}]);

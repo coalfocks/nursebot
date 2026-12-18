@@ -89,9 +89,10 @@ export function NoteReader({ notes, present, displayText, showSource, editingId,
     if (item.type === 'Delivery') return 'Delivery';
     if (item.historicalEntry) return labels.get(item.id)?.byline.split(' · ').at(-1) || 'History';
     if (item.id.startsWith('assignment-chain:')) return 'Prior stage';
-    if (item.openingHistoryAndPhysical || item.openingNurseNote) return 'Opening';
-    const stated = labels.get(item.id)?.title.match(/(?:hospital day \d+|\d+ (?:hours?|minutes?) prior|admission)/i);
-    return stated?.[0] || 'Time unavailable';
+    const stated = labels.get(item.id)?.title.match(/\b(?:(?:hospital|postoperative|postpartum) day \d+|\d+ (?:hours?|minutes?) prior|admission|triage|floor transfer|overnight)\b/i);
+    if (stated) return stated[0];
+    if (item.openingHistoryAndPhysical || item.openingNurseNote || !item.assignmentId) return 'Chart history';
+    return 'Time unavailable';
   };
   const reader = (
     <div className="na-notes">
@@ -128,7 +129,10 @@ export function NoteReader({ notes, present, displayText, showSource, editingId,
               <div>
                 <b>{note.type === 'Delivery' ? note.type : chartCategory(note)}</b>
                 <span data-testid="clinical-note-byline">{shown.byline}</span>
-                <span>Written · {shown.written ?? 'Time unavailable'}</span>
+                {shown.written && shown.written !== 'Time unavailable' ? (
+                  <span>Written · {shown.written}</span>
+                ) : !note.id.startsWith('assignment-chain:') && note.type !== 'Delivery' && !note.historicalEntry &&
+                  period(note) !== 'Chart history' && <span>{period(note)}</span>}
                 {note.type === 'Delivery' ? <span>Read only</span> : opening ? showSource && <span>{note.historicalEntry ? 'Chart history' : 'Opening note'}</span> : (
                   <span className={note.signed ? 'na-signed' : ''}>
                     {note.signed ? <CheckCircle size={15} /> : <Clock size={15} />}
