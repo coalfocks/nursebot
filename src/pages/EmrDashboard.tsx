@@ -1,3 +1,5 @@
+import { resolveLabTemplates } from '../features/emr/lib/aiLabGenerator';
+import { validateCompleteLabPanel } from '../features/emr/lib/labGeneration';
 import { SchoolTeachingMar } from '../features/emr/components/SchoolTeachingMar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, FileText, TestTube, Pill, Calendar, User, Droplets, Plus, Edit, Lock } from 'lucide-react';
@@ -24,7 +26,7 @@ import {
 } from '../features/emr/lib/emrChartScope';
 import { useChartContextEpoch, useEpochState } from '../features/emr/lib/useChartContextEpoch';
 import { ClinicalNotes } from '../features/emr/components/ClinicalNotes';
-import { isLearnerChartView, redactStaffIdentity } from '../features/emr/lib/staffIdentityRedaction';
+import { isLearnerChartView } from '../features/emr/lib/staffIdentityRedaction';
 import { LabResults } from '../features/emr/components/LabResults';
 import { VitalSignsComponent } from '../features/emr/components/VitalSigns';
 import { formatVitalValue, selectLatestVitals, sortVitalsLatestFirst } from '../features/emr/lib/vitalSelection';
@@ -278,15 +280,43 @@ export default function EmrDashboard() {
   // Superadmins see baseline scope, students see baseline + room + assignment scope
   const isSandbox = false;
   const [sandboxLabForm, setSandboxLabForm] = useEpochState(chartDraftRef, chartDraftKey, EMPTY_SANDBOX_LAB_FORM);
-  const [baselineLabSetId, setBaselineLabSetId] = useEpochState(chartDraftRef, chartDraftKey, 'baseline-set-1');
+  const [baselineLabSetId, setBaselineLabSetId] = useEpochState(chartDraftRef, chartDraftKey, '');
   const [baselineRelativeHours, setBaselineRelativeHours] = useEpochState(chartDraftRef, chartDraftKey, '12');
   // '' = not edited on this chart: the default (12 h before this chart was opened) is shown and used.
   const [baselineLabTimestampDraft, setBaselineLabTimestamp] = useEpochState(chartDraftRef, chartDraftKey, '');
-  const baselineDefaultTimestampRef = useRef<{ scope: string; value: string } | null>(null);
+  const baselineDefaultTimestampRef = useRef<{ scope: string; value: string; run: string } | null>(null);
   if (baselineDefaultTimestampRef.current?.scope !== chartDraftKey) {
-    baselineDefaultTimestampRef.current = { scope: chartDraftKey, value: defaultBaselineLabTimestamp(12) };
+    baselineDefaultTimestampRef.current = { scope: chartDraftKey, value: defaultBaselineLabTimestamp(12), run: crypto.randomUUID?.() ?? String(Date.now()) };
   }
+  // Automatic sets are private to this chart visit and time interval. A typed ID stays explicit.
+  const historicalSet = baselineLabSetId.trim() || `prior-${baselineRelativeHours}h-${baselineDefaultTimestampRef.current.run}`;
   const baselineLabTimestamp = baselineLabTimestampDraft || baselineDefaultTimestampRef.current.value;
+  const [labSaveError, setLabSaveError] = useEpochState(chartDraftRef, chartDraftKey, '');
+  // This form writes to the shared patient. Never let a room-specific
+  // history silently mask an edit, including after a slow generation.
+  const allowSharedLabSave = async (chart: Patient, current: () => boolean) => {
+    if (!current()) return false;
+    if (chart.roomChoices && chart.roomChoices.length > 1) {
+      setLabSaveError('This chart spans multiple stages. Select a stage and edit its opening lab sets in Labs.');
+      return false;
+    }
+    if (!chart.roomId) {
+      setLabSaveError('Choose a linked room to verify its lab history first.');
+      return false;
+    }
+    try {
+      const published = await emrApi.getOpeningLabHistory(chart.id, chart.roomId);
+      if (!current()) return false;
+      if (published) {
+        setLabSaveError('This room uses opening lab sets. Open room labs to edit results for new attempts.');
+        return false;
+      }
+      return true;
+    } catch {
+      if (current()) setLabSaveError('Could not verify the room lab history. Keep your draft and retry.');
+      return false;
+    }
+  };
   const [isSavingSandboxLab, setIsSavingSandboxLab] = useEpochState(chartDraftRef, chartDraftKey, false);
   const selectedPatientRef = useRef(selectedPatient);
   selectedPatientRef.current = selectedPatient;
@@ -1486,31 +1516,6 @@ export default function EmrDashboard() {
                   </CardContent>
                 </Card>
 
-                {roomMeta?.isObgyn && (
-                  <Card>
-                    <CardHeader>
-                      <CardTitle className="flex items-center gap-2">
-                        <FileText className="h-5 w-5" />
-                        Delivery Note
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      {roomMeta?.delivery_note ? (
-                        <p className="text-sm text-muted-foreground whitespace-pre-wrap" data-testid="overview-delivery-note">
-                          {learnerChartView
-                            ? redactStaffIdentity(roomMeta.delivery_note, {
-                                staffNames: [selectedPatient.attendingPhysician],
-                                patientNames: [selectedPatient.firstName, selectedPatient.lastName],
-                              })
-                            : roomMeta.delivery_note}
-                        </p>
-                      ) : (
-                        <p className="text-sm text-muted-foreground">No delivery note documented.</p>
-                      )}
-                    </CardContent>
-                  </Card>
-                )}
-
                 <Card>
                   <CardHeader>
                     <CardTitle className="flex items-center gap-2">
@@ -1663,15 +1668,26 @@ export default function EmrDashboard() {
                         </Button>
                       </div>
                       <div className="space-y-2">
-                        <h4 className="text-sm font-semibold text-muted-foreground">Add lab (baseline)</h4>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="text-sm font-semibold">Lab results</h4>
+                          <Button type="button" size="sm" variant="outline" onClick={() => setActiveTab('labs')}>Open room labs</Button>
+                        </div>
+                        <p className="text-sm">Use Edit opening lab sets in Labs for new attempts. The quick form below changes the shared chart and can affect earlier attempts.</p>
+                        <h5 className="text-sm font-semibold text-muted-foreground">Add lab (baseline)</h5>
+                        <p className="text-sm text-muted-foreground">
+                          Leave the set ID blank to group results by time during this visit. Enter a specific ID to edit an existing set.
+                        </p>
+                        {labSaveError && <p role="alert" className="text-sm text-red-600">{labSaveError}</p>}
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                           <input
+                            disabled={isSavingSandboxLab}
                             className="rounded-md border border-border px-3 py-2 text-sm"
                             placeholder="Baseline set ID (e.g. admission-day-1)"
                             value={baselineLabSetId}
                             onChange={(e) => setBaselineLabSetId(e.target.value)}
                           />
                           <input
+                            disabled={isSavingSandboxLab}
                             type="datetime-local"
                             className="rounded-md border border-border px-3 py-2 text-sm"
                             aria-label="Baseline result time"
@@ -1679,6 +1695,7 @@ export default function EmrDashboard() {
                             onChange={(e) => setBaselineLabTimestamp(e.target.value)}
                           />
                           <select
+                            disabled={isSavingSandboxLab}
                             className="rounded-md border border-border px-3 py-2 text-sm"
                             aria-label="Baseline relative case time"
                             value={baselineRelativeHours}
@@ -1689,36 +1706,44 @@ export default function EmrDashboard() {
                             }}
                           >
                             <option value="6">6h prior</option>
+                            <option value="8">8h prior</option>
+                            <option value="10">10h prior</option>
                             <option value="12">12h prior</option>
+                            <option value="18">18h prior</option>
                             <option value="24">1 day prior</option>
                             <option value="36">36h prior</option>
                             <option value="48">2 days prior</option>
                           </select>
                           <input
+                            disabled={isSavingSandboxLab}
                             className="rounded-md border border-border px-3 py-2 text-sm"
                             placeholder="Lab name"
                             value={sandboxLabForm.testName}
                             onChange={(e) => setSandboxLabForm((prev) => ({ ...prev, testName: e.target.value }))}
                           />
                           <input
+                            disabled={isSavingSandboxLab}
                             className="rounded-md border border-border px-3 py-2 text-sm"
                             placeholder="Value (optional)"
                             value={sandboxLabForm.value}
                             onChange={(e) => setSandboxLabForm((prev) => ({ ...prev, value: e.target.value }))}
                           />
                           <input
+                            disabled={isSavingSandboxLab}
                             className="rounded-md border border-border px-3 py-2 text-sm"
                             placeholder="Unit"
                             value={sandboxLabForm.unit}
                             onChange={(e) => setSandboxLabForm((prev) => ({ ...prev, unit: e.target.value }))}
                           />
                           <input
+                            disabled={isSavingSandboxLab}
                             className="rounded-md border border-border px-3 py-2 text-sm"
                             placeholder="Reference range"
                             value={sandboxLabForm.referenceRange}
                             onChange={(e) => setSandboxLabForm((prev) => ({ ...prev, referenceRange: e.target.value }))}
                           />
                           <input
+                            disabled={isSavingSandboxLab}
                             className="rounded-md border border-border px-3 py-2 text-sm"
                             placeholder="Status"
                             value={sandboxLabForm.status}
@@ -1733,9 +1758,11 @@ export default function EmrDashboard() {
                               if (!selectedPatient || !sandboxLabForm.testName.trim()) return;
                               const labRequest = capturePatientRequest();
                               const labDraftScope = captureChartDraft();
-                              const authoredBaselineTime = datetimeLocalToUtc(baselineLabTimestamp);
+                              setLabSaveError('');
                               setIsSavingSandboxLab(true);
                               try {
+                                if (!await allowSharedLabSave(selectedPatient, () => isCurrentChartDraft(labDraftScope))) return;
+                                const authoredBaselineTime = datetimeLocalToUtc(baselineLabTimestamp);
                                 const labsWithAssignment = [
                                   {
                                     id: `manual-${Date.now()}`,
@@ -1751,11 +1778,16 @@ export default function EmrDashboard() {
                                     collectionTime: authoredBaselineTime,
                                     resultTime: authoredBaselineTime,
                                     orderedBy: selectedPatient.attendingPhysician || 'Super Admin',
-                                    baselineSetId: baselineLabSetId.trim() || 'baseline-set-1',
+                                    baselineSetId: historicalSet,
                                     baselineRelativeOffsetHours: Number(baselineRelativeHours),
                                   },
                                 ];
-                                await emrApi.addLabResults(labsWithAssignment, selectedPatient.roomId ?? null);
+                                const saved = await emrApi.addLabResults(labsWithAssignment, selectedPatient.roomId ?? null);
+                                if (!isCurrentChartDraft(labDraftScope)) return;
+                                if (!saved?.ok) {
+                                  setLabSaveError('Could not confirm the save. Check the lab set before retrying.');
+                                  return;
+                                }
                                 setLabsRefreshToken((t) => t + 1);
                                 if (isCurrentPatientRequest(labRequest)) setSandboxLabForm({
                                   testName: '',
@@ -1764,8 +1796,8 @@ export default function EmrDashboard() {
                                   referenceRange: '',
                                   status: 'Normal',
                                 });
-                              } catch (err) {
-                                console.error('Failed to add manual lab', err);
+                              } catch {
+                                if (isCurrentChartDraft(labDraftScope)) setLabSaveError('Could not confirm the save. Check the lab set before retrying.');
                               } finally {
                                 if (isCurrentChartDraft(labDraftScope)) setIsSavingSandboxLab(false); // never another chart's button
                               }
@@ -1781,16 +1813,20 @@ export default function EmrDashboard() {
                               if (!selectedPatient || !sandboxLabForm.testName.trim()) return;
                               const labRequest = capturePatientRequest();
                               const labDraftScope = captureChartDraft();
-                              const authoredBaselineTime = datetimeLocalToUtc(baselineLabTimestamp);
+                              setLabSaveError('');
                               setIsSavingSandboxLab(true);
                               try {
+                                if (!await allowSharedLabSave(selectedPatient, () => isCurrentChartDraft(labDraftScope))) return;
+                                const authoredBaselineTime = datetimeLocalToUtc(baselineLabTimestamp);
                                 const [contextLabs, clinicalNotes, vitals, orders] = await Promise.all([
-                                  emrApi.listLabResults(selectedPatient.id, null, selectedPatient.roomId ?? null),
-                                  emrApi.listClinicalNotes(selectedPatient.id, null, selectedPatient.roomId ?? null),
-                                  emrApi.listVitals(selectedPatient.id, null, selectedPatient.roomId ?? null),
-                                  emrApi.listOrders(selectedPatient.id, null, selectedPatient.roomId ?? null),
+                                  emrApi.listLabResults(selectedPatient.id, undefined, selectedPatient.roomId ?? null),
+                                  emrApi.listClinicalNotes(selectedPatient.id, undefined, selectedPatient.roomId ?? null),
+                                  emrApi.listVitals(selectedPatient.id, undefined, selectedPatient.roomId ?? null),
+                                  emrApi.listOrders(selectedPatient.id, undefined, selectedPatient.roomId ?? null),
                                 ]);
-                                const tests = resolveLabTemplates(sandboxLabForm.testName.trim());
+                                if (!isCurrentChartDraft(labDraftScope)) return;
+                                const tests = resolveLabTemplates(sandboxLabForm.testName.trim(), selectedPatient.gender);
+                                if (!tests.length) throw new Error('No matching tests');
                                 const aiResponse = await supabase.functions.invoke('lab-results', {
                                   body: {
                                     orderName: sandboxLabForm.testName.trim(),
@@ -1826,42 +1862,28 @@ export default function EmrDashboard() {
                                     },
                                   },
                                 });
-                                const aiLabs = Array.isArray((aiResponse.data as { labs?: unknown })?.labs)
-                                  ? ((aiResponse.data as { labs: unknown }).labs as LabResult[])
-                                  : null;
-                                const generatedLabs =
-                                  aiLabs?.length
-                                    ? aiLabs
-                                    : await generateLabResults(selectedPatient.id, sandboxLabForm.testName.trim(), {
-                                        patient: selectedPatient,
-                                        assignmentId: null,
-                                        roomId: selectedPatient.roomId ?? null,
-                                        orderName: sandboxLabForm.testName.trim(),
-                                        previousLabs: contextLabs,
-                                        clinicalNotes,
-                                        vitals,
-                                      });
-                                const labsWithAssignment = generatedLabs.map((lab, index) => ({
-                                  id: (lab as { id?: string }).id ?? `manual-ai-${Date.now()}-${index}`,
+                                if (!isCurrentChartDraft(labDraftScope)) return;
+                                if (aiResponse.error) throw new Error('Generation unavailable');
+                                if (!await allowSharedLabSave(selectedPatient, () => isCurrentChartDraft(labDraftScope))) return;
+                                const generatedLabs = validateCompleteLabPanel(tests, aiResponse.data?.labs);
+                                const labsWithAssignment = generatedLabs.map((lab) => ({
+                                  ...lab,
                                   patientId: selectedPatient.id,
                                   assignmentId: null,
                                   roomId: selectedPatient.roomId ?? null,
                                   overrideScope: 'baseline' as const,
-                                  testName: (lab as { testName?: string }).testName ?? tests[index]?.testName ?? 'Lab',
-                                  value: (lab as { value?: string | number }).value ?? '',
-                                  unit: (lab as { unit?: string }).unit ?? tests[index]?.unit ?? '',
-                                  referenceRange:
-                                    (lab as { referenceRange?: string }).referenceRange ??
-                                    tests[index]?.referenceRange ??
-                                    '',
-                                  status: (lab as { status?: LabResult['status'] }).status ?? 'Normal',
-                                  collectionTime: (lab as { collectionTime?: string }).collectionTime ?? authoredBaselineTime,
-                                  resultTime: (lab as { resultTime?: string }).resultTime ?? authoredBaselineTime,
+                                  collectionTime: authoredBaselineTime,
+                                  resultTime: authoredBaselineTime,
                                   orderedBy: selectedPatient.attendingPhysician || 'Super Admin',
-                                  baselineSetId: baselineLabSetId.trim() || 'baseline-set-1',
+                                  baselineSetId: historicalSet,
                                   baselineRelativeOffsetHours: Number(baselineRelativeHours),
                                 }));
-                                await emrApi.addLabResults(labsWithAssignment, selectedPatient.roomId ?? null);
+                                const saved = await emrApi.addLabResults(labsWithAssignment, selectedPatient.roomId ?? null);
+                                if (!isCurrentChartDraft(labDraftScope)) return;
+                                if (!saved?.ok) {
+                                  setLabSaveError('Could not confirm the save. Check the lab set before retrying.');
+                                  return;
+                                }
                                 setLabsRefreshToken((t) => t + 1);
                                 if (isCurrentPatientRequest(labRequest)) setSandboxLabForm({
                                   testName: '',
@@ -1870,8 +1892,8 @@ export default function EmrDashboard() {
                                   referenceRange: '',
                                   status: 'Normal',
                                 });
-                              } catch (err) {
-                                console.error('Failed to generate AI lab', err);
+                              } catch {
+                                if (isCurrentChartDraft(labDraftScope)) setLabSaveError('Could not confirm a complete panel. Check the lab set before retrying.');
                               } finally {
                                 if (isCurrentChartDraft(labDraftScope)) setIsSavingSandboxLab(false); // never another chart's button
                               }
@@ -1897,7 +1919,8 @@ export default function EmrDashboard() {
                 patient={selectedPatient}
                 assignmentId={effectiveAssignmentId}
                 forceBaseline={forceBaseline}
-                isObgynRoom={roomMeta?.isObgyn ?? false}
+                isObgynRoom={Boolean(roomMeta?.isObgyn && roomMeta.id === selectedPatient.roomId)}
+                roomDeliveryNote={roomMeta?.id === selectedPatient.roomId ? roomMeta?.delivery_note : undefined}
               />
             </TabsContent>
 
