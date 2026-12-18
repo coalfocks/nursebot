@@ -153,6 +153,17 @@ describe('ChatInterface workspace layout', () => {
   });
 
 
+  it.each(['in_progress', 'completed'] as const)('labels the nurse and learner separately in %s', async status => {
+    dbState.status = status;
+    renderChat({ assignmentStatus: status });
+    const log = within(screen.getByTestId('chat-transcript'));
+    await log.findByText('BP 98/60, HR 118.');
+    expect(log.getByText('Nurse Althea')).toBeVisible();
+    expect(log.getByText('You')).toBeVisible();
+    expect(log.getByText('What are the vitals?')).toBeVisible();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it('makes the transcript the only scroll region and keeps the composer outside it', async () => {
     renderChat();
     const transcript = screen.getByTestId('chat-transcript');

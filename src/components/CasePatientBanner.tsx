@@ -3,7 +3,7 @@ import { ArrowLeft } from 'lucide-react';
 import type { Patient } from '../features/emr/lib/types';
 import { ageFromDateOfBirth } from '../lib/patientAge';
 import { codeStatusDisplay } from '../features/emr/lib/codeStatus';
-import { formatResolvedWeight, resolvePatientWeight, type ResolvedWeight } from '../features/emr/lib/patientWeight';
+import { formatResolvedWeight, resolvePatientWeight, weightLabel, type ResolvedWeight } from '../features/emr/lib/patientWeight';
 
 export type CasePatientBannerProps = {
   roomNumber: string | number | null;
@@ -39,7 +39,7 @@ function Fact({
   emphasis?: boolean;
   /** Placeholder value (not documented / not recorded). */
   muted?: boolean;
-  /** Dropped from the one-line compact banner. Safety facts (allergies) never set this. */
+  /** Dropped from the compact banner. Safety facts (allergies) never set this. */
   hideWhenCompact?: boolean;
   compact?: boolean;
   valueTestId?: string;
@@ -49,7 +49,7 @@ function Fact({
   return (
     <div className={`${hideWhenCompact && compact ? 'hidden' : 'flex'} min-w-0 items-baseline gap-1`}>
       <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-300">{label}</dt>
-      <dd data-testid={valueTestId} className={`truncate text-sm ${emphasis ? 'font-semibold text-amber-200' : muted ? 'italic text-slate-300' : 'text-white'}`}>{children}</dd>
+      <dd data-testid={valueTestId} className={`min-w-0 [overflow-wrap:anywhere] text-sm ${emphasis ? 'font-semibold text-amber-200' : muted ? 'italic text-slate-300' : 'text-white'}`}>{children}</dd>
       {after}
     </div>
   );
@@ -57,7 +57,7 @@ function Fact({
 
 /**
  * Persistent learner case banner. Shows only data the case already has:
- * room/status/specialty from the assignment and, once ChatInterface has linked
+ * room and status from the assignment (classification only for completed reviews) and, once ChatInterface has linked
  * the EMR patient, name, age/sex, MRN, code status, allergies and weight. Code status and weight are always shown
  * once the patient is linked; missing values use an explicit placeholder ("Not documented" / "Not recorded").
  */
@@ -73,7 +73,9 @@ export function CasePatientBanner({ roomNumber, statusBadge, caseContext, patien
   return (
     <header
       data-testid="case-patient-banner"
-      className="sticky top-0 z-20 border-b border-slate-950/40 bg-[hsl(var(--banner))] text-white shadow-md"
+      aria-label="Case patient details"
+      tabIndex={0}
+      className="sticky top-0 z-20 max-h-[42%] shrink-0 overflow-y-auto overscroll-contain focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-white border-b border-slate-950/40 bg-[hsl(var(--banner))] text-white shadow-md"
     >
       <div className={`mx-auto flex max-w-7xl items-start gap-2 px-3 sm:gap-3 sm:px-6 lg:px-8 ${compact ? 'py-1' : 'py-2 sm:py-3'}`}>
         <button
@@ -86,7 +88,7 @@ export function CasePatientBanner({ roomNumber, statusBadge, caseContext, patien
         </button>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <h1 className="truncate text-lg font-bold leading-tight sm:text-xl">
+            <h1 className="min-w-0 [overflow-wrap:anywhere] text-lg font-bold leading-tight sm:text-xl">
               {patient ? `${patient.lastName}, ${patient.firstName}` : `Room ${roomNumber}`}
             </h1>
             {patient && <span className="text-sm font-medium text-slate-200">Room {roomNumber}</span>}
@@ -116,7 +118,7 @@ export function CasePatientBanner({ roomNumber, statusBadge, caseContext, patien
             )}
             {patient && (
               <Fact
-                label="Wt"
+                label={weightLabel(weightLoading ? 'loading' : resolvedWeight)}
                 muted={weightLoading || resolvedWeight?.status !== 'known'}
                 hideWhenCompact
                 compact={compact}

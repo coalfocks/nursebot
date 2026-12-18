@@ -1076,10 +1076,10 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
                         : 'border-[hsl(var(--border))] bg-[hsl(var(--card))] text-slate-900'
                     }`}
                   >
-                    <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-600">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-slate-600">
                       <User2 aria-hidden="true" className="h-3.5 w-3.5" />
-                      <span>{entry.message.role === 'student' ? 'You' : 'Nurse'}</span>
-                      <span className="font-medium normal-case tracking-normal text-slate-600">
+                      <span>{entry.message.role === 'student' ? 'You' : 'Nurse Althea'}</span>
+                      <span className="font-medium text-slate-600">
                         {getTimelineTimestampLabel(entry.timestamp)}
                       </span>
                     </div>
@@ -1097,7 +1097,7 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
 
             {isAssistantTyping && !isLoading && (
               <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3 text-sm text-slate-600 shadow-xs">
-                Nurse is typing...
+                Nurse Althea is typing…
               </div>
             )}
             <div ref={messagesEndRef} />

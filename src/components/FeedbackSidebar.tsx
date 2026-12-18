@@ -53,6 +53,7 @@ function FeedbackWait({ assignment }: { assignment: Assignment }) {
 }
 
 export function FeedbackSidebar({ assignment, onRetryFeedback, onCheckFeedback, checking, retryingFeedback, readError, retryDenied }: FeedbackSidebarProps) {
+  const [checkedFailure, setCheckedFailure] = useState<string | null>(null);
   // Only show after explicit completion
   if (assignment.status !== 'completed') {
     return null;
@@ -102,6 +103,7 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, onCheckFeedback, 
       </section>;
     }
     if (assignment.feedback_status === 'failed') {
+      const version = JSON.stringify([assignment.student_id, assignment.id, assignment.updated_at]);
       return (
         <div className="bg-white shadow rounded-lg p-6" data-feedback-state={retryDenied ? 'retry-denied' : 'failed'}>
           <div className="text-center">
@@ -113,9 +115,25 @@ export function FeedbackSidebar({ assignment, onRetryFeedback, onCheckFeedback, 
             ) : (
               <p className="text-sm text-red-600">Something went wrong generating feedback</p>
             )}
+            {!readError && onCheckFeedback && (
+              <div className="mt-3 space-y-3 print:hidden">
+                <p role="status" className="text-sm text-slate-600">
+                  {checkedFailure === version && !checking && !retryingFeedback
+                    ? 'No new feedback was found. Your case is still complete.'
+                    : 'Your case is complete. Checking for saved feedback won’t run the assessment again.'}
+                </p>
+                <button type="button" disabled={checking || retryingFeedback}
+                  onClick={() => { setCheckedFailure(version); onCheckFeedback(); }}
+                  className="w-full rounded-md bg-blue-700 px-3 py-2 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-50 print:hidden">
+                  {checking ? 'Checking…' : 'Check saved feedback'}
+                </button>
+              </div>
+            )}
             {!readError && onRetryFeedback && (
-              <button type="button" onClick={onRetryFeedback} disabled={retryingFeedback} className="mt-4 w-full rounded-md border border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 print:hidden">
-                {retryingFeedback ? 'Retrying feedback…' : 'Retry feedback generation'}
+              <button type="button" disabled={retryingFeedback || checking}
+                onClick={() => { setCheckedFailure(null); onRetryFeedback(); }}
+                className="mt-3 w-full rounded-md border border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 print:hidden">
+                {retryingFeedback && !checking ? 'Retrying feedback…' : 'Retry feedback generation'}
               </button>
             )}
           </div>

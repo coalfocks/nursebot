@@ -90,22 +90,38 @@ const CATALOG_PAGE_SIZE = 500;
 async function readCatalogPages<T extends { id: string | number }>(
   fetchPage: (start: number, end: number) => PromiseLike<{ data: T[] | null; error: unknown; count: number | null }>,
   incompleteMessage = 'The assignment list is incomplete or changed while loading. Please retry.',
+  independentQueries = false,
 ) {
   const rows: T[] = [];
   const ids = new Set<T['id']>();
   const incomplete = new Error(incompleteMessage);
   let total: number | undefined;
+  // Learn the server's page cap first. Only the assignment list builds an
+  // independent query per range. Catalog and chat builders can be mutable.
+  let size = CATALOG_PAGE_SIZE;
   while (total === undefined || rows.length < total) {
-    const { data, error, count } = await fetchPage(rows.length, rows.length + CATALOG_PAGE_SIZE - 1);
-    if (error) throw error;
-    if (count === null || !Number.isSafeInteger(count) || count < 0 || !data ||
-        (total !== undefined && count !== total) || (!data.length && count > rows.length) ||
-        rows.length + data.length > count) throw incomplete;
-    total = count;
-    for (const row of data) {
-      if (ids.has(row.id)) throw incomplete;
-      ids.add(row.id);
-      rows.push(row);
+    const width = independentQueries && total !== undefined
+      ? Math.min(3, Math.ceil((total - rows.length) / size)) : 1;
+    const batch = await Promise.all(Array.from({ length: width }, (_, index) => {
+      const start = rows.length + index * size;
+      return fetchPage(start, start + size - 1);
+    }));
+    // Promise.all keeps offset order, even when the last request returns first.
+    for (const { data, error, count } of batch) {
+      if (error) throw error;
+      if (count === null || !Number.isSafeInteger(count) || count < 0 || !data ||
+          (total !== undefined && count !== total) || (!data.length && count > rows.length) ||
+          rows.length + data.length > count) throw incomplete;
+      if (independentQueries) {
+        if (total === undefined) size = Math.min(size, data.length);
+        if (data.length !== Math.min(size, count - rows.length)) throw incomplete;
+      }
+      total = count;
+      for (const row of data) {
+        if (ids.has(row.id)) throw incomplete;
+        ids.add(row.id);
+        rows.push(row);
+      }
     }
   }
   return rows;
@@ -116,7 +132,7 @@ function readAssignmentPages(scope: string | null, current: () => boolean) {
     if (!current()) throw new Error('The selected school changed.');
     const page = await buildAssignmentListQuery(assignmentListClient, scope).range(start, end);
     return { ...page, data: page.data as Assignment[] | null };
-  });
+  }, undefined, true);
 }
 
 // Only match whole aliases. Preserve custom specialty labels, including numeric suffixes.
@@ -421,8 +437,9 @@ export default function AssignmentManager() {
       // Never show rows from a previous school scope while the new scope loads (or if it fails).
       setAssignments([]);
       setChatResult(null);
+      let reading = true;
       try {
-        const assignmentsQuery = readAssignmentPages(scopedSchoolId, isCurrent);
+        const assignmentsQuery = readAssignmentPages(scopedSchoolId, () => reading && isCurrent());
 
         let studentsQuery = supabase
           .from('profiles')
@@ -502,6 +519,7 @@ export default function AssignmentManager() {
         setAssignments([]);
         setLoadError(error instanceof Error ? error.message : 'Unable to load case assignments.');
       } finally {
+        reading = false;
         if (isCurrent()) {
           setLoadedSchoolScopeKey(schoolScopeKey);
           setLoading(false);
@@ -1287,6 +1305,23 @@ export default function AssignmentManager() {
     (!normalizedBulkSpecialty || specialtyKey(student.specialization_interest) === normalizedBulkSpecialty),
   );
   const selectedBulkStudentIds = new Set(selectedBulkStudents);
+  const recipientCount = targetingMode === 'individual'
+    ? Number(Boolean(selectedStudent) && assignableStudents.some(student => student.id === selectedStudent))
+    : selectedBulkStudents.length;
+  const assignmentCount = recipientCount * selectedRooms.length;
+  const missingInput = (() => {
+    // Retries use the original saved request, independent of the current form.
+    if (!showAssignModal || pendingAssignmentCreate || createInFlight) return '';
+    if (!recipientCount) return targetingMode === 'individual'
+      ? 'Select a student.' : 'Select at least one student.';
+    if (!selectedRooms.length) return 'Select at least one case.';
+    if (!windowStart || !windowEnd) return 'Enter the window start and end times.';
+    return '';
+  })();
+  const assignmentLabel = assignmentCount === 0 ? 'Create assignments'
+    : `Create ${assignmentCount} assignment${assignmentCount === 1 ? '' : 's'}` +
+      (targetingMode === 'bulk' ? ` for ${recipientCount} student${recipientCount === 1 ? '' : 's'}` : '');
+
 
   const filteredAssignments = assignments.filter((assignment) => {
     if (filters.status && assignment.status !== filters.status) return false;
@@ -2414,20 +2449,20 @@ export default function AssignmentManager() {
                   </div>
                 </div>
               </div>
+              {missingInput && (
+                <p id="assignment-next-step" role="status" className="mt-4 text-sm text-slate-700">
+                  {missingInput}
+                </p>
+              )}
               <div className="mt-5 sm:mt-6 sm:grid sm:grid-cols-2 sm:gap-3 sm:grid-flow-row-dense">
                 <button
                   type="button"
                   onClick={handleAssign}
-                  disabled={createInFlight}
-                  className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-blue-600 text-base font-medium text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 sm:col-start-2"
+                  disabled={createInFlight || Boolean(missingInput)}
+                  aria-describedby={missingInput ? 'assignment-next-step' : undefined}
+                  className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-blue-600 text-base font-medium text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 sm:col-start-2 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600 disabled:shadow-none"
                 >
-                  {createInFlight ? 'Creating…' : pendingAssignmentCreate ? 'Retry original assignment request' : (() => {
-                    const studentCount = targetingMode === 'individual' ? 1 : selectedBulkStudents.length;
-                    const totalAssignments = studentCount * selectedRooms.length;
-                    return targetingMode === 'individual'
-                      ? `Create ${totalAssignments} assignment${totalAssignments !== 1 ? 's' : ''}`
-                      : `Create ${totalAssignments} assignment${totalAssignments !== 1 ? 's' : ''} for ${studentCount} student${studentCount !== 1 ? 's' : ''}`;
-                  })()}
+                  {createInFlight ? 'Creating…' : pendingAssignmentCreate ? 'Retry original assignment request' : assignmentLabel}
                 </button>
                 <button
                   type="button"
@@ -2551,11 +2586,11 @@ export default function AssignmentManager() {
                             : 'bg-gray-100 text-gray-900'
                         }`}
                       >
-                        <div className="flex items-center mb-1">
+                        <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
                           <span className="text-xs font-medium">
-                            {message.role === 'student' ? 'Student' : 'Nurse'}
+                            {message.role === 'student' ? 'Student' : 'Nurse Althea'}
                           </span>
-                          <span className="text-xs ml-2 opacity-75">
+                          <span className="text-xs opacity-75">
                             {new Date(message.created_at).toLocaleString()}
                           </span>
                         </div>

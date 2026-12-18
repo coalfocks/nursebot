@@ -18,6 +18,15 @@ describe('feedback status fallback helpers', () => {
   });
   describe('mergeFeedbackRow', () => {
     const prev = { id: 'a', feedback_status: 'processing' as const, updated_at: '2026-12-12T10:00:00Z', room: { n: 1 }, grade: null as number | null };
+    it('keeps database precision when a delayed update and a new result share a millisecond', () => {
+      const saved = { ...prev, feedback_status: 'completed' as const, grade: 0, updated_at: '2026-12-12T10:00:00.202712Z' };
+      const older = { ...saved, grade: 4, updated_at: '2026-12-12T03:00:00.202711-07:00' };
+      expect(mergeFeedbackRow(saved, older)).toBe(saved);
+      expect(mergeFeedbackRow({ ...older, feedback_status: 'failed' as const }, saved)).toMatchObject(saved);
+      expect(mergeFeedbackRow(saved, { ...older, feedback_status: 'failed' as const,
+        updated_at: '2026-12-12T03:00:00.2027120-07:00' })).toBe(saved);
+    });
+
     it('applies a newer result and keeps fields it does not carry (the joined room)', () => {
       const next = mergeFeedbackRow(prev, { id: 'a', feedback_status: 'completed', updated_at: '2026-12-12T10:01:00Z', grade: 4 } as never);
       expect(next).toMatchObject({ feedback_status: 'completed', grade: 4, room: { n: 1 } });

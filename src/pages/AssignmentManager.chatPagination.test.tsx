@@ -109,7 +109,7 @@ const rows=Array.from({length:4001},(_,i)=>({id:'a-'+i,school_id:'syn-school-a',
 const pages:unknown[]=[]
 const checks:string[][]=[]
 const detailReads:unknown[]=[]
-const messages=[...Array.from({length:1001},()=>'a-0'),'a-49','a-50','a-4000'].map((assignment_id,i)=>({assignment_id,id:'m-'+i,role:'student',content:'Saved message '+i,created_at:recent}))
+const messages=[...Array.from({length:1001},()=>'a-0'),'a-49','a-50','a-4000'].map((assignment_id,i)=>({assignment_id,id:'m-'+i,role:i===1003?'assistant':'student',content:'Saved message '+i,created_at:recent}))
 let cap=1000, fault='',resume:(()=>void)|undefined
 beforeEach(()=>{cap=1000;fault='';resume=undefined;pages.length=0;checks.length=0;detailReads.length=0})
 const start=async(path='/admin/assignments')=>{
@@ -129,6 +129,7 @@ it('finds and opens record 4001 from nine scoped reads and limits message checks
   expect(row(4000).queryByText(missing)).toBeNull()
   chat(4000)
   expect(await screen.findByText('Saved message 1003')).toBeVisible()
+  expect(screen.getByText('Nurse Althea')).toBeVisible()
   expect(checks.every(ids=>ids.length<=50)).toBe(true)
   expect(checks.at(-1)).toEqual(['a-4000'])
 })

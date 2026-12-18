@@ -119,7 +119,12 @@ const fetchAttemptStartedAt = async (assignmentId: string, signal?: AbortSignal)
     console.error('Error fetching attempt start', error ?? 'attempt not found');
     throw new AttemptStartUnavailableError();
   }
-  return (data as { case_started_at?: string | null }).case_started_at ?? null;
+  const startedAt = (data as { case_started_at?: string | null }).case_started_at;
+  if (startedAt === null) return null;
+  if (typeof startedAt !== 'string' || !Number.isFinite(Date.parse(startedAt))) {
+    throw new AttemptStartUnavailableError();
+  }
+  return startedAt;
 };
 
 type RpcResult = { data: unknown; error: { code?: string; message?: string } | null };
@@ -224,7 +229,11 @@ const resolveRoomLineage = async (roomId?: number | null, strict = false): Promi
       issue = 'a stage of this sequence was not found';
       break;
     }
-    const next: number | null = data.continues_from ?? null;
+    const next: number | null = data.continues_from;
+    if (next !== null && (!Number.isSafeInteger(next) || next <= 0)) {
+      issue = 'the previous stage link could not be verified';
+      break;
+    }
     if (next && visited.has(next)) {
       issue = 'the stage sequence loops back on itself';
       break;
@@ -1274,7 +1283,10 @@ export const emrApi = {
     options: RequestOptions = {},
   ): Promise<FlowsheetObservation[]> {
     const { signal } = options;
-    const targetRooms = await getRoomLineage(roomId);
+    // A partial sequence may omit the only charted weight. Let the view retry
+    // instead of treating an incomplete read as permission to use the record.
+    const { lineage: targetRooms, issue } = await resolveRoomLineage(roomId);
+    if (issue) throw new FlowsheetReadError('Could not verify the case stages for these vitals.');
     // Attempt views read through the server-side attempt cutoff (own attempt only; rows effective after Case Start are
     // never returned, unknown start fails closed). The client filter below is applied again as defence in depth.
     const [{ data, error }, attemptStartedAt] = await Promise.all([
@@ -1303,7 +1315,13 @@ export const emrApi = {
       throw new FlowsheetReadError(error.message ?? 'Unable to load vitals');
     }
 
-    const rows = (Array.isArray(data) ? data : []).map((row) => mapVitalRow(row as VitalRow, patientId));
+    if (!Array.isArray(data) || data.some(row =>
+      !row || typeof row.id !== 'string' || !row.id || row.patient_id !== patientId ||
+      typeof row.timestamp !== 'string' || !Number.isFinite(Date.parse(row.timestamp))
+    )) {
+      throw new FlowsheetReadError('Could not verify the vitals for this patient.');
+    }
+    const rows = data.map(row => mapVitalRow(row as VitalRow, patientId));
     const scoped = rows.filter((vital) =>
       scopeMatchesContext(
         vital.overrideScope ?? 'baseline',

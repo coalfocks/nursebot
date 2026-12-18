@@ -35,6 +35,21 @@ describe('CasePatientBanner', () => {
     expect(screen.getByTestId('case-patient-banner').className).toContain('sticky');
   });
 
+  it('labels the fallback value only when the patient record supplies the weight', () => {
+    const props = { roomNumber: '402', patient: { ...patient, weightKg: 16.2 }, onBack: vi.fn() };
+    const { rerender } = render(<CasePatientBanner {...props} weight="loading" />);
+    expect(screen.queryByText('Weight on file')).toBeNull();
+    rerender(<CasePatientBanner {...props} weight={{ status: 'known', source: 'patient', kg: 16.2 }} />);
+    expect(screen.getByText('Weight on file')).toBeInTheDocument();
+    expect(screen.getByTestId('banner-weight')).toHaveTextContent('16.2 kg');
+    rerender(<CasePatientBanner {...props} weight={{ status: 'known', source: 'vitals', kg: 12, chartedAt: '2026-12-10T00:00:00Z' }} />);
+    expect(screen.queryByText('Weight on file')).toBeNull();
+    expect(screen.getByTestId('banner-weight')).toHaveTextContent('12 kg');
+    rerender(<CasePatientBanner {...props} weight={{ status: 'unavailable' }} />);
+    expect(screen.queryByText('Weight on file')).toBeNull();
+    expect(screen.queryByText('16.2 kg')).toBeNull();
+  });
+
   it('shows explicit placeholders (never a guess) for a missing code status or weight', () => {
     render(<CasePatientBanner roomNumber="412" patient={{ ...patient, codeStatus: undefined, weightKg: undefined }} onBack={vi.fn()} />);
     expect(screen.getByTestId('banner-code-status')).toHaveTextContent('Not documented');
@@ -107,4 +122,18 @@ describe('CasePatientBanner', () => {
     expect(ageFromDateOfBirth('2000-06-15', new Date('2026-06-15T12:00:00'))).toBe(26);
     expect(ageFromDateOfBirth('not-a-date')).toBeNull();
   });
+});
+
+it.each([false, true])('wraps the full name and allergy list without clipping (compact %s)', compact => {
+  const name = 'Sample-Demonstration, Alexandra-Michelle';
+  const allergies = ['Ceftriaxone (anaphylaxis)', 'Penicillin (hives)', 'Latex (swelling)'];
+  render(<CasePatientBanner roomNumber="402" compact={compact} onBack={vi.fn()}
+    patient={{ ...patient, firstName: 'Alexandra-Michelle', lastName: 'Sample-Demonstration', allergies }} />);
+  const banner = screen.getByTestId('case-patient-banner');
+  for (const value of [screen.getByRole('heading', { name }), screen.getByText(allergies.join(', '))]) {
+    expect(value).not.toHaveClass('truncate');
+    expect(value).toHaveClass('[overflow-wrap:anywhere]');
+  }
+  expect(banner).toHaveClass('overflow-y-auto');
+  expect(banner).toHaveAttribute('tabindex', '0');
 });

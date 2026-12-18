@@ -85,7 +85,7 @@ const signIn = (role: string, schoolId: string | null, id = `${role}-${schoolId}
 const ui = (url: string) => (<MemoryRouter initialEntries={[url]}><EmrDashboard /></MemoryRouter>);
 const listed = () => screen.queryAllByTestId('emr-patient-item').map((el) => el.getAttribute('data-patient-id'));
 const tab = (name: RegExp) => { const t = screen.getByRole('tab', { name }); fireEvent.mouseDown(t, { button: 0 }); fireEvent.click(t); };
-const NO_MEDS = /no active medications recorded/i;
+const NO_MEDS = /no active orders in the medication category/i;
 
 type Args = [string, string | undefined, number | null | undefined, ((m: string) => void) | undefined, ((r: string) => void) | undefined];
 const ok = (list: MedicalOrder[]) => () => Promise.resolve(list);
@@ -108,7 +108,7 @@ beforeEach(() => {
 });
 
 describe('Active Medications: loading, error with retry, confirmed results', () => {
-  it('while the read is pending: "Loading medications…", never "No active medications recorded"', async () => {
+  it('while the read is pending: "Loading medications…", never "No active orders in the Medication category"', async () => {
     signIn('school_admin', SA);
     api.listOrders.mockImplementation(() => new Promise(() => {}));
     render(ui('/emr?patientId=p201'));
@@ -120,7 +120,7 @@ describe('Active Medications: loading, error with retry, confirmed results', () 
     ['the API reports a failed read', failed()],
     ['a rejected request', () => Promise.reject(new TypeError('Failed to fetch'))],
     ['null data', () => Promise.resolve(null)],
-  ])('%s: error with Retry, not "No active medications recorded"; Retry shows the medication', async (_l, impl) => {
+  ])('%s: error with Retry, not "No active orders in the Medication category"; Retry shows the medication', async (_l, impl) => {
     signIn('school_admin', SA);
     api.listOrders.mockImplementationOnce(impl as never).mockImplementation(ok([med('m1', 'Synthetic Heparin')]) as never);
     render(ui('/emr?patientId=p201'));
@@ -131,7 +131,25 @@ describe('Active Medications: loading, error with retry, confirmed results', () 
     expect(screen.queryByTestId('meds-error')).not.toBeInTheDocument();
   });
 
-  it('a confirmed empty list says "No active medications recorded."', async () => {
+  it.each([['All orders', 'Orders'], ['MAR history', 'MAR']])('links to %s when narrative orders and dose history are separate', async (label, target) => {
+    signIn('student', SA, 'learner-1');
+    api.listPatientsForStudent.mockResolvedValue([{ ...P201, assignmentId: 'med-attempt' }]);
+    api.getMarAssignmentContext.mockResolvedValue({ assignmentId: 'med-attempt', patientId: P201.id, roomId: P201.roomId, schoolId: SA, status: 'in_progress', caseVersion: null });
+    api.listOrders.mockResolvedValue([
+      { ...med('n', 'Hydration instructions'), category: 'Nursing' },
+      { ...med('g', 'Fever instructions'), category: 'General' },
+      { ...med('d', 'Old medication'), status: 'Discontinued' },
+    ]);
+    render(ui('/emr'));
+    expect(await screen.findByText('No active orders in the Medication category.')).toBeInTheDocument();
+    expect(screen.queryByText(/no active medications recorded/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('Old medication')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    expect(screen.getByRole('tab', { name: target })).toHaveAttribute('aria-selected', 'true');
+    if (target === 'Orders') expect(screen.getByTestId('orders-probe')).toHaveAttribute('data-assignment', 'med-attempt');
+  });
+
+  it('a confirmed empty list says "No active orders in the Medication category."', async () => {
     signIn('school_admin', SA);
     api.listOrders.mockImplementation(ok([]) as never);
     render(ui('/emr?patientId=p201'));
@@ -232,7 +250,7 @@ describe('returning to Overview and other charts', () => {
 describe('no false "none" while the stage history is incomplete (both staff roles)', () => {
   const roles2 = [['school admin', () => signIn('school_admin', SA)], ['Super Admin', () => signIn('super_admin', null)]] as const;
 
-  it.each(roles2)('%s: meds only in stage A -> warning + Retry, NO "No active medications recorded"; Retry shows A', async (_who, login) => {
+  it.each(roles2)('%s: meds only in stage A -> warning + Retry, NO "No active orders in the Medication category"; Retry shows A', async (_who, login) => {
     login();
     api.listOrders
       .mockImplementationOnce(withIssue([], 'a stage of this sequence was not found') as never)
@@ -256,7 +274,7 @@ describe('no false "none" while the stage history is incomplete (both staff role
     expect(screen.queryByText(NO_MEDS)).not.toBeInTheDocument();
   });
 
-  it.each(roles2)('%s: a GENUINE empty chart still says "No active medications recorded."', async (_who, login) => {
+  it.each(roles2)('%s: a GENUINE empty chart still says "No active orders in the Medication category."', async (_who, login) => {
     login();
     api.listOrders.mockImplementation(ok([]) as never);
     render(ui('/emr?patientId=p201'));

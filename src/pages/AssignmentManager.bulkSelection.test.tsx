@@ -536,3 +536,40 @@ it('deduplicates specialty aliases on the assignment list and matches both room 
   expect(rooms.queryByRole('option', { name: 'Room EM-6' })).toBeNull();
   expect(data.requestedLabels).toEqual([]);
 });
+
+it('counts only actual recipients and explains missing inputs until ready', async () => {
+  const { user, dialog } = await openAssignmentDialog();
+  const submit = () => dialog.getByRole('button', { name: /^Create / });
+  expect(submit()).toBeDisabled();
+  expect(submit()).toHaveAccessibleDescription(/select a student/i);
+  await user.click(dialog.getByRole('button', { name: /Room IM-1/ }));
+  expect(submit()).toBeDisabled();
+  expect(submit()).not.toHaveTextContent('Create 1 assignment');
+  await user.click(dialog.getByRole('button', { name: /First IM/ }));
+  expect(submit()).toHaveTextContent('Create 1 assignment');
+  expect(submit()).toHaveAccessibleDescription(/window start and end/i);
+  expect(submit()).toBeDisabled();
+  fillWindow(dialog);
+  expect(submit()).toBeEnabled();
+  await user.click(dialog.getByRole('button', { name: 'Clear cases' }));
+  expect(submit()).toBeDisabled();
+  expect(submit()).toHaveAccessibleDescription(/select at least one case/i);
+  expect(data.rows).toHaveLength(0);
+});
+
+it('removes the bulk count and disables submission as soon as the students are cleared', async () => {
+  const { user, dialog } = await openAssignmentDialog();
+  await user.click(dialog.getByRole('radio', { name: 'Bulk by School/Specialty' }));
+  await user.click(dialog.getByRole('button', { name: /Room IM-1/ }));
+  fillWindow(dialog);
+  const submit = () => dialog.getByRole('button', { name: /^Create / });
+  expect(submit()).toBeDisabled();
+  await user.click(dialog.getByRole('button', { name: 'Select all students' }));
+  expect(submit()).toBeEnabled();
+  expect(submit()).toHaveTextContent(/for \d+ students/);
+  await user.click(dialog.getByRole('button', { name: 'Clear students' }));
+  expect(submit()).toBeDisabled();
+  expect(submit()).toHaveAccessibleDescription(/select at least one student/i);
+  expect(data.rows).toHaveLength(0);
+});
+
