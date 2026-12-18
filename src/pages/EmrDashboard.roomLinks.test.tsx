@@ -2,7 +2,7 @@
 // shared by several stages (L&D 04/05 A-C) offers explicit stage choices. Synthetic data only.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import type { Patient } from '../features/emr/lib/types';
 
@@ -221,6 +221,7 @@ function NavHarness() {
       <button onClick={() => navigate(-1)}>nav-back</button>
       <button onClick={() => navigate(1)}>nav-forward</button>
       <button onClick={() => navigate('/emr?patientId=forbidden-chart')}>nav-forbidden</button>
+      <button onClick={() => navigate(`${location.pathname}?patientId=p201&roomId=201&tab=imaging`)}>nav-imaging</button>
     </div>
   );
 }
@@ -422,4 +423,94 @@ describe('shared stages that cannot be verified, and links into verified sets', 
     expect(screen.queryByTestId('emr-stage-choices')).not.toBeInTheDocument();
     expect(screen.queryByTestId('emr-stages-unverified')).not.toBeInTheDocument();
   });
+});
+
+// A chart remount/focus restoration is not a fresh user tab activation.
+describe('latest explicit chart tab survives loading and navigation', () => {
+  const chooseTab = (name: string) => {
+    const tab = screen.getByRole('tab', { name, exact: true });
+    fireEvent.mouseDown(tab, { button: 0 });
+    fireEvent.click(tab);
+  };
+
+  it.each(['/ehr', '/emr'])('%s keeps Notes after a patient switch, late vitals and stale tab focus', async path => {
+    signIn('school_admin', SA);
+    let finishVitals!: (rows: never[]) => void;
+    const pendingVitals = new Promise<never[]>(resolve => { finishVitals = resolve; });
+    api.listVitals.mockImplementation((id: string) => id === 'p205' ? pendingVitals : Promise.resolve([]));
+    render(navUi(`${path}?patientId=p201&roomId=201&tab=vitals`));
+    await waitFor(() => expect(header()).toHaveTextContent('MRN-p201'));
+    expect(screen.getByRole('tab', { name: 'Vitals', exact: true })).toHaveAttribute('aria-selected', 'true');
+    pickListed('p205');
+    await waitFor(() => expect(header()).toHaveTextContent('MRN-p205'));
+    chooseTab('Notes');
+    // Mimic a late focus restoration from the old active tab, not a click/Enter.
+    fireEvent.focus(screen.getByRole('tab', { name: 'Vitals', exact: true }));
+    finishVitals([]);
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Notes', exact: true })).toHaveAttribute('aria-selected', 'true'));
+    expect(loc().get('tab')).toBe('notes');
+    expect(loc().get('patientId')).toBe('p205');
+    expect(header()).not.toHaveTextContent('MRN-p201');
+  });
+
+  it.each(['/ehr', '/emr'])('%s preserves explicit Notes through a delayed stage load and refresh', async path => {
+    signIn('school_admin', SA);
+    const view = render(navUi(`${path}?patientId=pld04&roomId=4401&tab=vitals`));
+    await waitFor(() => expect(header()).toHaveTextContent('Room L&D 04 A'));
+    chooseTab('Notes');
+    let finishDirectory!: (rows: Patient[]) => void;
+    api.listPatientDirectory.mockImplementationOnce(() => new Promise<Patient[]>(resolve => { finishDirectory = resolve; }));
+    click('L&D 04 B');
+    expect(loc().get('tab')).toBe('notes');
+    expect(screen.queryByTestId('emr-patient-header')).not.toBeInTheDocument();
+    finishDirectory(DIRECTORY);
+    await waitFor(() => expect(header()).toHaveTextContent('Room L&D 04 B'));
+    expect(screen.getByRole('tab', { name: 'Notes', exact: true })).toHaveAttribute('aria-selected', 'true');
+    const address = screen.getByTestId('loc').textContent ?? '';
+    view.unmount();
+    render(navUi(`${path}${address}`));
+    await waitFor(() => expect(header()).toHaveTextContent('Room L&D 04 B'));
+    expect(screen.getByRole('tab', { name: 'Notes', exact: true })).toHaveAttribute('aria-selected', 'true');
+    expect(loc().get('roomId')).toBe('4402');
+  });
+
+  it('Enter explicitly activates a focused tab but focus alone does not', async () => {
+    signIn('school_admin', SA);
+    render(navUi('/ehr?patientId=p201&roomId=201&tab=vitals'));
+    await waitFor(() => expect(header()).toHaveTextContent('MRN-p201'));
+    const notes = screen.getByRole('tab', { name: 'Notes', exact: true });
+    fireEvent.focus(notes);
+    expect(screen.getByRole('tab', { name: 'Vitals', exact: true })).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(notes, { key: 'Enter' });
+    await waitFor(() => expect(notes).toHaveAttribute('aria-selected', 'true'));
+    expect(loc().get('tab')).toBe('notes');
+  });
+});
+
+it.each(['/ehr', '/emr'])('%s honors a new deep link after an explicit tab selection without reloading chart data', async path => {
+  signIn('school_admin', SA);
+  render(navUi(`${path}?patientId=p201&roomId=201&tab=vitals`));
+  await waitFor(() => expect(header()).toHaveTextContent('MRN-p201'));
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'Notes', exact: true }), { button: 0 });
+  expect(loc().get('tab')).toBe('notes');
+  const reads = api.listPatientDirectory.mock.calls.length;
+  click('nav-imaging');
+  await waitFor(() => expect(screen.getByRole('tab', { name: 'Imaging', exact: true })).toHaveAttribute('aria-selected', 'true'));
+  expect(api.listPatientDirectory).toHaveBeenCalledTimes(reads);
+  expect(header()).toHaveTextContent('MRN-p201');
+});
+
+it.each(['/ehr', '/emr'])('%s keeps the new chart target when Notes is activated in the same navigation batch', async path => {
+  signIn('school_admin', SA);
+  render(navUi(`${path}?patientId=p201&roomId=201&tab=vitals`));
+  await waitFor(() => expect(header()).toHaveTextContent('MRN-p201'));
+  const notes = screen.getByRole('tab', { name: 'Notes', exact: true });
+  act(() => {
+    pickListed('p205');
+    fireEvent.mouseDown(notes, { button: 0 });
+  });
+  await waitFor(() => expect(header()).toHaveTextContent('MRN-p205'));
+  expect(loc().get('patientId')).toBe('p205');
+  expect(loc().get('tab')).toBe('notes');
+  expect(screen.getByRole('tab', { name: 'Notes', exact: true })).toHaveAttribute('aria-selected', 'true');
 });
