@@ -137,6 +137,18 @@ const renderImaging = (props: Partial<Parameters<typeof ImagingStudies>[0]> = {}
   render(<MemoryRouter><ImagingStudies patient={patient} {...props} /></MemoryRouter>);
 
 describe('imaging changes on the case chart', () => {
+  it('keeps the original title and read without a contradictory legacy contrast subtitle', async () => {
+    api.listImagingStudies.mockResolvedValue([{
+      ...study, orderName: 'CT (Without Contrast)', contrast: 'with', report: 'CT head without intravenous contrast.',
+    }]);
+    auth.profile = { ...roles.student };
+    renderImaging({ assignmentId: 'syn-attempt', studentView: true });
+    expect(await screen.findByText('CT (Without Contrast)')).toBeInTheDocument();
+    expect(screen.getByText('CT head without intravenous contrast.')).toBeInTheDocument();
+    expect(screen.queryByText(/\bwith contrast\b/i)).not.toBeInTheDocument();
+    expect(api.updateImagingStudy).not.toHaveBeenCalled();
+  });
+
   it.each(schoolAdmins)('are hidden for an %s (no add, delete or upload), study still viewable', async (_label, profile) => {
     auth.profile = { ...profile };
     renderImaging();
