@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AnalyticsIncompleteError, dedupeByAssignmentId, fetchAnalyticsAttempts, keysetAfter, mapAnalyticsRecord, type AnalyticsFetchClient, type AnalyticsFetchOptions, type AnalyticsFetchResult } from './analyticsFetch';
+import { AnalyticsIncompleteError, dedupeByAssignmentId, fetchAnalyticsAttempts, fetchAnalyticsReport, keysetAfter, mapAnalyticsRecord, type AnalyticsFetchClient, type AnalyticsFetchOptions, type AnalyticsFetchResult } from './analyticsFetch';
 import { computeDashboardMetrics } from './analyticsMetrics';
 import { buildAnalyticsWorkbook } from './analyticsExport';
 import { legacyFetchAnalyticsAttempts } from '../test/legacyAnalyticsFetch';
@@ -185,5 +185,52 @@ describe('dashboard and Excel totals come from the same de-duplicated authorized
     expect(sum(4)).toBe(metrics.eligibleAssignments);
     expect(sum(5)).toBe(metrics.completedAssignments);
     expect(sum(6)).toBe(metrics.assessedAssignments);
+  });
+});
+
+describe('Focused Analytics reads', () => {
+  const options = { schoolId: null, includeTest: true };
+  const fixture = () => syntheticAttempts({ schoolId: SCHOOL, total: 4017, tieAt: 1000, tieSize: 400 })
+    .map((row, index) => ({
+      ...row, room_id: index % 2 + 1, student_id: index === 4000 || index < 2 ? 'target' : 'other',
+      is_sandbox: index === 4000, feedback_debrief: { summary: 'Previously saved feedback' },
+    }));
+
+  it('loads only two full records while preserving all 4,017 filter entries across capped pages', async () => {
+    const rows = fixture();
+    const all = await fetchAnalyticsAttempts(createPagingMock({ rows }).client, options);
+    const mock = createPagingMock({ rows, maxRows: 500 });
+    const result = await fetchAnalyticsReport(mock.client, options, '1', 'target');
+    expect(result.directory.map(row => row.id)).toEqual(all.rows.map(row => row.id));
+    expect(result.rows).toEqual(all.rows.filter(row => row.room_id === 1 && row.student_id === 'target'));
+    expect(mock.log.filter(p => p.select.includes('feedback_debrief')).map(p => p.returned)).toEqual([2]);
+    expect(mock.log.filter(p => !p.select.includes('feedback_debrief'))).toHaveLength(9);
+  });
+
+  it('keeps a school boundary and sandbox exclusion through detail paging and fallback', async () => {
+    const rows = fixture();
+    const mock = createPagingMock({ rows: [...rows, { ...rows[0], id: 'foreign', school_id: 'another' }],
+      maxRows: 420, missingColumns: ['case_started_at'] });
+    const result = await fetchAnalyticsReport(mock.client, { schoolId: SCHOOL, includeTest: false }, '1', 'all');
+    expect(result.caseStartAvailable).toBe(false);
+    expect(result.directory).toHaveLength(4016);
+    expect(result.rows).toHaveLength(2008);
+    expect(result.rows.every(row => row.school_id === SCHOOL && row.room_id === 1 && !row.is_sandbox)).toBe(true);
+  });
+
+  it('does not broaden an empty selection or issue a detail request for an unrecognized ID', async () => {
+    const mock = createPagingMock({ rows: fixture().slice(0, 3) });
+    const result = await fetchAnalyticsReport(mock.client, options, '0001', 'target');
+    expect(result.rows).toHaveLength(0);
+    expect(result.directory).toHaveLength(3);
+    expect(mock.log).toHaveLength(1);
+    expect(mock.log[0].select).not.toContain('feedback_debrief');
+  });
+
+  it('rejects a changed learner even if the count and assignment ID match', async () => {
+    const mock = createPagingMock({ rows: fixture().slice(0, 3), beforeRequest: (n, data) => {
+      if (n === 1) data[0].student_id = 'replacement';
+    } });
+    await expect(fetchAnalyticsReport(mock.client, options, '1', 'all')).rejects.toThrow(/changed/);
   });
 });

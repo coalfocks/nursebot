@@ -1,5 +1,5 @@
 import { clinicalTagKey, normalizeClinicalTag } from './clinicalRoomTags';
-import { reviewCounts, reviewKeys, reviewLabels } from './analyticsReview';
+import { hasStatusMismatch, mismatchNote, reviewCounts, reviewKeys, reviewLabels } from './analyticsReview';
 import type { SheetData } from 'write-excel-file/browser';
 import { buildAttemptReviewPath } from './analyticsScope';
 import { isAssessed, componentScoreFor, unscoredFeedbackReason, buildLearnerOverview, CASE_TIMING_EXCLUSION_LABELS, caseTimingFor, completionMinutesFor, computeDashboardMetrics, safetyFlagFor, SUBSCORE_DEFINITIONS, type AnalyticsRow, type CaseTimingExclusion, type SavedComment } from './analyticsMetrics';
@@ -71,6 +71,7 @@ export function buildAnalyticsWorkbook(rows: AnalyticsRow[], origin: string, sco
         waiting: 'A completed attempt with pending, missing or failed feedback.',
         critical: 'Completed attempts with an explicit critical safety flag. Flags can overlap feedback categories.',
         concern: 'Completed attempts with an explicit concern flag. Flags can overlap feedback categories.',
+        statusMismatch: mismatchNote,
         noTime: 'Completed attempts excluded from elapsed time because timestamps were unavailable or invalid.',
       }[key]]]),
       ['Timed completions', metrics.caseTiming.validSamples, 'Both start and completion timestamps were usable.'],
@@ -98,6 +99,7 @@ export async function buildAnalyticsXlsx(rows: AnalyticsRow[], origin: string, s
   const book = new ExcelJS.Workbook();
   const reviews = new Map(rows.map(row => [row.id, row]));
   const destinations = new Map<string, string>();
+  const includeReviewNote = rows.some(hasStatusMismatch);
   const includeClinicalTags = rows.some(row => row.clinicalTags?.length);
   const currentTags = (tags: string[]) => {
     const labels = new Map<string, string>();
@@ -127,6 +129,7 @@ export async function buildAnalyticsXlsx(rows: AnalyticsRow[], origin: string, s
         values.push(!index ? 'Evaluation link' : record && isAssessed(record)
           ? origin + buildAttemptReviewPath(record.id, 'feedback', returnTo) : null);
         if (includeClinicalTags) values.push(index ? currentTags(record?.clinicalTags ?? []) : 'Current clinical tags');
+        if (includeReviewNote) values.push(!index ? 'Review note' : record && hasStatusMismatch(record) ? mismatchNote : null);
       }
       const line = worksheet.addRow(values);
       if (!index) {
@@ -136,7 +139,7 @@ export async function buildAnalyticsXlsx(rows: AnalyticsRow[], origin: string, s
           cell.font = {bold: true, color: {argb: 'FFFFFFFF'}};
           cell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FF163958'}};
           cell.alignment = {vertical:'middle', wrapText:true};
-          worksheet.getColumn(col).width = /^(Definition|Text|Safety rationale|Current clinical tags)$/.test(cell.text)
+          worksheet.getColumn(col).width = /^(Definition|Text|Safety rationale|Review note|Current clinical tags)$/.test(cell.text)
             ? 68 : /^(Assignment ID|School|Case|Learner|Reason not scored|Item)$/.test(cell.text)
               ? 40 : Math.max(22, Math.min(34, cell.text.length + 5));
         });

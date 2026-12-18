@@ -104,3 +104,9 @@ export const describeWeightSource = (weight: ResolvedWeight | null | undefined):
   if (!weight || weight.status === 'unknown') return 'No weight charted';
   return weight.source === 'vitals' ? 'Latest charted weight' : 'Patient record weight (no weight charted in vitals)';
 };
+
+/** Distinguish a record fallback from a measured value without consulting later vitals. */
+export const weightLabel = (weight: ResolvedWeight | 'loading' | null | undefined): string =>
+  weight && weight !== 'loading' && weight.status === 'known' && weight.source === 'patient'
+    ? 'Weight on file'
+    : 'Wt';

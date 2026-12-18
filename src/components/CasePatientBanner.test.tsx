@@ -35,6 +35,21 @@ describe('CasePatientBanner', () => {
     expect(screen.getByTestId('case-patient-banner').className).toContain('sticky');
   });
 
+  it('labels the fallback value only when the patient record supplies the weight', () => {
+    const props = { roomNumber: '402', patient: { ...patient, weightKg: 16.2 }, onBack: vi.fn() };
+    const { rerender } = render(<CasePatientBanner {...props} weight="loading" />);
+    expect(screen.queryByText('Weight on file')).toBeNull();
+    rerender(<CasePatientBanner {...props} weight={{ status: 'known', source: 'patient', kg: 16.2 }} />);
+    expect(screen.getByText('Weight on file')).toBeInTheDocument();
+    expect(screen.getByTestId('banner-weight')).toHaveTextContent('16.2 kg');
+    rerender(<CasePatientBanner {...props} weight={{ status: 'known', source: 'vitals', kg: 12, chartedAt: '2026-12-10T00:00:00Z' }} />);
+    expect(screen.queryByText('Weight on file')).toBeNull();
+    expect(screen.getByTestId('banner-weight')).toHaveTextContent('12 kg');
+    rerender(<CasePatientBanner {...props} weight={{ status: 'unavailable' }} />);
+    expect(screen.queryByText('Weight on file')).toBeNull();
+    expect(screen.queryByText('16.2 kg')).toBeNull();
+  });
+
   it('shows explicit placeholders (never a guess) for a missing code status or weight', () => {
     render(<CasePatientBanner roomNumber="412" patient={{ ...patient, codeStatus: undefined, weightKg: undefined }} onBack={vi.fn()} />);
     expect(screen.getByTestId('banner-code-status')).toHaveTextContent('Not documented');

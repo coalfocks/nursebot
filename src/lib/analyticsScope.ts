@@ -89,7 +89,7 @@ export const effectiveFromDate = (scope: AnalyticsScope, now: Date = new Date())
 export const effectiveToDate = (scope: AnalyticsScope, now = new Date()): string =>
   scope.time === 'all' ? '' : (scope.time === 'custom' && scope.to) || now.toISOString().slice(0, 10);
 
-export function matchesAnalyticsSpecialty(row: AnalyticsRow, specialty: string): boolean {
+export function matchesAnalyticsSpecialty(row: Pick<AnalyticsRow, 'specialty' | 'specialties'>, specialty: string): boolean {
   if (specialty === 'all' || row.specialty === specialty) return true;
   const names = analyticsSpecialtyNames(row);
   if (names.includes(specialty)) return true;

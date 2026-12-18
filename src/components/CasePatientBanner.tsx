@@ -3,7 +3,7 @@ import { ArrowLeft } from 'lucide-react';
 import type { Patient } from '../features/emr/lib/types';
 import { ageFromDateOfBirth } from '../lib/patientAge';
 import { codeStatusDisplay } from '../features/emr/lib/codeStatus';
-import { formatResolvedWeight, resolvePatientWeight, type ResolvedWeight } from '../features/emr/lib/patientWeight';
+import { formatResolvedWeight, resolvePatientWeight, weightLabel, type ResolvedWeight } from '../features/emr/lib/patientWeight';
 
 export type CasePatientBannerProps = {
   roomNumber: string | number | null;
@@ -116,7 +116,7 @@ export function CasePatientBanner({ roomNumber, statusBadge, caseContext, patien
             )}
             {patient && (
               <Fact
-                label="Wt"
+                label={weightLabel(weightLoading ? 'loading' : resolvedWeight)}
                 muted={weightLoading || resolvedWeight?.status !== 'known'}
                 hideWhenCompact
                 compact={compact}

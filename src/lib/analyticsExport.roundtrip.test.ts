@@ -4,7 +4,7 @@ import ExcelJS from 'exceljs';
 import writeXlsxFile from 'write-excel-file/node';
 import { analyticsFixture, rawAnalyticsRecord } from '../test/analyticsFixture';
 import { createPagingMock, mockId } from '../test/postgrestPagingMock';
-import { fetchAnalyticsAttempts, mapAnalyticsRecord } from './analyticsFetch';
+import { fetchAnalyticsAttempts, fetchAnalyticsReport, mapAnalyticsRecord } from './analyticsFetch';
 import { buildAnalyticsWorkbook } from './analyticsExport';
 import { computeDashboardMetrics } from './analyticsMetrics';
 import { describeAnalyticsScope, formatScopeDescription, DEFAULT_ANALYTICS_SCOPE, filterAnalyticsRows, serializeAnalyticsScope } from './analyticsScope';
@@ -119,4 +119,45 @@ it('keeps the same UTC calendar day and IDs across the dashboard and Excel at mi
   expect(['A2','A3'].map(c=>attempts.getCell(c).value)).toEqual(['synthetic-attempt-1','synthetic-attempt-2']);
   expect(book.getWorksheet('Case performance')!.getCell('G2').value).toBe(metrics.assessedAssignments);
   expect(book.getWorksheet('Definitions')!.getCell('B2').value).toBe(description);
+});
+
+it('exports exactly the two matching attempts after a filtered return with no saved scores', async () => {
+  const learnerId = mockId(4555);
+  const returnTo = '/admin/analytics?school=all&case=80&learner=' + learnerId + '&test=1';
+  const target = [0, 1].map(i => ({
+    ...rawAnalyticsRecord(analyticsFixture(i, {
+      id: mockId(5000 + i), studentId: learnerId, studentName: 'Practice account',
+      roomId: 80, roomNumber: '210', status: i ? 'bedside' : 'completed',
+      feedbackStatus: i ? 'pending' : 'failed', feedbackDebrief: null,
+      communicationScore: null, mdmScore: null, overallScore: null,
+      communicationBreakdown: null, mdmBreakdown: null, completedAt: i ? null : '2026-10-03T10:20:00Z',
+    })),
+    is_sandbox: true,
+  }));
+  const api = createPagingMock({ rows: [...source, ...target], maxRows: 250 });
+  const result = await fetchAnalyticsReport(api.client, { schoolId: null, includeTest: true }, '80', learnerId);
+  const rows = result.rows.map(row => mapAnalyticsRecord(row, new Map(), true));
+  expect(rows).toHaveLength(2);
+  const metrics = computeDashboardMetrics(rows, 1);
+  expect(metrics.completedAssignments).toBe(1);
+  expect(metrics.assessedAssignments).toBe(0);
+  const workbook = new ExcelJS.Workbook();
+  const sheets = buildAnalyticsWorkbook(rows, 'https://example.test', 'Filtered practice', returnTo);
+  await workbook.xlsx.load(await writeXlsxFile(sheets).toBuffer());
+  const cases = workbook.getWorksheet('Case performance')!;
+  expect(cases.getCell('E2').value).toBe(2);
+  expect(cases.getCell('F2').value).toBe(1);
+  const attempts = workbook.getWorksheet('Learner attempts')!;
+  expect(attempts.rowCount).toBe(3);
+  for (const i of [2, 3]) {
+    const row = attempts.getRow(i);
+    const expected = target.find(record => record.id === row.getCell(1).value)!;
+    expect(row.getCell(6).value).toBe(expected.status);
+    expect(row.getCell(7).value).toBe(expected.feedback_status);
+    expect(row.getCell(8).text).toBe('');
+    expect(row.getCell(9).text).toBe('');
+    const link = new URL(row.getCell(attempts.columnCount).text);
+    expect(link.searchParams.get('attempt')).toBe(expected.id);
+    expect(link.searchParams.get('returnTo')).toBe(returnTo);
+  }
 });

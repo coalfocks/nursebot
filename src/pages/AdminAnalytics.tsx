@@ -1,17 +1,17 @@
 import { assignedLearnerCount, isClassroomAttempt } from '../lib/classroomAttempts';
 import './AnalyticsAttempts.css';
 import { clinicalTagKey } from '../lib/clinicalRoomTags';
-import { outcomeKeys, reviewCounts, reviewKeys, reviewLabels, type ReviewFocus } from '../lib/analyticsReview';
+import { hasStatusMismatch, mismatchNote, outcomeKeys, reviewCounts, reviewKeys, reviewLabels, type ReviewFocus } from '../lib/analyticsReview';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Download, ExternalLink, FileText, Loader2, RefreshCw } from 'lucide-react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import AdminLayout from '../components/admin/AdminLayout';
 import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
 import { useAuthStore } from '../stores/authStore';
 import { hasAdminAccess, isSuperAdmin } from '../lib/roles';
 import { supabase } from '../lib/supabase';
 import { CASE_START_UNAVAILABLE_NOTICE, describeAnalyticsLoadError } from '../lib/analyticsQuery';
-import { dedupeByAssignmentId, fetchAnalyticsAttempts, mapAnalyticsRecord, specialtyIdsFor, type AnalyticsFetchClient } from '../lib/analyticsFetch';
+import { fetchAnalyticsReport, mapAnalyticsChoice, mapAnalyticsRecord, specialtyIdsFor, type AnalyticsFetchClient } from '../lib/analyticsFetch';
 import { unscoredFeedbackReason, analyticsSpecialtyNames, normalizeThemeMinimum, THEME_MINIMUM_OPTIONS, buildLearnerOverview, safetyFlagFor, computeDashboardMetrics, computeGroupedAnalytics, extractRecurringBehaviorThemes, extractRubricComponentThemes, isAssessed, isEvaluated, type AnalyticsRow } from '../lib/analyticsMetrics';
 import { ANALYTICS_PATH, ANALYTICS_STATUSES, buildAttemptReviewPath, DEFAULT_ANALYTICS_SCOPE, describeAnalyticsScope, effectiveFromDate, effectiveToDate, filterAnalyticsRows, formatScopeDescription, matchesAnalyticsSpecialty, parseAnalyticsScope, serializeAnalyticsScope, TIME_SCOPE_LABELS, TIME_SCOPES, type AnalyticsScope, type AttemptReviewPanel } from '../lib/analyticsScope';
 
@@ -23,7 +23,7 @@ const pct = (value: number | null) => value == null ? '—' : `${value}%`;
 /** Loading, failed, and loaded are distinct: nothing renders as 0/empty until a load has succeeded. */
 type LoadState = { status: 'loading' }
   | { status: 'error'; message: string }
-  | { status: 'ready'; rows: AnalyticsRow[]; caseStartUnavailable: boolean; tagsUnavailable: boolean; missingSpecialties: boolean };
+  | { status: 'ready'; rows: AnalyticsRow[]; directory?: ReturnType<typeof mapAnalyticsChoice>[]; caseStartUnavailable: boolean; tagsUnavailable: boolean; missingSpecialties: boolean };
 const EMPTY_ANALYTICS_ROWS: AnalyticsRow[] = [];
 
 export default function AdminAnalytics() {
@@ -54,9 +54,16 @@ export default function AdminAnalytics() {
 
   const scope = useMemo(() => parseAnalyticsScope(searchParams), [searchParams]);
   const urlSchoolParam = superAdmin ? scopedSchoolId ?? 'all' : null;
-  const loadKey = JSON.stringify([userId, profile?.role, scopedSchoolId, scope.includeTest, reloadKey]);
+  const baseKey = JSON.stringify([userId, profile?.role, scopedSchoolId, scope.includeTest, reloadKey]);
+  // Once a full report is loaded, narrowing filters remains instantaneous.
+  const fullReport = snapshot.key === baseKey && snapshot.load.status === 'ready';
+  const caseFilter = fullReport ? 'all' : scope.caseId;
+  const learnerFilter = fullReport ? 'all' : scope.learnerId;
+  const loadKey = caseFilter === 'all' && learnerFilter === 'all'
+    ? baseKey : JSON.stringify([baseKey, caseFilter, learnerFilter]);
   const load: LoadState = snapshot.key === loadKey ? snapshot.load : { status: 'loading' };
-  const rows = load.status === 'ready' ? load.rows : EMPTY_ANALYTICS_ROWS;
+  const rows = load.status === 'ready' ? load.directory ?? load.rows : EMPTY_ANALYTICS_ROWS;
+  const attempts = load.status === 'ready' ? load.rows : EMPTY_ANALYTICS_ROWS;
   const caseStartUnavailable = load.status === 'ready' && load.caseStartUnavailable;
   const updateScope = (patch: Partial<AnalyticsScope>) => {
     const next = { ...scope, ...patch };
@@ -98,11 +105,15 @@ export default function AdminAnalytics() {
     const run = async () => {
       try {
         // Every authorized attempt exactly once (keyset paging + exact-count check); throws rather than return a partial set.
-        const { rows: raw, caseStartAvailable, clinicalTagsAvailable } = await fetchAnalyticsAttempts(supabase as unknown as AnalyticsFetchClient, { schoolId: scopedSchoolId, includeTest, signal, onPage: watchRequest });
+        const { rows: raw, directory, caseStartAvailable, clinicalTagsAvailable } = await fetchAnalyticsReport(
+          supabase as unknown as AnalyticsFetchClient, { schoolId: scopedSchoolId, includeTest, signal, onPage: watchRequest },
+          caseFilter, learnerFilter,
+        );
         if (signal.aborted) return;
         // Test users can also have non-sandbox attempts. Apply the same scope to every selector and report.
         const eligible = includeTest ? raw : raw.filter(isClassroomAttempt);
-        const specialtyIds = specialtyIdsFor(eligible);
+        const choices = directory === raw ? eligible : includeTest ? directory : directory.filter(isClassroomAttempt);
+        const specialtyIds = specialtyIdsFor(choices);
         const specialtyMap = new Map<string, string>();
         if (specialtyIds.length) {
           watchRequest();
@@ -112,8 +123,10 @@ export default function AdminAnalytics() {
             if (item.name?.trim()) specialtyMap.set(item.id, item.name.trim());
           }
         }
-        const mapped: AnalyticsRow[] = dedupeByAssignmentId(eligible).map((item) => mapAnalyticsRecord(item, specialtyMap, caseStartAvailable));
-        if (!signal.aborted) setSnapshot({ key: loadKey, load: { status: 'ready', rows: mapped, caseStartUnavailable: !caseStartAvailable,
+        const mapped: AnalyticsRow[] = eligible.map((item) => mapAnalyticsRecord(item, specialtyMap, caseStartAvailable));
+        if (!signal.aborted) setSnapshot({ key: loadKey, load: { status: 'ready', rows: mapped,
+          directory: directory === raw ? undefined : choices.map(item => mapAnalyticsChoice(item, specialtyMap)),
+          caseStartUnavailable: !caseStartAvailable,
           tagsUnavailable: clinicalTagsAvailable === false, missingSpecialties: specialtyIds.some(id => !specialtyMap.has(id)) } });
       } catch (err) {
         if (!signal.aborted) setSnapshot({ key: loadKey, load: { status: 'error', message: describeAnalyticsLoadError(err) } });
@@ -123,7 +136,7 @@ export default function AdminAnalytics() {
     };
     run();
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [userId, adminAccess, schoolMissing, scopedSchoolId, scope.includeTest, loadKey]);
+  }, [userId, adminAccess, schoolMissing, scopedSchoolId, scope.includeTest, loadKey, caseFilter, learnerFilter]);
 
   const ready = load.status === 'ready';
   const incompleteLabels = load.status === 'ready' && load.missingSpecialties;
@@ -160,7 +173,7 @@ export default function AdminAnalytics() {
   const dateProblem = invalidDate ? 'Enter a valid date for each boundary, or clear the date filter.'
     : scope.time === 'custom' && scope.from && scope.from > effectiveToDate(scope, asOf)
       ? 'Choose an end date on or after the start date.' : null;
-  const filteredRows = useMemo(() => dateProblem || specialtyBlocked || topicBlocked ? EMPTY_ANALYTICS_ROWS : filterAnalyticsRows(rows, scope, asOf), [rows, scope, asOf, dateProblem, specialtyBlocked, topicBlocked]);
+  const filteredRows = useMemo(() => dateProblem || specialtyBlocked || topicBlocked ? EMPTY_ANALYTICS_ROWS : filterAnalyticsRows(attempts, scope, asOf), [attempts, scope, asOf, dateProblem, specialtyBlocked, topicBlocked]);
   const selectedLearner = scope.learnerId === 'all' ? null : learners.find((item) => item.id === scope.learnerId) ?? null;
   const selectedCase = scope.caseId === 'all' ? null : cases.find((item) => String(item.id) === scope.caseId) ?? null;
   const schoolName = !scopedSchoolId ? (superAdmin ? 'All schools' : 'Your school')
@@ -350,6 +363,14 @@ export default function AdminAnalytics() {
             <span id={`${target}-shortcut-detail`} className="mt-1 block text-xs text-slate-600">{detail}</span>
           </button>)}
         </nav>
+        {counts.statusMismatch > 0 && <aside aria-label="Completion status review"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <span>Some open attempts have saved feedback. Their scores are excluded from completed averages.</span>
+          <button type="button" className="font-semibold underline underline-offset-2"
+            onClick={() => { updateScope({focus:'statusMismatch'}); jumpTo('analytics-learner-attempts'); }}>
+            Review {counts.statusMismatch} status {counts.statusMismatch === 1 ? 'mismatch' : 'mismatches'}
+          </button>
+        </aside>}
         <section aria-label="Completion and feedback" className="rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="grid grid-cols-3 divide-x divide-slate-100">{[
             ['Completed / assigned', `${metrics.completedAssignments} / ${metrics.eligibleAssignments}`, `${pct(metrics.completionRate)} completed · ${metrics.participatingLearners} of ${metrics.eligibleLearners} learners participating`],
@@ -394,7 +415,7 @@ export default function AdminAnalytics() {
             </Panel>
         <GroupedTable rows={filteredRows} groupBy="specialty" />
         {superAdmin && <GroupedTable rows={filteredRows} groupBy="school" />}</div></details>
-        <details id="analytics-learner-attempts" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5"><summary className="cursor-pointer font-semibold text-slate-900">Learner attempts and evidence links ({filteredRows.length})</summary><div className="mt-3"><p className="mb-4 text-xs text-slate-500">These are the same attempts the Download Excel button exports.</p><PagedRows rows={filteredRows} label="learner attempts" pageSize={25}>{(page) => <LearnerTable rows={page} onOpen={openAttempt} />}</PagedRows></div></details>
+        <AttemptList rows={filteredRows} onOpen={openAttempt} />
       </>}
       <p className="text-xs text-slate-600">These results describe simulation performance. They do not certify clinical competence. Completion and performance exclude cancelled assignments. Missing scores are excluded from averages.</p>
     </div>
@@ -428,10 +449,40 @@ function OutcomeChart({counts, completed, focus, select}: {
 function Panel({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) { return <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h2 className="font-semibold text-slate-900">{title}</h2><p className="mt-1 text-xs text-slate-500">{subtitle}</p><div className="mt-4">{children}</div></section>; }
 function EmptyState({ noData }: { noData: boolean }) { return <div role="status" className="rounded-2xl border border-slate-200 bg-white p-12 text-center"><FileText className="mx-auto h-8 w-8 text-slate-400" /><h2 className="mt-3 font-semibold text-slate-900">{noData ? 'No authorized attempts in this school scope yet' : 'No authorized attempts match these filters'}</h2><p className="mt-1 text-sm text-slate-600">{noData ? 'Analytics loaded successfully and returned no attempts. Choose another school or include test/sandbox data.' : 'Analytics loaded successfully. Try widening the date, case, or learner filters.'} Missing data is shown as unavailable, not as zero.</p></div>; }
 function FeedbackLabel({ row }: { row: AnalyticsRow }) {
+  if (hasStatusMismatch(row)) return <span className="font-medium text-amber-900">{mismatchNote}</span>;
   const reason = unscoredFeedbackReason(row);
   return reason ? <span>Not scored · {reason}</span> : <>{row.feedbackStatus ?? 'missing'}</>;
 }
-function LearnerTable({ rows, onOpen }: { rows: AnalyticsRow[]; onOpen: (attemptId: string, panel?: AttemptReviewPanel) => void }) {
+type AttemptListProps = { rows: AnalyticsRow[]; onOpen: (attemptId: string, panel?: AttemptReviewPanel) => void };
+
+function AttemptList({ rows, onOpen }: AttemptListProps) {
+  // The return hint can only locate an already authorized row. Never widen the scope to find it.
+  const { state } = useLocation();
+  const reviewedId = typeof state?.reviewedAttempt === 'string' ? state.reviewedAttempt : null;
+  const index = reviewedId ? rows.findIndex(row => row.id === reviewedId) : -1;
+  return (
+    <details id="analytics-learner-attempts" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5">
+      <summary className="cursor-pointer font-semibold text-slate-900">Learner attempts and evidence links ({rows.length})</summary>
+      <div className="mt-3">
+        <p className="mb-4 text-xs text-slate-500">These are the same attempts the Download Excel button exports.</p>
+        <PagedRows rows={rows} label="learner attempts" pageSize={25} initialIndex={index}>
+          {page => <LearnerTable rows={page} onOpen={onOpen} reviewedId={reviewedId} />}
+        </PagedRows>
+      </div>
+    </details>
+  );
+}
+
+function LearnerTable({ rows, onOpen, reviewedId }: AttemptListProps & { reviewedId: string | null }) {
+  const reviewedRow = useRef<HTMLTableRowElement>(null);
+  useLayoutEffect(() => {
+    const row = reviewedRow.current;
+    const list = row?.closest('details');
+    if (!row || !list) return;
+    list.open = true;
+    row.focus({ preventScroll: true });
+    row.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+  }, []);
   const headings = ['Learner', 'Case', 'Status', 'Feedback', 'Communication', 'Clinical reasoning', 'Review'];
   const score = (value: number | null) => value == null ? '—' : `${value}/5`;
   return <div className="analytics-attempts">
@@ -440,7 +491,8 @@ function LearnerTable({ rows, onOpen }: { rows: AnalyticsRow[]; onOpen: (attempt
         <tr role="row">{headings.map(title => <th key={title} scope="col" role="columnheader">{title}</th>)}</tr>
       </thead>
       <tbody role="rowgroup">
-        {rows.map(row => <tr role="row" key={row.id} className="border-b border-slate-200 last:border-0">
+        {rows.map(row => <tr role="row" key={row.id} tabIndex={-1} ref={row.id === reviewedId ? reviewedRow : undefined}
+          className="border-b border-slate-200 last:border-0 focus:bg-blue-50 focus:outline focus:outline-2 focus:outline-blue-600">
           <td role="cell" className="font-semibold">{row.studentName}</td>
           <td role="cell">Room {row.roomNumber}<span className="block text-xs text-slate-500">{row.specialty}</span>
             {!!row.clinicalTags?.length && <span className="block text-xs text-teal-800">{row.clinicalTags.join(' · ')}</span>}

@@ -28,7 +28,7 @@ import { isLearnerChartView, redactStaffIdentity } from '../features/emr/lib/sta
 import { LabResults } from '../features/emr/components/LabResults';
 import { VitalSignsComponent } from '../features/emr/components/VitalSigns';
 import { formatVitalValue, selectLatestVitals, sortVitalsLatestFirst } from '../features/emr/lib/vitalSelection';
-import { formatResolvedWeight, formatWeightKg } from '../features/emr/lib/patientWeight';
+import { formatResolvedWeight, formatWeightKg, weightLabel } from '../features/emr/lib/patientWeight';
 import { publishChartVitals } from '../features/emr/lib/chartVitalsRead';
 import { useResolvedPatientWeight } from '../hooks/useResolvedPatientWeight';
 import { codeStatusDisplay } from '../features/emr/lib/codeStatus';
@@ -1179,7 +1179,7 @@ export default function EmrDashboard() {
                 {educatorAccess && <span>DOB: {formatCalendarDate(selectedPatient.dateOfBirth)}</span>}
                 <span className={showAdminLayout ? 'font-semibold text-foreground' : 'font-semibold text-white'}>Age: {patientAge ?? '—'}</span>
                 <span data-testid="emr-header-weight" className={showAdminLayout ? 'font-semibold text-foreground' : 'font-semibold text-white'}>
-                  Wt: {headerWeight === 'loading' ? '…' : formatResolvedWeight(headerWeight)}
+                  {weightLabel(headerWeight)}: {headerWeight === 'loading' ? '…' : formatResolvedWeight(headerWeight)}
                 </span>
                 {headerWeight && headerWeight !== 'loading' && headerWeight.status === 'unavailable' && (
                   <button
