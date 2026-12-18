@@ -70,6 +70,73 @@ function administrationTime(hours: number | null | undefined) {
   return hours === 1 ? '1 hour prior' : `${hours} hours prior`;
 }
 
+// Manual packets are frozen dose histories. Read orders separately, on demand,
+// using the same patient, room lineage and assignment scope as the Orders tab.
+function ChartMedicationOrders({ patientId, roomId, assignmentId }: {
+  patientId: string;
+  roomId: number;
+  assignmentId?: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [rows, setRows] = useState<MedicalOrder[] | 'loading' | 'error'>('loading');
+
+  useEffect(() => {
+    if (!expanded) return;
+    let current = true;
+    let incomplete = false;
+    const fail = () => { incomplete = true; };
+    async function read() {
+      try {
+        const orders = await withTimeout(
+          emrApi.listOrders(patientId, assignmentId, roomId, fail, fail),
+          'Medication orders', 15000,
+        );
+        if (!current) return;
+        if (incomplete || !Array.isArray(orders)) return setRows('error');
+        setRows(orders.filter(order => order.category === 'Medication' && !order.deletedAt
+          && order.patientId === patientId && (order.assignmentId == null || order.assignmentId === assignmentId)));
+      } catch {
+        if (current) setRows('error');
+      }
+    }
+    void read();
+    return () => { current = false; };
+  }, [expanded, retry, patientId, roomId, assignmentId]);
+
+  return (
+    <div className="space-y-2 text-sm">
+      <Button type="button" variant="outline" size="sm" aria-expanded={expanded}
+        onClick={() => { setRows('loading'); setExpanded(!expanded); }}>
+        {expanded ? 'Hide medication orders' : 'View medication orders'}
+      </Button>
+      {expanded && (
+        <section aria-label="Chart medication orders" className="rounded-md border bg-muted/10 p-3">
+          <p className="mb-2 text-muted-foreground">Orders from this chart. Check the administration history below to confirm which doses were given.</p>
+          {rows === 'loading' ? <p role="status">Loading medication orders…</p>
+            : rows === 'error' ? (
+              <div role="alert">
+                Could not verify medication orders.
+                <Button type="button" size="sm" variant="outline" className="ml-2"
+                  onClick={() => { setRows('loading'); setRetry(n => n + 1); }}>Retry medication orders</Button>
+              </div>
+            ) : rows.length === 0 ? <p>No medication orders in this chart.</p> : (
+              <ul className="divide-y">
+                {rows.map(order => (
+                  <li key={order.id} className="grid gap-1 py-2 [overflow-wrap:anywhere] sm:grid-cols-[1fr_1fr_auto]">
+                    <span className="font-medium">{order.orderName}</span>
+                    <span>{[order.dose, order.route, order.frequency].filter(Boolean).join(' · ') || '—'}</span>
+                    <span>{order.status}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+        </section>
+      )}
+    </div>
+  );
+}
+
 export function MedicationAdministrationRecord({ patient, assignmentId, caseVersion, readOnly = false, forceBaseline = false }: MedicationAdministrationRecordProps) {
   const { profile } = useAuthStore();
   const actorId = profile?.id ?? 'anonymous';
@@ -94,8 +161,8 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
   const { capture, isCurrent } = useRequestIdentity(scopeKey);
   const [events, setEvents] = useState<MarAdministrationEvent[]>([]);
   const [orders, setOrders] = useState<MedicalOrder[]>([]);
-  const [historyHours, setHistoryHours] = useState(adminContext ? '72' : '12');
-  useEffect(() => { setHistoryHours(adminContext ? '72' : '12'); }, [adminContext, scopeKey]);
+  const [historyHours, setHistoryHours] = useState('72');
+  useEffect(() => { setHistoryHours('72'); }, [adminContext, scopeKey]);
   const [categoryFilter, setCategoryFilter] = useState<'all' | typeof categories[number]>('all');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
@@ -657,9 +724,13 @@ export function MedicationAdministrationRecord({ patient, assignmentId, caseVers
               <Button onClick={addManual} disabled={!manual.medicationName.trim()}>Add to preview</Button>
             </div>
           )}
+          {path === 'manual' && !loading && !error && !setupBlocked && patient.roomId && (scopeAssignmentId || adminContext) && (
+            <ChartMedicationOrders key={scopeKey} patientId={patient.id} roomId={patient.roomId}
+              assignmentId={scopeAssignmentId ?? undefined} />
+          )}
           <div className="flex flex-wrap gap-2">
             <div className="relative min-w-[220px] flex-1"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input className="pl-9" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search medication" /></div>
-            <Select value={historyHours} onValueChange={setHistoryHours}><SelectTrigger className="w-32"><SelectValue /></SelectTrigger><SelectContent>{['12','24','48','72'].map((hours) => <SelectItem key={hours} value={hours}>{hours} hours</SelectItem>)}</SelectContent></Select>
+            <Select value={historyHours} onValueChange={setHistoryHours}><SelectTrigger aria-label="Medication history window" className="w-32"><SelectValue /></SelectTrigger><SelectContent>{['12','24','48','72'].map((hours) => <SelectItem key={hours} value={hours}>{hours} hours</SelectItem>)}</SelectContent></Select>
             <Select value={categoryFilter} onValueChange={(value: 'all' | typeof categories[number]) => setCategoryFilter(value)}><SelectTrigger className="w-36"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All groups</SelectItem>{categories.map((category) => <SelectItem key={category} value={category}>{category}</SelectItem>)}</SelectContent></Select>
           </div>
           {error && <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">

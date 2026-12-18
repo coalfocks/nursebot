@@ -9,6 +9,7 @@ import { safeAnalyticsReturnPath } from '../lib/analyticsScope';
 type Result = { data: unknown; error: unknown };
 const mocks = vi.hoisted(() => ({
   signals: [] as AbortSignal[],
+  reads: [] as Array<{ columns: string; filters: Record<string, unknown> }>,
   responses: [] as Array<Promise<Result>>,
   fallback: { data: [], error: null } as Result,
   download: vi.fn(),
@@ -19,8 +20,19 @@ vi.mock('../components/admin/SchoolScopeSelector', () => ({ default: () => <span
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => mocks.auth }));
 vi.mock('../lib/analyticsExport', () => ({ downloadAnalyticsWorkbook: mocks.download }));
 vi.mock('../lib/supabase', () => ({ supabase: { from: () => {
-  const query = { abortSignal: (signal: AbortSignal) => { mocks.signals.push(signal); return query; }, select: () => query, order: () => query, range: () => query, eq: () => query, in: () => query, or: () => query, limit: () => query,
+  const read = { columns: '', filters: {} as Record<string, unknown> };
+  const query = { abortSignal: (signal: AbortSignal) => { mocks.signals.push(signal); return query; }, select: (columns: string) => { read.columns = columns; mocks.reads.push(read); return query; }, order: () => query, range: () => query, eq: (column: string, value: unknown) => { read.filters[column] = value; return query; }, in: () => query, or: () => query, limit: () => query,
     then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) => (mocks.responses.shift() ?? Promise.resolve(mocks.fallback))
+      .then(result => {
+        if (!Array.isArray(result.data) || !read.columns.includes('room_id')) return result;
+        const data = result.data.filter(row => ['student_id', 'room_id'].every(key =>
+          !(key in read.filters) || row[key] === read.filters[key]));
+        // A directory response deliberately has no scores, comments or assessment status.
+        const selected = data.map(row => read.columns.includes('feedback_debrief') ? row
+          : Object.fromEntries(Object.entries(row).filter(([key]) =>
+            ['id', 'school_id', 'is_sandbox', 'student_id', 'room_id', 'created_at', 'student', 'room', 'school'].includes(key))));
+        return { ...result, data: selected };
+      })
       // PostgREST reports the exact total when asked; these fixtures are single-page, so it is the page length.
       .then((result) => ({ count: Array.isArray(result.data) ? result.data.length : null, ...result })).then(resolve, reject) };
   return query;
@@ -34,7 +46,7 @@ const deferred = () => { let resolve!: (value: Result) => void; const promise = 
 function ReviewStub() {
   const [params] = useSearchParams();
   const back = safeAnalyticsReturnPath(params.get('returnTo'));
-  return <div><p>Reviewing {params.get('attempt')} ({params.get('panel')})</p>{back && <Link to={back}>Back to Analytics</Link>}</div>;
+  return <div><p>Reviewing {params.get('attempt')} ({params.get('panel')})</p>{back && <Link to={back} state={{ reviewedAttempt: params.get('attempt') }}>Back to Analytics</Link>}</div>;
 }
 function LocationProbe() { const location = useLocation(); return <output aria-label="location">{location.pathname}{location.search}</output>; }
 const renderAt = (entry: string) => render(<MemoryRouter initialEntries={[entry]}><Routes>
@@ -47,6 +59,7 @@ const exportButton = () => screen.getByRole('button', { name: /Download Excel|Pr
 beforeEach(() => {
   mocks.responses = [];
   mocks.signals = [];
+  mocks.reads = [];
   mocks.fallback = { data: rows, error: null };
   mocks.download.mockReset();
   mocks.auth.profile.id = 'synthetic-admin';
@@ -702,4 +715,123 @@ it('keeps excluded test accounts out of report filters until inclusion is enable
   fireEvent.click(exportButton());
   await waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(2));
   expect(mocks.download.mock.calls[1][0].map((x:{id:string}) => x.id).sort()).toEqual([rows[0].id, simulation.id].sort());
+});
+
+it('surfaces open attempts with saved feedback and follows their evidence without granting feedback access', async () => {
+  mocks.fallback = { data: [
+    rawAnalyticsRecord(analyticsFixture(0, {status:'bedside',completedAt:null})),
+    rawAnalyticsRecord(analyticsFixture(1, {status:'bedside'})),
+    rawAnalyticsRecord(analyticsFixture(2)),
+    rawAnalyticsRecord(analyticsFixture(3, {status:'assigned',feedbackStatus:'pending',completedAt:null})),
+  ], error: null };
+  renderAt('/admin/analytics');
+  await screen.findByText('Completed / assigned');
+  fireEvent.click(screen.getByRole('button',{name:'Review 2 status mismatches'}));
+  expect(scopeText()).toContain('2 attempts in scope');
+  expect(screen.getByLabelText('Review focus')).toHaveValue('statusMismatch');
+  expect(screen.getByRole('region', {name:'Completion and feedback'})).toHaveTextContent('0 / 2');
+  const table = screen.getByRole('table',{name:'Learner attempts'});
+  expect(within(table).getAllByText(/Excluded from completed averages/)).toHaveLength(2);
+  expect(within(table).queryByRole('button',{name:'Open saved feedback'})).toBeNull();
+  fireEvent.click(within(table).getAllByRole('button',{name:'Open evidence'})[0]);
+  await screen.findByText(/Reviewing synthetic-attempt-[01] \(evidence\)/);
+  fireEvent.click(screen.getByRole('link',{name:'Back to Analytics'}));
+  await screen.findByText('Completed / assigned');
+  expect(screen.getByLabelText('Review focus')).toHaveValue('statusMismatch');
+  fireEvent.click(exportButton());
+  await waitFor(()=>expect(mocks.download).toHaveBeenCalledOnce());
+  const [records, description, path] = mocks.download.mock.calls[0];
+  expect(records.map((r:{id:string})=>r.id).sort()).toEqual(['synthetic-attempt-0','synthetic-attempt-1']);
+  expect(description).toContain('Completion status mismatch');
+  expect(path).toContain('focus=statusMismatch');
+});
+
+describe('Returning to a selected case or learner', () => {
+  it('reads full assessments only for the selected pair and preserves the full filter list', async () => {
+    renderAt('/admin/analytics?case=2&learner=synthetic-learner-3');
+    await screen.findByText('Completed / assigned');
+    expect(mocks.reads[0].columns).not.toMatch(/feedback|breakdown|safety_result|grade|score/);
+    expect(mocks.reads[0].filters).toEqual({ school_id: 'synthetic-school', is_sandbox: false });
+    expect(mocks.reads[1].filters).toEqual({ ...mocks.reads[0].filters, room_id: 2, student_id: 'synthetic-learner-3' });
+    expect(mocks.reads[1].columns).toContain('feedback_debrief');
+    expect(within(screen.getByLabelText('Learner')).getAllByRole('option')).toHaveLength(5);
+    expect(within(screen.getByLabelText('Case')).getAllByRole('option')).toHaveLength(3);
+    fireEvent.click(exportButton());
+    await waitFor(() => expect(mocks.download).toHaveBeenCalledOnce());
+    expect(mocks.download.mock.calls[0][0].map((row: { id: string }) => row.id)).toEqual([rows[3].id]);
+    fireEvent.change(screen.getByLabelText('Learner'), { target: { value: 'all' } });
+    expect(await screen.findByText('Learner attempts and evidence links (2)')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Case'), { target: { value: 'all' } });
+    expect(await screen.findByText('Learner attempts and evidence links (4)')).toBeInTheDocument();
+    const calls = mocks.reads.length;
+    fireEvent.change(screen.getByLabelText('Case'), { target: { value: '1' } });
+    expect(screen.getByText('Learner attempts and evidence links (2)')).toBeInTheDocument();
+    expect(mocks.reads).toHaveLength(calls);
+  });
+
+  it('keeps export closed if different assignments replace the selected rows during loading', async () => {
+    mocks.responses.push(Promise.resolve({ data: rows, error: null }),
+      Promise.resolve({ data: [{ ...rows[2], id: 'different' }], error: null }));
+    renderAt('/admin/analytics?learner=synthetic-learner-2');
+    await act(async () => { await Promise.resolve(); });
+    expect(exportButton()).toBeDisabled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/changed|match/i);
+    expect(screen.queryByText('Completed / assigned')).toBeNull();
+  });
+});
+
+it('blocks totals and export if the room label changes between picker and detail reads', async () => {
+  const original = rows[3];
+  mocks.responses.push(Promise.resolve({ data: rows, error: null }),
+    Promise.resolve({ data: [{ ...original, room: { ...original.room, room_number: '999' } }], error: null }));
+  renderAt('/admin/analytics?case=2&learner=synthetic-learner-3');
+  await act(async () => { await Promise.resolve(); });
+  expect(exportButton()).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent(/changed|match/i);
+});
+
+it('ignores late details from an abandoned selection even after the next report is ready', async () => {
+  const slow = deferred();
+  mocks.responses.push(Promise.resolve({ data: rows, error: null }), slow.promise);
+  renderAt('/admin/analytics?case=2&learner=synthetic-learner-3');
+  await waitFor(() => expect(mocks.reads).toHaveLength(2));
+  expect(exportButton()).toBeDisabled();
+  fireEvent.click(screen.getByRole('checkbox', { name: /Include test/ }));
+  await screen.findByText('Completed / assigned');
+  expect(mocks.signals[1].aborted).toBe(true);
+  await act(async () => { slow.resolve({ data: [], error: null }); });
+  expect(screen.getByText('Learner attempts and evidence links (1)')).toBeVisible();
+  expect(exportButton()).toBeEnabled();
+});
+
+describe('Returning to a reviewed attempt', () => {
+  it.each(['Open evidence', 'Open saved feedback'])('restores the exact page and focuses the row after %s', async (button) => {
+    const records = Array.from({ length: 28 }, (_, i) => rawAnalyticsRecord(analyticsFixture(i)));
+    mocks.fallback = { data: records, error: null };
+    renderAt('/admin/analytics');
+    fireEvent.click(await screen.findByRole('button', { name: 'Learner attempts and evidence (28)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next learner attempts' }));
+    const table = () => within(screen.getByRole('table', { name: 'Learner attempts' }));
+    const action = table().getAllByRole('button', { name: button })[1];
+    const learner = action.closest('tr')!.cells[0].textContent!;
+    fireEvent.click(action);
+    fireEvent.click(await screen.findByText('Back to Analytics'));
+    await screen.findByText('Completed / assigned');
+    expect(table().getByText(learner).closest('tr')).toHaveFocus();
+    expect(screen.getByText('26–28 of 28')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Previous learner attempts' }));
+    expect(table().queryByText(learner)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Previous learner attempts' })).toBeDisabled();
+  });
+
+  it('leaves the report collapsed if the reviewed attempt is no longer in scope', async () => {
+    renderAt('/admin/analytics');
+    fireEvent.click(await screen.findByRole('button', { name: 'Learner attempts and evidence (4)' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Open evidence' })[0]);
+    mocks.fallback = { data: [rawAnalyticsRecord(analyticsFixture(74))], error: null };
+    fireEvent.click(await screen.findByText('Back to Analytics'));
+    await screen.findByText('Completed / assigned');
+    expect(screen.getByRole('table', { name: 'Learner attempts' }).closest('details')).not.toHaveAttribute('open');
+    expect(scopeText()).toContain('1 attempt in scope');
+  });
 });

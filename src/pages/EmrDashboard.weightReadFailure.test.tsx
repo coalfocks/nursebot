@@ -130,7 +130,7 @@ describe('EMR header weight: failed read vs confirmed empty', () => {
   it('successful read with no rows: the record fallback applies', async () => {
     serverRows.pA = [];
     renderDashboard();
-    await waitFor(() => expect(headerWeight()).toBe('Wt: 16.2 kg'));
+    await waitFor(() => expect(headerWeight()).toBe('Weight on file: 16.2 kg'));
     expect(screen.queryByTestId('emr-header-weight-retry')).toBeNull();
   });
 

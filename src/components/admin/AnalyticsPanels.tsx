@@ -31,8 +31,8 @@ export function DomainPerformance({ metrics }: Props) {
   </section>;
 }
 
-export function PagedRows<T>({ rows, children, label, pageSize = 10 }: { rows: T[]; children: (rows: T[]) => React.ReactNode; label: string; pageSize?: number }) {
-  const [requestedPage, setPage] = useState(0);
+export function PagedRows<T>({ rows, children, label, pageSize = 10, initialIndex = 0 }: { rows: T[]; children: (rows: T[]) => React.ReactNode; label: string; pageSize?: number; initialIndex?: number }) {
+  const [requestedPage, setPage] = useState(() => Math.floor(Math.max(0, initialIndex) / pageSize));
   const pages = Math.max(1, Math.ceil(rows.length / pageSize));
   const page = Math.min(requestedPage, pages - 1);
   return <>{children(rows.slice(page * pageSize, (page + 1) * pageSize))}{rows.length > pageSize && <div className="mt-3 flex items-center justify-between gap-3 text-xs text-slate-600"><span>{page * pageSize + 1}–{Math.min(rows.length, (page + 1) * pageSize)} of {rows.length}</span><div className="flex gap-2"><button type="button" aria-label={`Previous ${label}`} disabled={page === 0} onClick={() => setPage(page - 1)} className="rounded border px-3 py-2 disabled:opacity-40">Previous</button><button type="button" aria-label={`Next ${label}`} disabled={page === pages - 1} onClick={() => setPage(page + 1)} className="rounded border px-3 py-2 disabled:opacity-40">Next</button></div></div>}</>;
