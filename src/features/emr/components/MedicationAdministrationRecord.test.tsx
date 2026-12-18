@@ -159,7 +159,7 @@ describe('reading an attempt without changing the chart', () => {
     api.readManualMarPacket.mockResolvedValueOnce({ status: 'empty', packet: null });
     render(view());
     fireEvent.click(await screen.findByRole('button', { name: 'Retry medication history' }));
-    expect(await screen.findByText('Synthetic medication')).toBeInTheDocument();
+    expect(await screen.findAllByText('Synthetic medication')).toHaveLength(2);
     expect(api.readManualMarPacket.mock.calls).toEqual(Array(2).fill([patient.id, 24, 'attempt', event.caseVersion]));
     expect(api.listMarEvents).not.toHaveBeenCalled();
     expect(api.saveManualMarPacket).not.toHaveBeenCalled();
@@ -224,15 +224,55 @@ describe('reading an attempt without changing the chart', () => {
       late.packet.events[0].medicationName = 'Outdated medication';
       await act(async () => finish(late));
       expect(screen.queryByText('Outdated medication')).not.toBeInTheDocument();
-      expect(screen.getByText('Synthetic medication')).toBeInTheDocument();
+      expect(screen.getAllByText('Synthetic medication')).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('keeps older events accessible without mixing them into the filtered history', async () => {
+  it('keeps medication orders separate from recorded doses for the selected attempt', async () => {
+    const order = { id: 'prn', patientId: patient.id, assignmentId: 'attempt', category: 'Medication',
+      orderName: 'Synthetic PRN', status: 'Active', dose: '5 mg', route: 'PO', frequency: 'PRN' };
+    api.listOrders.mockResolvedValue([
+      order,
+      { ...order, id: 'lab', category: 'Lab', orderName: 'Synthetic lab' },
+      { ...order, id: 'wrong', assignmentId: 'elsewhere', orderName: 'Wrong attempt' },
+      { ...order, id: 'other', patientId: 'other', orderName: 'Other patient' },
+      { ...order, id: 'old', dose: '2 mg', status: 'Discontinued', orderName: 'Previous order' },
+    ]);
+    const chart = render(view());
+    fireEvent.click(await screen.findByRole('button', { name: 'View medication orders' }));
+    expect(await screen.findByText('Synthetic PRN')).toBeInTheDocument();
+    expect(screen.getByText('5 mg · PO · PRN')).toBeInTheDocument();
+    expect(screen.getByText('Discontinued')).toBeInTheDocument();
+    expect(screen.queryByText('Synthetic lab')).not.toBeInTheDocument();
+    expect(screen.queryByText('Wrong attempt')).not.toBeInTheDocument();
+    expect(screen.queryByText('Other patient')).not.toBeInTheDocument();
+    expect(screen.queryByText('Given')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'View history' })).toHaveLength(1);
+    expect(api.listOrders).toHaveBeenCalledWith(patient.id, 'attempt', 24, expect.any(Function), expect.any(Function));
+    chart.rerender(view('next'));
+    await screen.findByRole('button', { name: 'View medication orders' });
+    expect(screen.queryByText('Synthetic PRN')).not.toBeInTheDocument();
+    expect(api.saveManualMarPacket).not.toHaveBeenCalled();
+  });
+
+  it('keeps the MAR available when the order read fails and can retry just orders', async () => {
+    api.listOrders.mockImplementationOnce(async (_p, _a, _r, fail) => { fail(); return []; });
+    render(view());
+    fireEvent.click(await screen.findByRole('button', { name: 'View medication orders' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry medication orders' }));
+    expect(await screen.findByText('No medication orders in this chart.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'View history' })).toBeInTheDocument();
+    expect(api.readManualMarPacket).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows older doses by default and still supports narrowing and restoring the window', async () => {
     render(view());
     fireEvent.click(await screen.findByRole('button', { name: 'View history' }));
+    expect(screen.getByText('18.5 hours prior')).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Medication history window' }), { key: 'Enter' });
+    fireEvent.keyDown(await screen.findByRole('option', { name: '12 hours' }), { key: 'Enter' });
     expect(screen.queryByText('18.5 hours prior')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Show 72 hours' }));
     expect(screen.getByText('18.5 hours prior')).toBeInTheDocument();
@@ -253,8 +293,7 @@ describe('reading an attempt without changing the chart', () => {
     }));
     api.readManualMarPacket.mockResolvedValue(history);
     render(view());
-    fireEvent.click(await screen.findByRole('button', { name: 'Show 72 hours' }));
-    fireEvent.click(screen.getByRole('button', { name: 'View history' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'View history' }));
     expect(screen.getByText('Test dose · Test route · Given (4 entries)')).toBeInTheDocument();
     for (const time of ['1 hour prior', '8 hours prior', '18.5 hours prior', '36 hours prior']) {
       expect(screen.getByText(time)).toBeInTheDocument();
