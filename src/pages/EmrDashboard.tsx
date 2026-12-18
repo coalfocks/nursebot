@@ -127,6 +127,17 @@ const listedRoomMatch = (list: Patient[], roomId: number, patientId: string | nu
 export default function EmrDashboard() {
   const { profile, user, activeSchoolId } = useAuthStore();
   const [searchParams, setSearchParams] = useSearchParams();
+  // Tab choice is navigation state, not chart/draft state. Keep a current address
+  // for asynchronous legacy-link pinning; a read started on Vitals must not
+  // restore that stale tab after the user has explicitly selected Notes.
+  const latestSearchParams = useRef(searchParams);
+  latestSearchParams.current = searchParams;
+  const setActiveTab = useCallback((tab: string) => {
+    const next = new URLSearchParams(latestSearchParams.current);
+    next.set('tab', tab);
+    latestSearchParams.current = next;
+    setSearchParams(next, { replace: true });
+  }, [setSearchParams]);
   const showAdminLayout = useMemo(() => hasAdminAccess(profile), [profile]);
   // Admin EMR list/search/open use the same server-authorized directory as Admin > Patients (see emrChartScope.ts).
   const directoryScope = useMemo(() => emrDirectoryScope(profile, activeSchoolId), [profile, activeSchoolId]);
@@ -158,7 +169,7 @@ export default function EmrDashboard() {
       const sameChart = selectedPatient?.id === patient.id && (selectedPatient.roomId ?? null) === (patient.roomId ?? null) && selectedPatient?.assignmentId === patient.assignmentId;
       if ((showAdminLayout || patient.assignmentId) && !sameChart) {
         const next = new URLSearchParams();
-        const tab = searchParams.get('tab');
+        const tab = latestSearchParams.current.get('tab');
         if (tab) next.set('tab', tab);
         next.set('patientId', patient.id);
         if (patient.roomId) next.set('roomId', String(patient.roomId));
@@ -179,8 +190,7 @@ export default function EmrDashboard() {
   const [labsRefreshToken, setLabsRefreshToken] = useState(0);
   // Overview vitals carry the chart isolation key they were read under (same key as the flowsheet).
   const [overviewVitalsState, setOverviewVitals] = useState<{ key: string; vital: VitalSigns | null } | null>(null);
-  // The tab the learner clicked (null until they click). What actually shows is resolved below, once Monitoring's availability is known.
-  const [userTab, setActiveTab] = useState<string | null>(null);
+  // Tab availability is resolved below, independently of chart loading/draft epochs.
   const [assignmentStatus, setAssignmentStatus] = useState<string | null>(null);
   const [assignmentStatusKey, setAssignmentStatusKey] = useState<string | null>(null);
   const [assignmentCaseVersion, setAssignmentCaseVersion] = useState<string | null>(null);
@@ -197,7 +207,7 @@ export default function EmrDashboard() {
   const monitoring = useEmrMonitoring(forceBaseline ? undefined : effectiveAssignmentId);
   const monitoringTab = monitoring.status === 'enabled';
   const activeTab = resolveEmrTab({
-    userTab,
+    userTab: null,
     requestedTab: searchParams.get('tab'),
     monitoring: monitoringTab ? 'available' : monitoring.status === 'loading' ? 'loading' : 'unavailable',
   });
@@ -377,7 +387,7 @@ export default function EmrDashboard() {
             // A reload must not silently switch to a newer retry of that stage.
             if (!chartLink.assignmentId && target.assignmentId && target.roomId) {
               const next = new URLSearchParams();
-              const tab = searchParams.get('tab');
+              const tab = latestSearchParams.current.get('tab');
               if (tab) next.set('tab', tab);
               next.set('patientId', target.id); next.set('roomId', String(target.roomId));
               next.set('assignmentId', target.assignmentId);
@@ -1290,7 +1300,8 @@ export default function EmrDashboard() {
           </div>
         </div>
 
-        {/* Main Content Tabs */}
+        {/* Focus restoration after chart loading is not a tab choice. Manual
+            activation still supports click, Enter and Space; arrow keys move focus. */}
         <div className={fitMonitor ? 'flex min-h-0 flex-1 flex-col px-3 py-1.5' : showAdminLayout ? 'chart-sections p-6' : 'p-3 sm:p-6'}>
           {testAssignmentPending ? (
             <div className="flex items-center justify-center p-8">
@@ -1299,7 +1310,7 @@ export default function EmrDashboard() {
               </div>
             </div>
           ) : (
-          <Tabs value={activeTab} onValueChange={setActiveTab} className={fitMonitor ? 'min-h-0 w-full flex-1 gap-1.5 [&>[role=tablist]]:shrink-0' : 'w-full'}>
+          <Tabs activationMode="manual" value={activeTab} onValueChange={setActiveTab} className={fitMonitor ? 'min-h-0 w-full flex-1 gap-1.5 [&>[role=tablist]]:shrink-0' : 'w-full'}>
             <TabsList
               aria-label="Chart sections"
               className={showAdminLayout ? (monitoringTab ? 'grid w-full grid-cols-8' : 'grid w-full grid-cols-7') : `flex h-auto w-full justify-start overflow-x-auto border border-border bg-muted md:grid ${monitoringTab ? 'md:grid-cols-8' : 'md:grid-cols-7'} [&>button]:shrink-0`}
