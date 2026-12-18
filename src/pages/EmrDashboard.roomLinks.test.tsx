@@ -2,7 +2,7 @@
 // shared by several stages (L&D 04/05 A-C) offers explicit stage choices. Synthetic data only.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import type { Patient } from '../features/emr/lib/types';
 
@@ -498,4 +498,19 @@ it.each(['/ehr', '/emr'])('%s honors a new deep link after an explicit tab selec
   await waitFor(() => expect(screen.getByRole('tab', { name: 'Imaging', exact: true })).toHaveAttribute('aria-selected', 'true'));
   expect(api.listPatientDirectory).toHaveBeenCalledTimes(reads);
   expect(header()).toHaveTextContent('MRN-p201');
+});
+
+it.each(['/ehr', '/emr'])('%s keeps the new chart target when Notes is activated in the same navigation batch', async path => {
+  signIn('school_admin', SA);
+  render(navUi(`${path}?patientId=p201&roomId=201&tab=vitals`));
+  await waitFor(() => expect(header()).toHaveTextContent('MRN-p201'));
+  const notes = screen.getByRole('tab', { name: 'Notes', exact: true });
+  act(() => {
+    pickListed('p205');
+    fireEvent.mouseDown(notes, { button: 0 });
+  });
+  await waitFor(() => expect(header()).toHaveTextContent('MRN-p205'));
+  expect(loc().get('patientId')).toBe('p205');
+  expect(loc().get('tab')).toBe('notes');
+  expect(screen.getByRole('tab', { name: 'Notes', exact: true })).toHaveAttribute('aria-selected', 'true');
 });

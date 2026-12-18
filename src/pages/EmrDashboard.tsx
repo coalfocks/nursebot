@@ -175,6 +175,7 @@ export default function EmrDashboard() {
         if (patient.roomId) next.set('roomId', String(patient.roomId));
         if (patient.assignmentId) next.set('assignmentId', patient.assignmentId);
         if (next.toString() !== searchParams.toString()) {
+          latestSearchParams.current = next;
           setSearchParams(next);
           return;
         }
@@ -391,6 +392,7 @@ export default function EmrDashboard() {
               if (tab) next.set('tab', tab);
               next.set('patientId', target.id); next.set('roomId', String(target.roomId));
               next.set('assignmentId', target.assignmentId);
+              latestSearchParams.current = next;
               setSearchParams(next, { replace: true });
               return;
             }
