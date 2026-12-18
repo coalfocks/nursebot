@@ -1,4 +1,4 @@
-import { hasCalendarDate } from '../lib/studentDisplayTime';
+import { hasCalendarDate, writtenTime } from '../lib/studentDisplayTime';
 import { useState } from 'react';
 import type { ClinicalNote, OpeningHistoryAndPhysicalDraft } from '../lib/types';
 import { Button } from './ui/Button';
@@ -6,6 +6,7 @@ import { Card, CardHeader, CardTitle, CardContent } from './ui/Card';
 
 interface Props {
   roomLabel: string;
+  admissionDate?: string;
   existing?: ClinicalNote;
   sourceNotes: ClinicalNote[];
   saving: boolean;
@@ -14,7 +15,7 @@ interface Props {
 }
 
 export function OpeningHistoryAndPhysicalEditor({
-  roomLabel, existing, sourceNotes, saving, onCancel, onPublish,
+  roomLabel, admissionDate, existing, sourceNotes, saving, onCancel, onPublish,
 }: Props) {
   const existingSource = existing?.openingHistoryAndPhysical?.sourceNoteId;
   const [choice, setChoice] = useState(() => existingSource
@@ -26,7 +27,7 @@ export function OpeningHistoryAndPhysicalEditor({
   const canPublish = choice ? selected?.recordVersion !== undefined : Boolean(title.trim() && content.trim());
   const labels = sourceNotes.map(note => {
     const scope = note.openingHistoryAndPhysical ? 'Published' : note.roomId == null ? 'Chart' : roomLabel;
-    return [hasCalendarDate(note.title) ? 'Evaluation' : note.title.trim(), scope, 'v' + note.recordVersion].join(' · ');
+    return [hasCalendarDate(note.title) ? 'Evaluation' : note.title.trim(), scope, 'v' + note.recordVersion, writtenTime(note.timestamp, admissionDate)].join(' · ');
   });
 
   return (
@@ -77,6 +78,7 @@ export function OpeningHistoryAndPhysicalEditor({
               <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                 <strong>Version {selected.recordVersion}</strong>
                 <span>Unsigned</span>
+                <span>Written · {writtenTime(selected.timestamp, admissionDate)}</span>
               </div>
               <p className="mt-1 break-all text-xs text-muted-foreground">Source ID {selected.id}</p>
               <pre className="my-3 max-h-80 overflow-y-auto whitespace-pre-wrap break-words font-sans text-sm leading-snug">{selected.content.replace(/\r?\n(?:[ \t]*\r?\n)+/g, '\n')}</pre>

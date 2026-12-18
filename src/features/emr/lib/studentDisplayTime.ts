@@ -48,3 +48,10 @@ export const chartEventTime = (value?: string | null, anchor?: string | null, re
 export const hasCalendarDate = (value: string) =>
   /\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})(?=\b|T\d)/.test(value) ||
   /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+\d{4}\b/i.test(value);
+
+/** Clinical source timestamps and in-attempt notes belong to different clocks. */
+export function writtenTime(timestamp?: string, start?: string, origin = 'Admission') {
+  const delta = Date.parse(timestamp ?? '') - Date.parse(start ?? '');
+  if (!Number.isFinite(delta) || Math.abs(delta) > 31 * 24 * HOUR_MS) return 'Time unavailable';
+  return chartEventTime(timestamp, start, origin);
+}

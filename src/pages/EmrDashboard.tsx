@@ -227,6 +227,7 @@ export default function EmrDashboard() {
     JSON.stringify([chartEpoch, selectedPatient?.id ?? null, selectedPatient?.roomId ?? null, effectiveAssignmentId ?? null]),
   );
   const { epoch: chartDraftKey, epochRef: chartDraftRef, capture: captureChartDraft, isCurrent: isCurrentChartDraft } = chartDraftScope;
+  const [noteClock, setNoteClock] = useEpochState<string | undefined>(chartDraftRef, chartDraftKey, undefined);
   const [sandboxLabs, setSandboxLabs] = useEpochState(chartDraftRef, chartDraftKey, NO_LABS);
   const [medicationOrders, setMedicationOrders] = useEpochState(chartDraftRef, chartDraftKey, NO_ORDERS);
   // Overview "Active Medications": loading / error (retry) / ready (confirmed, possibly empty); `incomplete` = earlier stages of a
@@ -782,6 +783,7 @@ export default function EmrDashboard() {
     if (!effectiveAssignmentId || forceBaseline || !selectedPatientIdForCheck || !selectedRoomIdForCheck || !user) return;
     const seq = ++attemptCheckSeq.current;
     const assignmentKey = effectiveAssignmentId;
+    const activeChart = captureChartDraft();
     setAttemptCheck('checking'); // a newer read supersedes any read still pending (its reply is ignored)
     try {
       let lookupFailure: string | null = null;
@@ -792,7 +794,7 @@ export default function EmrDashboard() {
         ORDERS_LOAD_TIMEOUT_MS,
         'Assignment status check',
       );
-      if (seq !== attemptCheckSeq.current) return; // another attempt/chart or a newer check owns the result
+      if (seq !== attemptCheckSeq.current || !isCurrentChartDraft(activeChart)) return; // another attempt/chart or a newer check owns the result
       // A FAILED lookup, or an empty/missing status, is UNCONFIRMED - never "not yours" and never a status: the catch below
       // keeps the last confirmed status, keeps the draft, pauses actions and offers Retry check.
       if (lookupFailure) throw new Error(`Assignment status unconfirmed: ${lookupFailure}.`);
@@ -805,9 +807,11 @@ export default function EmrDashboard() {
         && scope!.roomId === selectedRoomIdForCheck
         && (!profile?.school_id || scope!.schoolId === profile.school_id);
       if (!scope || !matches) {
+        setNoteClock(undefined);
         setAssignmentStatus(null);
         setAssignmentStatusKey(assignmentKey);
       } else {
+        setNoteClock(scope.attemptStartedAt);
         setAssignmentStatus(scope.status);
         setAssignmentStatusKey(assignmentKey);
         // scenario_baseline_version is not a MAR case key. Only the immutable
@@ -820,10 +824,11 @@ export default function EmrDashboard() {
       console.error(mode === 'initial' ? 'Could not read the assignment status' : 'Could not re-check the assignment status', error);
       setAttemptCheck('failed'); // the last confirmed status stays; actions stay suspended until a check succeeds
     }
-  }, [effectiveAssignmentId, forceBaseline, selectedPatientIdForCheck, selectedRoomIdForCheck, user, profile?.role, profile?.school_id]);
+  }, [effectiveAssignmentId, forceBaseline, selectedPatientIdForCheck, selectedRoomIdForCheck, user, profile?.role, profile?.school_id, captureChartDraft, isCurrentChartDraft, setNoteClock]);
   useEffect(() => {
     setAssignmentStatus(null);
     setAssignmentStatusKey(null);
+    setNoteClock(undefined);
     setAssignmentCaseVersion(null);
     setAttemptCheck('idle');
     if (!attemptCheckEnabled) return;
@@ -1909,6 +1914,7 @@ export default function EmrDashboard() {
             <TabsContent value="notes">
               <ClinicalNotes
                 patient={selectedPatient}
+                attemptStartedAt={noteClock}
                 assignmentId={effectiveAssignmentId}
                 forceBaseline={forceBaseline}
                 isObgynRoom={Boolean(roomMeta?.isObgyn && roomMeta.id === selectedPatient.roomId)}

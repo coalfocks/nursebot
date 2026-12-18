@@ -1,4 +1,4 @@
-import { hasCalendarDate } from '../lib/studentDisplayTime';
+import { hasCalendarDate, writtenTime } from '../lib/studentDisplayTime';
 import { courseNoteDob } from '../lib/courseNoteDob';
 import { ChartHistoryEditor } from './ChartHistoryEditor';
 import { duplicateAssessment, samePair, authoredNursing, chartHeading, chartCategory, orderChartRows, parseHistory, validHistory, type ChartEntry } from '../lib/chartHistory';
@@ -23,6 +23,7 @@ import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 interface ClinicalNotesProps {
   patient: Patient;
   assignmentId?: string;
+  attemptStartedAt?: string;
   forceBaseline?: boolean;
   isObgynRoom?: boolean;
   roomDeliveryNote?: string;
@@ -35,7 +36,7 @@ export function ClinicalNotes(props: ClinicalNotesProps) {
   return <VisitNotes key={scope} {...props} />;
 }
 
-function VisitNotes({ patient, assignmentId, forceBaseline, isObgynRoom = false, roomDeliveryNote }: ClinicalNotesProps) {
+function VisitNotes({ patient, assignmentId, attemptStartedAt, forceBaseline, isObgynRoom = false, roomDeliveryNote }: ClinicalNotesProps) {
   const [size, setSize] = useState(14);
   const [notes, setNotes] = useState<ClinicalNote[]>([]);
   const [isLoadingNotes, setIsLoadingNotes] = useState(true);
@@ -355,6 +356,12 @@ function VisitNotes({ patient, assignmentId, forceBaseline, isObgynRoom = false,
   );
   const displayText = (value: string, source?: ClinicalNote) =>
     redactStaffIdentity(source ? courseNoteDob(value, patient, source) : value, { staffNames, patientNames: [patient.firstName, patient.lastName] });
+  const noteTime = (item: ReaderItem) => {
+    if (item.type === 'Delivery' || item.historicalEntry) return 'Time unavailable';
+    if (item.openingHistoryAndPhysical || item.openingNurseNote || !item.assignmentId)
+      return writtenTime(item.timestamp, patient.admissionDate);
+    return writtenTime(item.timestamp, item.assignmentId === assignmentId ? attemptStartedAt : undefined, 'Case start');
+  };
   const present = (item: ReaderItem) => {
     let byline = '';
     if (item.type === 'Delivery') byline = 'Room history';
@@ -366,7 +373,7 @@ function VisitNotes({ patient, assignmentId, forceBaseline, isObgynRoom = false,
     } else byline = simulationNoteAuthor(item) ?? '';
     const title = item.type !== 'Delivery' && authoredNursing(item)
       ? chartHeading(item.title) || 'Nurse Note' : item.title;
-    return { byline, title: hasCalendarDate(title) ? item.type + ' note' : displayText(title) };
+    return { byline, written: noteTime(item), title: hasCalendarDate(title) ? item.type + ' note' : displayText(title) };
   };
 
   const isDeliveryNote = (note: ClinicalNote) =>
@@ -547,6 +554,7 @@ function VisitNotes({ patient, assignmentId, forceBaseline, isObgynRoom = false,
           key={patient.id + ':' + patient.roomId}
           roomLabel={patient.room ?? String(patient.roomId)}
           existing={openingHp}
+          admissionDate={patient.admissionDate}
           sourceNotes={hpSources}
           saving={publishingOpeningHp}
           onCancel={() => setEditingOpeningHp(false)}
@@ -598,10 +606,11 @@ function VisitNotes({ patient, assignmentId, forceBaseline, isObgynRoom = false,
                       }}>
                       <option value="">Select the assessment</option>
                       {sources.filter(n => !opening?.nurseSource || n.id === opening.nurseSource.id).map(n =>
-                        <option key={n.id} value={n.id}>{present(n).title} · v{n.recordVersion ?? 1} · {n.id.slice(-6)}</option>)}
+                        <option key={n.id} value={n.id}>{present(n).title} · {noteTime(n)} · v{n.recordVersion ?? 1} · {n.id.slice(-6)}</option>)}
                     </select>
                   </label>
-                  {source ? <p className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words">{source.content}</p>
+                  {source ? <div className="text-sm"><span>Written · {noteTime(source)}</span>
+                    <p className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words">{source.content}</p></div>
                     : <p role="status">Review and select the original assessment. If it is unavailable, reopen this room.</p>}
                 </div>
               ) : <>

@@ -51,6 +51,14 @@ describe('getMarAssignmentContext: failed lookups are reported as unconfirmed', 
     await expect(call(cb)).resolves.toBeNull();
     expect(cb).toHaveBeenCalledWith(expect.stringMatching(reason));
   });
+  it('keeps the clinical clock distinct from the assignment creation fallback', async () => {
+    const created_at = '2026-04-20T10:00:00Z';
+    const case_started_at = '2026-04-20T12:15:00Z';
+    world({ data: { ...row, created_at }, error: null }, { data: roomRow, error: null });
+    expect(await call()).not.toHaveProperty('attemptStartedAt');
+    world({ data: { ...row, created_at, case_started_at }, error: null }, { data: roomRow, error: null });
+    await expect(call()).resolves.toMatchObject({ attemptStartedAt: case_started_at });
+  });
   it('an empty status comes back as null status (callers treat it as unconfirmed)', async () => {
     world({ data: { ...row, status: null }, error: null }, { data: roomRow, error: null });
     await expect(call()).resolves.toMatchObject({ status: null });

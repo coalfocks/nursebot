@@ -45,6 +45,27 @@ describe('VitalsFlowsheet', () => {
     expect(screen.queryByTestId('correction-marker')).toBeNull();
   });
 
+  it('anchors a first reading to admission instead of the authoring clock', async () => {
+    api.listFlowsheetVitals.mockResolvedValue([]);
+    api.addFlowsheetObservation.mockResolvedValue({ok:false, error:'Rejected'});
+    render(<VitalsFlowsheet patient={{...patient, admissionDate:'2025-01-10T10:00:00Z'}} canEdit />);
+    fireEvent.click(await screen.findByTestId('flowsheet-add-observation'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Hours from admission');
+    fireEvent.change(screen.getByLabelText('Collection time'), {target:{value:'0.5'}});
+    fireEvent.change(screen.getByLabelText('New Heart rate'), {target:{value:'86'}});
+    fireEvent.click(screen.getByText('Save new observation'));
+    await waitFor(() => expect(api.addFlowsheetObservation).toHaveBeenCalledWith(
+      expect.objectContaining({collectedAt:'2025-01-10T09:30:00.000Z'}), expect.anything()));
+  });
+
+  it('discloses when a first observation lacks an admission time', async () => {
+    api.listFlowsheetVitals.mockResolvedValue([]);
+    render(<VitalsFlowsheet patient={patient} canEdit />);
+    fireEvent.click(await screen.findByTestId('flowsheet-add-observation'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Admission time unavailable');
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('case start');
+  });
+
   it('prefills only the time, preserves partial inputs and refuses to duplicate a collection', async () => {
     render(<VitalsFlowsheet patient={patient} canEdit schedule={{label:'q4h', hours:4}} />);
     fireEvent.click(await screen.findByTestId('flowsheet-add-observation'));

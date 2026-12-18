@@ -53,6 +53,7 @@ type CellEdit = {
 
 type AddDraft = {
   anchor: number;
+  origin: 'latest reading' | 'admission' | 'draft opening';
   later: boolean;
   key: string;
   collectedAt: string;
@@ -279,10 +280,12 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
     if (!editable || inFlightKey.current || hasUnconfirmed) return;
     setReadback(null);
     setEdit(null);
-    const anchor = latest ? Date.parse(latest.timestamp) : Date.now();
+    const admission = Date.parse(patient.admissionDate ?? '');
+    const origin = latest ? 'latest reading' : Number.isFinite(admission) ? 'admission' : 'draft opening';
+    const anchor = latest ? Date.parse(latest.timestamp) : Number.isFinite(admission) ? admission : Date.now();
     const collectedAt = !latest ? '0' : schedule?.hours
       ? nextOpenOffset(schedule.hours, anchor, observations.map(item => item.timestamp)) : '';
-    setAddDraft({ key, anchor, later: false, collectedAt, values: {}, saving: false });
+    setAddDraft({ key, anchor, origin, later: false, collectedAt, values: {}, saving: false });
   };
 
   const saveAdd = async () => {
@@ -292,7 +295,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
     if (draft.pending) return; // unconfirmed: only Recheck / Retry
     const collectedAt = priorCollectionTime(draft.collectedAt, draft.anchor, draft.later);
     if (!collectedAt) {
-      setAddDraft({ ...draft, error: 'Enter hours from the latest reading, e.g. 0.5 for 30 minutes.' });
+      setAddDraft({ ...draft, error: 'Enter an offset in hours, e.g. 0.5 for 30 minutes.' });
       return;
     }
     if (observations.some(item => Date.parse(item.timestamp) === Date.parse(collectedAt))) {
@@ -405,9 +408,12 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
           <p className="mb-3 text-xs text-slate-600">
             Enter only what was measured. Blank cells stay empty. Applies to future attempts.
           </p>
+          {addDraft.origin === 'draft opening' && <p role="status" className="mb-2 text-sm">
+            Admission time unavailable. Zero uses the time you opened this draft.
+          </p>}
           <fieldset disabled={addDraft.saving || !!addDraft.pending} className="mb-3 flex min-w-0 flex-wrap items-end gap-2 text-sm">
             <label>
-              Hours from {latest ? 'latest reading' : 'case start'}
+              Hours from {addDraft.origin}
               <input aria-label="Collection time" inputMode="decimal" placeholder="e.g. 0.5"
                 className="mt-1 block w-36 rounded border px-2 py-1.5"
                 value={addDraft.collectedAt}

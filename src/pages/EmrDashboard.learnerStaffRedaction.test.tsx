@@ -155,7 +155,7 @@ describe('Notes deep links and teaching scope', () => {
       const control=screen.getByRole('button',{name:'Opening H&P'});
       expect(control).toBeEnabled();
       fireEvent.click(control);
-      expect(screen.getByRole('option',{name:'Initial assessment · 3102 · v2'})).toHaveValue('report');
+      expect(screen.getByRole('option',{name:'Initial assessment · 3102 · v2 · Time unavailable'})).toHaveValue('report');
       expect(screen.getByRole('button',{name:'Publish opening H&P'})).toBeDisabled();
     }else{
       for(const name of ['Opening H&P','Opening nurse note','Generate AI Note','Edit','Sign'])
