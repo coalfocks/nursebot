@@ -14,7 +14,7 @@ export type ReaderItem = ClinicalNote | {
 
 interface Props {
   notes: ReaderItem[];
-  present: (note: ReaderItem) => { title: string; byline: string };
+  present: (note: ReaderItem) => { title: string; byline: string; written?: string };
   displayText: (text: string, source?: ClinicalNote) => string;
   showSource: boolean;
   editingId: string | null;
@@ -25,9 +25,10 @@ interface Props {
 }
 
 // Emphasize familiar standalone labels without modifying the saved text.
-const section = /^(?:chief complaint|reason for admission|interval history|history of present illness|past medical history|medical history|social history|family history|medications|allergies|review of systems|subjective|objective|exam(?:ination)?|physical exam(?:ination)?|assessment(?: and plan| & plan)?|plan|communication|handoff|activity|mobility|patient priorities|at start of shift|overnight observations|initial assessment|prior function|patient goal):?$/i;
+const section = /^(?:cc|hpi|pmh|psh|fh|sh|ros|pe|a&p|chief complaint|reason for admission|interval history|history of present illness|past medical history|medical history|social history|family history|medications|allergies|review of systems|subjective|objective|exam(?:ination)?|physical exam(?:ination)?|assessment(?: and plan| & plan)?|plan|communication|handoff|activity|mobility|patient priorities|at start of shift|overnight observations|initial assessment|prior function|patient goal):?$/i;
 
-function noteText(text: string) {
+function noteText(text: string, compact: boolean) {
+  if (compact) text = text.trim().replace(/\r?\n(?:[ \t]*\r?\n)+/g, '\n');
   return text.split(/(\r?\n)/).map((line, i) =>
     section.test(line.trim()) ? <strong key={i}>{line}</strong> : line,
   );
@@ -40,9 +41,17 @@ export function NoteReader({ notes, present, displayText, showSource, editingId,
   const body = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const position = useRef(0);
+  const fromRow = useRef(false);
   const wasExpanded = useRef(false);
   const selectedRow = useRef<HTMLButtonElement>(null);
   const note = notes.find(item => item.id === (editingId ?? selected)) ?? notes[0];
+
+  function openRow(id: string) {
+    fromRow.current = true;
+    position.current = 0;
+    setSelected(id);
+    setExpanded(true);
+  }
 
   function resize(open: boolean) {
     const el = body.current;
@@ -51,7 +60,7 @@ export function NoteReader({ notes, present, displayText, showSource, editingId,
   }
 
   useLayoutEffect(() => {
-    if (expanded) dialog.current?.showModal();
+    if (expanded) dialog.current?.showModal?.();
     if (wasExpanded.current || expanded) {
       const el = body.current;
       if (el) el.scrollTop = position.current * (el.scrollHeight - el.clientHeight);
@@ -60,7 +69,9 @@ export function NoteReader({ notes, present, displayText, showSource, editingId,
         const list = item.parentElement;
         if (list) list.scrollTop = Math.max(0, item.offsetTop - (list.clientHeight - item.offsetHeight) / 2);
       }
-      toggle.current?.focus({ preventScroll: true });
+      const target = !expanded && fromRow.current ? selectedRow.current : toggle.current;
+      target?.focus({ preventScroll: true });
+      if (!expanded) fromRow.current = false;
     }
     wasExpanded.current = expanded;
   }, [expanded]);
@@ -71,18 +82,33 @@ export function NoteReader({ notes, present, displayText, showSource, editingId,
   const editor = note.type !== 'Delivery' ? renderEditor(note) : null;
   const opening = note.type !== 'Delivery' && (note.openingNurseNote || note.openingHistoryAndPhysical);
   const multiple = notes.length > 1;
+  const category = (item: ReaderItem) => item.type === 'Delivery' ? item.type : chartCategory(item);
+  const period = (item: ReaderItem) => {
+    const written = labels.get(item.id)?.written;
+    if (written && written !== 'Time unavailable') return written;
+    if (item.type === 'Delivery') return 'Delivery';
+    if (item.historicalEntry) return labels.get(item.id)?.byline.split(' · ').at(-1) || 'History';
+    if (item.id.startsWith('assignment-chain:')) return 'Prior stage';
+    if (item.openingHistoryAndPhysical || item.openingNurseNote) return 'Opening';
+    const stated = labels.get(item.id)?.title.match(/(?:hospital day \d+|\d+ (?:hours?|minutes?) prior|admission)/i);
+    return stated?.[0] || 'Time unavailable';
+  };
   const reader = (
     <div className="na-notes">
       <div className="na-workspace">
-        {multiple && !expanded && (
+        {!expanded && (
           <div className="na-index" role="group" aria-label="Note list">
+            <div className="na-head" aria-hidden="true">
+              <span>Case time</span><span>Summary</span><span>Type</span><span>Author</span>
+            </div>
             {notes.map(item => (
               <button key={item.id} type="button" ref={item.id === note.id ? selectedRow : undefined}
-                aria-pressed={item.id === note.id}
-                disabled={!!editor} onClick={() => setSelected(item.id)}>
-                <span>{item.type === 'Delivery' ? item.type : chartCategory(item)}</span>
+                aria-pressed={item.id === note.id} aria-haspopup="dialog"
+                disabled={!!editor} onClick={() => openRow(item.id)}>
+                <span>{period(item)}</span>
                 <strong>{labels.get(item.id)?.title}</strong>
-                <small>{labels.get(item.id)?.byline}</small>
+                <span>{category(item)}</span>
+                <span>{labels.get(item.id)?.byline.split(' · ')[0] || '—'}</span>
               </button>
             ))}
           </div>
@@ -92,7 +118,7 @@ export function NoteReader({ notes, present, displayText, showSource, editingId,
             <select className="na-picker" aria-label="Select a note" value={note.id}
               disabled={!!editor} onChange={event => setSelected(event.target.value)}>
               {notes.map((item, index) => (
-                <option key={item.id} value={item.id}>{index + 1} · {[labels.get(item.id)?.title, labels.get(item.id)?.byline].filter(Boolean).join(' — ')}</option>
+                <option key={item.id} value={item.id}>{index + 1} · {[labels.get(item.id)?.title, labels.get(item.id)?.byline, period(item)].filter(Boolean).join(' — ')}</option>
               ))}
             </select>
           )}
@@ -102,6 +128,7 @@ export function NoteReader({ notes, present, displayText, showSource, editingId,
               <div>
                 <b>{note.type === 'Delivery' ? note.type : chartCategory(note)}</b>
                 <span data-testid="clinical-note-byline">{shown.byline}</span>
+                <span>Written · {shown.written ?? 'Time unavailable'}</span>
                 {note.type === 'Delivery' ? <span>Read only</span> : opening ? showSource && <span>{note.historicalEntry ? 'Chart history' : 'Opening note'}</span> : (
                   <span className={note.signed ? 'na-signed' : ''}>
                     {note.signed ? <CheckCircle size={15} /> : <Clock size={15} />}
@@ -112,9 +139,9 @@ export function NoteReader({ notes, present, displayText, showSource, editingId,
             </div>
             {!editor && (
               <div className="na-options">
-                <button type="button" aria-label="Decrease text size" disabled={size <= 16}
+                <button type="button" aria-label="Decrease text size" disabled={size <= 12}
                   onClick={() => onSize(size - 2)}>A−</button>
-                <button type="button" aria-label="Increase text size" disabled={size >= 26}
+                <button type="button" aria-label="Increase text size" disabled={size >= 24}
                   onClick={() => onSize(size + 2)}>A+</button>
                 <button type="button" ref={toggle} onClick={() => resize(!expanded)}>
                   {expanded ? <><Minimize2 size={16} /> Back to chart</> : <><Maximize2 size={16} /> Expand</>}
@@ -126,7 +153,7 @@ export function NoteReader({ notes, present, displayText, showSource, editingId,
           {editor ? <div className="na-edit">{editor}</div> : (
             <div className="na-body" key={note.id} ref={body} tabIndex={0} role="region"
               aria-label="Note text" style={{ fontSize: `${size / 16}rem` }}>
-              <div>{noteText(note.type === 'Delivery' ? displayText(note.content) : displayText(chartNarrative(note), note))}</div>
+              <div>{noteText(note.type === 'Delivery' ? displayText(note.content) : displayText(chartNarrative(note), note), note.type === 'H&P')}</div>
             </div>
           )}
         </section>

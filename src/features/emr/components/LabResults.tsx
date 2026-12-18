@@ -16,8 +16,8 @@ import { isSuperAdmin } from '../../../lib/roles';
 import { instantLabs, pendingLabs } from '../lib/labCatalog';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
 import { readSupabaseErrorDiagnostic } from '../../../lib/supabaseErrorDiagnostic';
-import { buildLabDisplayColumns, buildLabTrends, datetimeLocalToUtc, formatLabDisplayColumnLabel } from '../lib/labDisplayTime';
-import { firstRuntimeTime, formatStudentRelativeTime } from '../lib/studentDisplayTime';
+import { buildLabDisplayColumns, buildLabTrends, formatLabDisplayColumnLabel } from '../lib/labDisplayTime';
+import { firstRuntimeTime, chartEventTime } from '../lib/studentDisplayTime';
 import {
   applyBaselineSetOffset,
   formatOffsetDraft,
@@ -91,7 +91,7 @@ function LabChart({ patient, assignmentId, refreshToken, isSandbox, sandboxLabs,
     unit: '',
     referenceRange: '',
     status: 'Normal' as LabResult['status'],
-    collectionTime: '',
+    shiftMinutes: '',
   });
   const [isSavingLabEdit, setIsSavingLabEdit] = useState(false);
   /** Only sets the admin is editing have a draft; otherwise the saved label is shown. */
@@ -659,8 +659,7 @@ function LabChart({ patient, assignmentId, refreshToken, isSandbox, sandboxLabs,
   }, [labsByTest]);
 
   const formatRuntimeLabTime = (value?: string | null) => {
-    if (studentView) return formatStudentRelativeTime(value, studentCaseClock);
-    return value ? new Date(value).toLocaleString() : 'Not recorded';
+    return chartEventTime(value, studentCaseClock, 'Now');
   };
 
   const labTrends = useMemo(
@@ -686,13 +685,18 @@ function LabChart({ patient, assignmentId, refreshToken, isSandbox, sandboxLabs,
       unit: lab.unit,
       referenceRange: lab.referenceRange,
       status: lab.status,
-      collectionTime: lab.collectionTime ?? '',
+      shiftMinutes: '',
     });
     setLabSaveError(null);
   };
 
   const saveLabEdit = async () => {
     if (!editingLab || !canCorrect(editingLab)) return;
+    const shift = Number(labEditForm.shiftMinutes);
+    if (!Number.isInteger(shift) || Math.abs(shift) > 44640 || (shift && !Number.isFinite(Date.parse(editingLab.collectionTime ?? '')))) {
+      setLabSaveError('Enter a whole number of minutes within 31 days of the recorded collection.');
+      return;
+    }
     setIsSavingLabEdit(true);
     setLabSaveError(null);
     try {
@@ -706,9 +710,9 @@ function LabChart({ patient, assignmentId, refreshToken, isSandbox, sandboxLabs,
           unit: labEditForm.unit,
           referenceRange: labEditForm.referenceRange,
           status: labEditForm.status,
-          // Correcting a value must not add specimen or result times to the record.
-          ...(labEditForm.collectionTime && labEditForm.collectionTime !== editingLab.collectionTime
-            ? { collectionTime: labEditForm.collectionTime } : {}),
+          // Only a deliberate time adjustment changes the saved specimen time.
+          ...(shift && editingLab.collectionTime
+            ? { collectionTime: new Date(Date.parse(editingLab.collectionTime) + shift * 60000).toISOString() } : {}),
           lifecycleStatus: labEditForm.status === 'Pending' ? 'pending' : 'corrected',
         },
         editingLab.recordVersion,
@@ -1143,9 +1147,11 @@ function LabChart({ patient, assignmentId, refreshToken, isSandbox, sandboxLabs,
               <label className="block text-sm font-medium">Reference range
                 <input className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm" value={labEditForm.referenceRange} onChange={(event) => setLabEditForm((prev) => ({ ...prev, referenceRange: event.target.value }))} />
               </label>
-              {!isBaselineLab(editingLab) ? (
-                <label className="block text-sm font-medium">Collection time
-                  <input type="datetime-local" className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm" value={labEditForm.collectionTime.slice(0, 16)} onChange={(event) => setLabEditForm((prev) => ({ ...prev, collectionTime: event.target.value ? datetimeLocalToUtc(event.target.value) : '' }))} />
+              {!isBaselineLab(editingLab) && editingLab.collectionTime ? (
+                <label className="block text-sm font-medium">Adjust collection by minutes (− earlier, + later)
+                  <input type="text" placeholder="0" className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm"
+                    value={labEditForm.shiftMinutes}
+                    onChange={(event) => setLabEditForm((prev) => ({ ...prev, shiftMinutes: event.target.value }))} />
                 </label>
               ) : (
                 <p className="text-xs text-muted-foreground">Timing for historical labs is set once in the lab set header.</p>

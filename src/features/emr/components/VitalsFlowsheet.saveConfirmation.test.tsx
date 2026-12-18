@@ -70,7 +70,7 @@ describe('Flowsheet add observation: confirm after save', () => {
     base(
       (kind) => {
         fireEvent.click(screen.getByTestId('flowsheet-add-observation'));
-        fireEvent.change(screen.getByLabelText('Collection time'), { target: { value: '2026-12-12T11:00:00Z' } });
+        fireEvent.change(screen.getByLabelText('Collection time'), { target: { value: '1' } });
         if (kind === 'zero') fireEvent.change(screen.getByLabelText('New Pain score'), { target: { value: '0' } });
         else fireEvent.change(screen.getByLabelText('New Heart rate'), { target: { value: '120' } });
         fireEvent.change(screen.getByLabelText('New O₂ flow'), { target: { value: '0' } });
@@ -81,7 +81,7 @@ describe('Flowsheet add observation: confirm after save', () => {
         editorOpen: () => dialog() !== null,
         draftKept: (kind) =>
           dialog() !== null &&
-          (screen.getByLabelText('Collection time') as HTMLInputElement).value === '2026-12-12T11:00:00Z' &&
+          (screen.getByLabelText('Collection time') as HTMLInputElement).value === '1' &&
           (screen.getByLabelText(kind === 'zero' ? 'New Pain score' : 'New Heart rate') as HTMLInputElement).value === (kind === 'zero' ? '0' : '120'),
       },
     ),

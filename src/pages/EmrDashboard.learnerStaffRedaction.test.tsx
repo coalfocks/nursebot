@@ -129,7 +129,7 @@ describe('Learner/sandbox Overview: staff identity and Recent Vitals', () => {
   it.each(['super_admin', 'school_admin'])('%s: delivery in Notes is masked and the Collected row is intact', async (role) => {
     await renderAs(role);
     expect(screen.getByTestId('overview-vitals-collected')).toHaveTextContent('Collected');
-    expect(screen.getByTestId('overview-vitals-collected')).toHaveTextContent(new Date(reading.timestamp).toLocaleString());
+    expect(screen.getByTestId('overview-vitals-collected')).toHaveTextContent('Latest reading');
     const delivered = await readDelivery();
     expect(delivered).toContain(DELIVERY_NOTE.split('\n')[0]);
     for (const name of STAFF) expect(delivered).not.toContain(name);
@@ -155,7 +155,7 @@ describe('Notes deep links and teaching scope', () => {
       const control=screen.getByRole('button',{name:'Opening H&P'});
       expect(control).toBeEnabled();
       fireEvent.click(control);
-      expect(screen.getByRole('option',{name:'Initial assessment · 3102 · v2'})).toHaveValue('report');
+      expect(screen.getByRole('option',{name:'Initial assessment · 3102 · v2 · Time unavailable'})).toHaveValue('report');
       expect(screen.getByRole('button',{name:'Publish opening H&P'})).toBeDisabled();
     }else{
       for(const name of ['Opening H&P','Opening nurse note','Generate AI Note','Edit','Sign'])

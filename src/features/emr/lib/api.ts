@@ -711,6 +711,8 @@ export const emrApi = {
     status: string | null;
     caseVersion: string | null;
     caseStart?: string | null;
+    /** Unlike the demographic fallback, never substitute the assignment creation date. */
+    attemptStartedAt?: string;
   } | null> {
     let assignmentQuery = marSupabase
       .from('student_room_assignments')
@@ -747,6 +749,7 @@ export const emrApi = {
 
     return {
       assignmentId: assignment.id,
+      ...(assignment.case_started_at ? { attemptStartedAt: assignment.case_started_at } : {}),
       ...(assignment.case_started_at || assignment.created_at ? { caseStart: assignment.case_started_at || assignment.created_at } : {}),
       roomId: assignment.room_id,
       patientId: room.patient_id,

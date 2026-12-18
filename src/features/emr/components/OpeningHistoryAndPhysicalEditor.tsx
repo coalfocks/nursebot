@@ -1,3 +1,4 @@
+import { hasCalendarDate, writtenTime } from '../lib/studentDisplayTime';
 import { useState } from 'react';
 import type { ClinicalNote, OpeningHistoryAndPhysicalDraft } from '../lib/types';
 import { Button } from './ui/Button';
@@ -5,6 +6,7 @@ import { Card, CardHeader, CardTitle, CardContent } from './ui/Card';
 
 interface Props {
   roomLabel: string;
+  admissionDate?: string;
   existing?: ClinicalNote;
   sourceNotes: ClinicalNote[];
   saving: boolean;
@@ -13,7 +15,7 @@ interface Props {
 }
 
 export function OpeningHistoryAndPhysicalEditor({
-  roomLabel, existing, sourceNotes, saving, onCancel, onPublish,
+  roomLabel, admissionDate, existing, sourceNotes, saving, onCancel, onPublish,
 }: Props) {
   const existingSource = existing?.openingHistoryAndPhysical?.sourceNoteId;
   const [choice, setChoice] = useState(() => existingSource
@@ -25,10 +27,8 @@ export function OpeningHistoryAndPhysicalEditor({
   const canPublish = choice ? selected?.recordVersion !== undefined : Boolean(title.trim() && content.trim());
   const labels = sourceNotes.map(note => {
     const scope = note.openingHistoryAndPhysical ? 'Published' : note.roomId == null ? 'Chart' : roomLabel;
-    return [note.title.trim(), scope, 'v' + note.recordVersion].join(' · ');
+    return [hasCalendarDate(note.title) ? 'Evaluation' : note.title.trim(), scope, 'v' + note.recordVersion, writtenTime(note.timestamp, admissionDate)].join(' · ');
   });
-  const recorded = selected?.timestamp && Number.isFinite(Date.parse(selected.timestamp))
-    ? new Date(selected.timestamp).toLocaleString() : null;
 
   return (
     <Card>
@@ -78,10 +78,10 @@ export function OpeningHistoryAndPhysicalEditor({
               <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                 <strong>Version {selected.recordVersion}</strong>
                 <span>Unsigned</span>
-                {recorded && <time dateTime={selected.timestamp}>{recorded}</time>}
+                <span>Written · {writtenTime(selected.timestamp, admissionDate)}</span>
               </div>
               <p className="mt-1 break-all text-xs text-muted-foreground">Source ID {selected.id}</p>
-              <pre className="my-3 max-h-80 overflow-y-auto whitespace-pre-wrap break-words font-sans text-base">{selected.content}</pre>
+              <pre className="my-3 max-h-80 overflow-y-auto whitespace-pre-wrap break-words font-sans text-sm leading-snug">{selected.content.replace(/\r?\n(?:[ \t]*\r?\n)+/g, '\n')}</pre>
               <p>Future attempts will show this evaluation once, under H&amp;P. Earlier attempts keep the original note.</p>
             </section>
           ) : (
@@ -93,7 +93,7 @@ export function OpeningHistoryAndPhysicalEditor({
               </label>
               <label className="block text-sm">
                 H&amp;P content
-                <textarea className="mt-1 w-full resize-y text-base rounded-md border border-border px-3 py-2"
+                <textarea className="mt-1 w-full resize-y text-sm leading-snug rounded-md border border-border px-3 py-2"
                   rows={16} maxLength={16000} value={content} disabled={saving} onChange={(event) => setContent(event.target.value)} />
               </label>
             </>

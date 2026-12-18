@@ -195,18 +195,7 @@
   min-height: 0;
 }
 
-@media (max-width: 767px) {
-  .learner-theme .medical-grid {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-
-  .learner-theme .patient-sidebar {
-    max-height: 9.5rem;
-    border-right: 0;
-    border-bottom: 1px solid hsl(var(--sidebar-border));
-  }
-}
+.patient-toggle { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .learner-theme *,
@@ -271,31 +260,10 @@
 }
 @media screen and (max-width: 74rem) {
   .admin-chart-shell .medical-grid {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-    min-height: 0 !important;
+    grid-template-columns: clamp(12rem, 21vw, 15rem) minmax(0, 1fr);
   }
-  .admin-chart-shell .patient-sidebar {
-    padding: .5rem .75rem;
-    border-right: 0;
-    border-bottom: 1px solid hsl(var(--border));
-    height: auto;
-    min-width: 0;
-    max-height: 12rem;
-  }
-  .admin-chart-shell .patient-sidebar > div:first-child { margin-bottom: .5rem; }
-  .admin-chart-shell .patient-sidebar h2 { display: none; }
-  .admin-chart-shell .patient-sidebar > div:last-child {
-    display: flex;
-    gap: .5rem;
-    overflow: auto;
-    scroll-snap-type: x proximity;
-  }
-  .admin-chart-shell .patient-sidebar > div:last-child > * {
-    margin: 0;
-    flex: 0 0 min(90%, 18rem);
-    scroll-snap-align: start;
-  }
+  .admin-chart-shell .patient-sidebar { padding: .625rem; }
+  .admin-chart-shell .chart-sections { padding: 1rem; }
 }
 @media screen and (max-width: 56rem) {
   .admin-chart-shell { flex-direction: column; }
@@ -330,13 +298,26 @@
   max-width: 100%;
   height: auto;
 }
-@media screen and (max-width: 74rem) {
-  .admin-chart-shell .patient-sidebar > div:last-child {
-    min-height: 7.5rem;
-    flex: none;
-    align-items: flex-start;
-    overflow-y: auto;
+@media screen and (max-width: 48rem) {
+  .admin-chart-shell .medical-grid, .learner-theme .medical-grid {
+    position: relative;
+    grid-template-columns: 2.5rem minmax(0, 1fr);
   }
+  .medical-grid .patient-sidebar {
+    padding: .5rem; min-width: 0; background: white; z-index: 15;
+  }
+  .medical-grid .patient-sidebar[data-open=true] {
+    position: absolute; inset: 0 auto 0 0; width: min(19rem, 90%);
+    box-shadow: 6px 0 24px #103b4933;
+  }
+  .medical-grid .main-content { grid-column: 2; min-width: 0; }
+  .medical-grid .patient-toggle {
+    display: block; color: #105955; font-weight: 600; margin-bottom: .5rem;
+    border-radius: .25rem; padding: .5rem; background: #dcf2f0;
+  }
+  .medical-grid .patient-sidebar[data-open=false] { padding: 0; }
+  .medical-grid .patient-sidebar[data-open=false] > div { display: none; }
+  .patient-sidebar[data-open=false] .patient-toggle { writing-mode: vertical-rl; min-height: 7rem; }
 }
 @media screen and (max-width: 74rem) and (max-height: 37.5rem) {
   .admin-chart-shell .medical-grid {

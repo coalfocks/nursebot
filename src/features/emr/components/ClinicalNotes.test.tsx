@@ -75,7 +75,7 @@ describe('ClinicalNotes patient request identity', () => {
       patientB.resolve([note('B')]);
       await patientB.promise;
     });
-    expect(await screen.findByText('B note')).toBeInTheDocument();
+    expect(await screen.findByRole('heading',{name:'B note'})).toBeInTheDocument();
 
     await act(async () => {
       patientA.resolve([note('A')]);
@@ -142,7 +142,7 @@ describe('opening nurse note authoring', () => {
     await waitFor(() => expect(saveRoomOpeningNurseNote).toHaveBeenCalledExactlyOnceWith(12, room.id, {
       title: openingNote.title, content: openingNote.content, expectedId: undefined,
     }));
-    expect(await screen.findByText(openingNote.title)).toBeInTheDocument();
+    expect(await screen.findByRole('heading',{name:openingNote.title})).toBeInTheDocument();
     expect(screen.getByText(openingNote.content)).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Nurse (1)' })).toBeInTheDocument();
   });
@@ -211,7 +211,7 @@ describe('opening H&P for future attempts', () => {
     listChartNotes.mockResolvedValueOnce([progress]).mockResolvedValue([hp, progress]);
     publishOpeningHistoryAndPhysical.mockResolvedValue({ status: 'saved', note: hp });
     render(<ClinicalNotes patient={chart} forceBaseline />);
-    await screen.findByText(progress.title);
+    await screen.findByRole('heading',{name:progress.title});
     fireEvent.click(screen.getByRole('button', { name: 'Opening H&P' }));
     fireEvent.change(screen.getByLabelText('H&P title'), { target: { value: hp.title } });
     fireEvent.change(screen.getByLabelText('H&P content'), { target: { value: hp.content } });
@@ -258,19 +258,20 @@ describe('opening H&P for future attempts', () => {
       { ...source, id: 'empty', content: ' ' },
       ...[null, undefined, -1, 0, 2.1].map((recordVersion, i) => ({ ...source, id: 'bad-' + i, recordVersion })),
     ]);
-    render(<ClinicalNotes patient={chart} forceBaseline />);
+    render(<ClinicalNotes patient={{ ...chart, admissionDate:'2026-02-12T09:00:00Z' }} forceBaseline />);
     const edit = screen.getByRole('button', { name: 'Opening H&P' });
     await waitFor(() => expect(edit).toBeEnabled());
     fireEvent.click(edit);
     const picker = screen.getByLabelText('H&P source') as HTMLSelectElement;
     expect(Array.from(picker.options, option => option.value)).toEqual(['', source.id, scoped.id]);
     expect(picker.options[1]).toHaveTextContent('ED Evaluation · Chart · v4');
-    expect(picker.options[2]).toHaveTextContent('ED Evaluation · ED 21 · v5');
+    expect(picker.options[2]).toHaveTextContent('ED Evaluation · ED 21 · v5 · Admission +1h 34m');
     fireEvent.change(picker, { target: { value: scoped.id } });
     const review = screen.getByRole('region', { name: 'Selected evaluation' });
     expect(review).toHaveTextContent('Version 5');
+    expect(review).toHaveTextContent('Written · Admission +1h 34m');
     expect(review).toHaveTextContent(scoped.id);
-    expect(review.querySelector('time')).toHaveAttribute('datetime', source.timestamp);
+    expect(review.textContent).not.toMatch(/\d{4}-\d\d-\d\d|\d+\/\d+\/\d{4}/);
     expect(review).toHaveTextContent('Unsigned');
     expect(review).toHaveTextContent(source.content);
   });
@@ -356,13 +357,13 @@ describe('opening H&P for future attempts', () => {
     listChartNotes.mockResolvedValueOnce([original]).mockResolvedValue([reclassified]);
     publishOpeningHistoryAndPhysical.mockResolvedValue({ status: 'saved', note: reclassified });
     const adminChart = render(<ClinicalNotes patient={chart} forceBaseline />);
-    await screen.findByText(original.title);
+    await screen.findByRole('heading',{name:original.title});
     fireEvent.click(screen.getByRole('button', { name: 'Opening H&P' }));
     fireEvent.change(screen.getByLabelText('H&P source'), { target: { value: original.id } });
     fireEvent.click(screen.getByRole('button', { name: 'Publish opening H&P' }));
     expect(await screen.findByRole('tab', { name: 'H&P (1)' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Progress (0)' })).toBeInTheDocument();
-    expect(screen.getAllByText(original.title)).toHaveLength(1);
+    expect(screen.getAllByRole('button', {name:/ED Evaluation/})).toHaveLength(1);
     expect(publishOpeningHistoryAndPhysical).toHaveBeenCalledExactlyOnceWith(46, chart.id, {
       sourceNoteId: original.id, sourceRecordVersion: original.recordVersion,
     }, undefined);
@@ -453,7 +454,7 @@ describe('Room delivery history', () => {
   it('keeps an existing report just once when spacing differs', async () => {
     listChartNotes.mockResolvedValue([{...note('A'), title:'Delivery report', signed:true}]);
     render(<ClinicalNotes patient={patient('A')} isObgynRoom roomDeliveryNote={'A\n content'} />);
-    expect(await screen.findByText('Delivery report')).toBeVisible();
+    expect(await screen.findByRole('heading',{name:'Delivery report'})).toBeVisible();
     expect(screen.getByText('All Notes (1)')).toBeVisible();
     expect(screen.queryByText('Delivery note')).toBeNull();
   });
@@ -487,16 +488,42 @@ describe('full-height note reader', () => {
     expect(screen.queryByText('Edit')).toBeNull();
     expect(screen.queryByText('Sign')).toBeNull();
     expect(screen.queryByLabelText('Delete note')).toBeNull();
+    fireEvent.click(screen.getByText('Back to chart'));
+    expect(screen.getByRole('button', { name: /Next note/ })).toHaveFocus();
     fireEvent.change(screen.getByLabelText('Select a note'), { target: { value: 'note-A' } });
     expect(screen.getByText('A content')).toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole('tab', { name: /Consult/ }), { button: 0 });
     expect(await screen.findByText('No consult notes for this visit.')).toBeInTheDocument();
   });
 
+  it('shows distinct written times in the list and expanded reader for the active attempt', async () => {
+    const progress = {...note('A'), assignmentId:'a', timestamp:'2026-06-04T23:10:00Z'};
+    listChartNotes.mockResolvedValueOnce([progress, {...progress,id:'next',timestamp:'2026-06-05T01:10:00Z'}]);
+    render(<ClinicalNotes patient={patient('A')} assignmentId="a" attemptStartedAt="2026-06-04T23:00:00Z" />);
+    expect(await screen.findByRole('button', {name:/Case start \+10m/})).toBeVisible();
+    fireEvent.click(screen.getByRole('button', {name:/Case start \+2h 10m/}));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Written · Case start +2h 10m');
+    expect(document.body.textContent).not.toContain('2026');
+  });
+
+  it('shows compact H&P paragraphs without rewriting the source or displaying the save date', async () => {
+    const source = { ...note('A'), type:'H&P', timestamp:'2026-11-11T12:34:00Z',
+      content:'HPI\r\n \r\nNo pain.\n\n\nExam\n\nAlert.' };
+    listChartNotes.mockResolvedValueOnce([source]);
+    render(<ClinicalNotes patient={patient('A')} />);
+    fireEvent.click(await screen.findByRole('button', { name: /A note/ }));
+    const body = screen.getByRole('region', {name:'Note text'});
+    expect(body.textContent).toBe('HPI\nNo pain.\nExam\nAlert.');
+    expect(body.querySelector('strong')?.textContent).toBe('HPI');
+    expect(source.content).toContain('\n\n\n');
+    expect(document.body.textContent).not.toContain('2026');
+  });
+
   it('bounds type size, restores focus and clears the reader on assignment change', async () => {
     listChartNotes.mockResolvedValueOnce([note('A')]).mockResolvedValueOnce([note('B')]);
     const { rerender } = render(<ClinicalNotes patient={patient('A')} assignmentId="one" />);
     await screen.findByText('A content');
+    expect(screen.getByRole('region', {name:'Note text'}).style.fontSize).toBe('0.875rem');
     const larger = screen.getByLabelText('Increase text size');
     for (let i = 0; i < 5; i++) fireEvent.click(larger);
     expect(larger).toBeDisabled();
@@ -523,6 +550,7 @@ describe('full-height note reader', () => {
     expect(screen.queryByText('Edit')).toBeNull();
     expect(screen.queryByLabelText('Delete note')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /Draft note/ }));
+    fireEvent.click(screen.getByText('Back to chart'));
     expect(screen.getByText('Sign')).toBeInTheDocument();
     fireEvent.click(screen.getByText('Edit'));
     expect(screen.getByLabelText('Content')).toHaveValue('A content');
@@ -563,10 +591,10 @@ describe('combined room and assignment records', () => {
     expect(screen.getByText('Charted delivery')).toBeVisible();
     expect(screen.getByText('Read only')).toBeVisible();
     expect(screen.queryByText(/^(Signed|Pending)$/)).toBeNull();
+    fireEvent.click(screen.getByText('Back to chart'));
     fireEvent.mouseDown(screen.getByRole('tab',{name:'Prior handoffs (2)'}), {button:0});
     expect(screen.getByText('Frozen chart B')).toBeVisible();
     fireEvent.click(screen.getByRole('button',{name:/Prior stage A/}));
-    fireEvent.click(screen.getByText('Expand'));
     expect(screen.getByRole('dialog')).toHaveTextContent('Frozen chart A');
     expect(screen.queryByText('C content')).toBeNull();
     fireEvent.click(screen.getByText('Back to chart'));
@@ -610,6 +638,16 @@ describe('Earlier entries on existing nursing assessments', () => {
   beforeEach(()=>{
     auth.profile.role='super_admin';
     listChartNotes.mockReset();saveRoomOpeningNurseNote.mockReset();
+  });
+  it('shows the relative nursing source time in the picker and preview without using the learner clock',async()=>{
+    listChartNotes.mockResolvedValue([{...source,timestamp:'2026-08-10T11:45:00Z'}]);
+    render(<ClinicalNotes patient={{...chart,admissionDate:'2026-08-10T10:30:00Z'}} forceBaseline/>);
+    fireEvent.click(await screen.findByRole('button',{name:'Add chart entries'}));
+    const picker=screen.getByLabelText('Existing nursing note') as HTMLSelectElement;
+    expect(picker.options[1]).toHaveTextContent('Admission +1h 15m');
+    fireEvent.change(picker,{target:{value:source.id}});
+    expect(screen.getAllByText('Written · Admission +1h 15m')).toHaveLength(2);
+    expect(document.body.textContent).not.toContain('2026');
   });
   it('warns about changed sources and requires an explicit review of the current assessment',async()=>{
     listChartNotes.mockResolvedValue([{...source,recordVersion:8},group]);

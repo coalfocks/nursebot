@@ -27,6 +27,8 @@ describe('VitalsFlowsheet', () => {
   it('renders time columns ascending with SpO2, O2 device/flow and zero pain/flow as 0', async () => {
     render(<VitalsFlowsheet patient={patient} canEdit={false} />);
     const cols = await screen.findAllByTestId('flowsheet-time-column');
+    expect(cols.map(c => c.textContent)).toEqual(['2h earlier', 'Latest']);
+    expect(cols[0]).not.toHaveAttribute('title');
     expect(cols.map((c) => c.getAttribute('data-collected-at'))).toEqual([t1.timestamp, t3.timestamp]);
     expect(within(screen.getByTestId('flowsheet-row-pain')).getAllByTestId('cell-value').map((c) => c.textContent)).toEqual(['6', '0']);
     expect(within(screen.getByTestId('flowsheet-row-oxygenFlowLpm')).getAllByTestId('cell-value').map((c) => c.textContent)).toEqual(['2', '0']);
@@ -43,6 +45,45 @@ describe('VitalsFlowsheet', () => {
     expect(screen.queryByTestId('correction-marker')).toBeNull();
   });
 
+  it('anchors a first reading to admission instead of the authoring clock', async () => {
+    api.listFlowsheetVitals.mockResolvedValue([]);
+    api.addFlowsheetObservation.mockResolvedValue({ok:false, error:'Rejected'});
+    render(<VitalsFlowsheet patient={{...patient, admissionDate:'2025-01-10T10:00:00Z'}} canEdit />);
+    fireEvent.click(await screen.findByTestId('flowsheet-add-observation'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Hours from admission');
+    fireEvent.change(screen.getByLabelText('Collection time'), {target:{value:'0.5'}});
+    fireEvent.change(screen.getByLabelText('New Heart rate'), {target:{value:'86'}});
+    fireEvent.click(screen.getByText('Save new observation'));
+    await waitFor(() => expect(api.addFlowsheetObservation).toHaveBeenCalledWith(
+      expect.objectContaining({collectedAt:'2025-01-10T09:30:00.000Z'}), expect.anything()));
+  });
+
+  it('discloses when a first observation lacks an admission time', async () => {
+    api.listFlowsheetVitals.mockResolvedValue([]);
+    render(<VitalsFlowsheet patient={patient} canEdit />);
+    fireEvent.click(await screen.findByTestId('flowsheet-add-observation'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Admission time unavailable');
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('case start');
+  });
+
+  it('prefills only the time, preserves partial inputs and refuses to duplicate a collection', async () => {
+    render(<VitalsFlowsheet patient={patient} canEdit schedule={{label:'q4h', hours:4}} />);
+    fireEvent.click(await screen.findByTestId('flowsheet-add-observation'));
+    expect(screen.getByLabelText('Collection time')).toHaveValue('4');
+    fireEvent.click(screen.getByText('q8h'));
+    expect(screen.getByLabelText('Collection time')).toHaveValue('8');
+    const hr = screen.getByLabelText('New Heart rate');
+    expect(hr).toHaveValue('');
+    fireEvent.change(hr, {target:{value:'85'}});
+    fireEvent.keyDown(hr, {key:'Enter'});
+    expect(screen.getByLabelText('New Blood pressure')).toHaveFocus();
+    fireEvent.change(screen.getByLabelText('Collection time'), {target:{value:'2'}});
+    fireEvent.click(screen.getByText('Save new observation'));
+    expect(screen.getByRole('alert')).toHaveTextContent('already exists');
+    expect(api.addFlowsheetObservation).not.toHaveBeenCalled();
+    expect(hr).toHaveValue('85');
+  });
+
   it('correct vs add are distinct controls calling distinct APIs', async () => {
     render(<VitalsFlowsheet patient={patient} canEdit />);
     await screen.findAllByTestId('flowsheet-time-column');
@@ -53,15 +94,15 @@ describe('VitalsFlowsheet', () => {
     fireEvent.click(screen.getByTestId('flowsheet-add-observation'));
     expect(screen.getByTestId('add-observation-dialog')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Save correction' })).toBeNull();
-    fireEvent.change(screen.getByLabelText('Collection time'), { target: { value: '2026-12-12T11:00:00Z' } });
+    fireEvent.change(screen.getByLabelText('Collection time'), { target: { value: '1' } });
     fireEvent.change(screen.getByLabelText('New Pain score'), { target: { value: '0' } });
     api.addFlowsheetObservation.mockImplementation(async (input: { clientRequestId: string }) => {
-      const added = obs('new', '2026-12-12T11:00:00Z', { pain: 0, effectiveFrom: '2026-12-13T03:00:00Z', editedBy: 'sa', clientRequestId: input.clientRequestId });
-      api.listFlowsheetVitals.mockResolvedValue([t1, t3, added]);
+      const added = obs('new', '2026-12-12T09:00:00.000Z', { pain: 0, effectiveFrom: '2026-12-13T03:00:00Z', editedBy: 'sa', clientRequestId: input.clientRequestId });
+      api.listFlowsheetVitals.mockResolvedValue([t1, added, t3]);
       return { ok: true, vital: added, rowId: 'new', rowVersion: 1 };
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save new observation' }));
-    await waitFor(() => expect(api.addFlowsheetObservation).toHaveBeenCalledWith({ roomId: 3102, patientId: 'p', collectedAt: '2026-12-12T11:00:00Z', values: { pain: 0 }, clientRequestId: expect.any(String) }, { signal: expect.any(AbortSignal) }));
+    await waitFor(() => expect(api.addFlowsheetObservation).toHaveBeenCalledWith({ roomId: 3102, patientId: 'p', collectedAt: '2026-12-12T09:00:00.000Z', values: { pain: 0 }, clientRequestId: expect.any(String) }, { signal: expect.any(AbortSignal) }));
     expect(api.correctFlowsheetVital).not.toHaveBeenCalled();
     expect(await screen.findByTestId('flowsheet-readback')).toHaveTextContent('new observation');
     expect(screen.getByTestId('readback-pain').textContent).toBe('0');
