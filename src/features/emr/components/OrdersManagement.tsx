@@ -1,3 +1,4 @@
+import { stageMonitoring } from '../lib/vitalSchedule';
 import { inferContrast } from '../lib/imagingContrast';
 import { useEffect, useRef, useState } from 'react';
 import './orderRows.css';
@@ -25,6 +26,7 @@ import type { OrderWriteAccess, OrderWriteToken } from '../lib/orderAccess';
 import { CaseReadOnlyNotice } from '../../../components/admin/CaseReadOnlyNotice';
 
 interface OrdersManagementProps {
+  attemptStartedAt?: string;
   patient: Patient;
   assignmentId?: string;
   forceBaseline?: boolean;
@@ -74,6 +76,7 @@ const generatedImagingNotes = (emrContext: RoomMeta['emr_context']): string[] =>
 };
 
 export function OrdersManagement({
+  attemptStartedAt,
   patient,
   assignmentId,
   forceBaseline,
@@ -95,7 +98,7 @@ export function OrdersManagement({
     profile?.id ?? null, profile?.role ?? null, profile?.school_id ?? null, patient.id, patient.roomId ?? null, assignmentId ?? null,
   ]);
   const canWriteOrders = orderAccess.allowed;
-  const canWriteOrder = (order: MedicalOrder) => checkOrderWriteTarget(orderAccess, order) === null;
+  const canWriteOrder = (order: MedicalOrder) => !projected.has(order) && checkOrderWriteTarget(orderAccess, order) === null;
   const canEditOrders = isSuperAdmin(profile) && canWriteOrders;
   /** One gated network write: refused (nothing sent) once the chart/attempt/decision moved on. */
   const gated = async <T,>(token: OrderWriteToken, fn: () => Promise<T>): Promise<T> => {
@@ -313,7 +316,7 @@ export function OrdersManagement({
               status: lab.status,
               collectionTime: lab.collectionTime,
             })),
-            orders: orders.slice(0, 6).map((existingOrder) => ({
+            orders: stageMonitoring(orders, patient, assignmentId, attemptStartedAt).slice(0, 6).map((existingOrder) => ({
               orderName: existingOrder.orderName,
               category: existingOrder.category,
               priority: existingOrder.priority,
@@ -565,7 +568,7 @@ export function OrdersManagement({
               status: lab.status,
               collectionTime: lab.collectionTime,
             })),
-            orders: orders.slice(0, 6).map((order) => ({
+            orders: stageMonitoring(orders, patient, assignmentId, attemptStartedAt).slice(0, 6).map((order) => ({
               orderName: order.orderName,
               category: order.category,
               priority: order.priority,
@@ -863,7 +866,9 @@ export function OrdersManagement({
   };
 
   const readOnlyMessage = orderAccess.allowed ? null : ORDER_READ_ONLY_MESSAGES[orderAccess.reason];
-  const filteredOrders = orders.filter((order) => matchesCategory(order));
+  const displayed = stageMonitoring(orders, patient, assignmentId, attemptStartedAt);
+  const projected = new Set(displayed.filter((order, i) => order !== orders[i]));
+  const filteredOrders = displayed.filter((order) => matchesCategory(order));
   // Counts are only claimed for a confirmed list (or a kept same-identity list); never 0 for loading/unavailable.
   const ordersListShown = ordersLoad === 'ready' || orders.length > 0;
   // While earlier stages could not be fully read, "nothing found" proves nothing: no empty message, no zero totals.

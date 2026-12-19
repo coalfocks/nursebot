@@ -10,7 +10,7 @@ import SchoolScopeSelector from '../components/admin/SchoolScopeSelector';
 import { canEditCaseContent, hasAdminAccess, isSuperAdmin } from '../lib/roles';
 import { CaseReadOnlyNotice, ReadOnlyBadge } from '../components/admin/CaseReadOnlyNotice';
 import { getRoomDisplayName, fetchSpecialtiesForRoom } from '../lib/roomHelpers';
-import { getLearnerProgramLabel, type LearnerProgram } from '../lib/programTracks';
+import type { LearnerProgram } from '../lib/programTracks';
 import { withTimeout } from '../lib/asyncTimeout';
 import { describeCodeStatusConflict, resolveNewPatientCodeStatus, roomCaseTexts } from '../features/emr/lib/codeStatus';
 import { clinicalTagKey, clinicalTagOptions, hasClinicalTag, roomClinicalTags, type ClinicalRoomTagRelation } from '../lib/clinicalRoomTags';
@@ -461,12 +461,9 @@ function RoomDirectory() {
                   className={`rounded-lg border p-4 text-left transition ${active ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-500' : 'border-gray-200 bg-white hover:border-gray-300'}`}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="font-semibold text-gray-900">{getLearnerProgramLabel(program)} Rooms</span>
+                    <span className="font-semibold text-gray-900">{program === 'medical' ? 'Medical cases' : 'Nursing cases'}</span>
                     <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">{count}</span>
                   </div>
-                  <p className="mt-1 text-sm text-gray-600">
-                    {program === 'nursing' ? 'Separate track; no nursing cases have been authored yet.' : 'Current physician cases remain here unchanged.'}
-                  </p>
                 </button>
               );
             })}
@@ -505,9 +502,6 @@ function RoomDirectory() {
                                   Room {room.room_number}
                                 </h3>
                           <div className="flex items-center space-x-2 mt-1">
-                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800">
-                              {getLearnerProgramLabel(room.learner_program)}
-                            </span>
                       {room.specialties && room.specialties.length > 0 && (
                         room.specialties.map((specialty) => (
                           <span key={specialty.id} className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
@@ -680,7 +674,7 @@ function RoomDirectory() {
                       <li className="p-8 text-center">
                         <p className="font-medium text-gray-900">No {selectedProgram === 'nursing' ? 'nursing' : 'medical'} cases yet</p>
                         <p className="mt-1 text-sm text-gray-500">
-                          {selectedProgram === 'nursing' ? 'Nurse Student Rooms is intentionally empty until a nursing case is authored.' : 'No rooms are available in this school scope.'}
+                          {selectedProgram === 'nursing' ? 'No nursing cases are available in this school scope.' : 'No rooms are available in this school scope.'}
                         </p>
                       </li>
                     )}

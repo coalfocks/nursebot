@@ -426,7 +426,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
               <option value="earlier">Earlier</option><option value="later">Later</option>
             </select>
             {latest && <div className="flex flex-wrap gap-1">
-              {[1, 2, 4, 8, 12, 24].map(hours =>
+              {[1, 2, 4, 8, 12, 24].filter(h => h !== 1 || schedule?.hours === 1).map(hours =>
                 <button type="button" key={hours}
                   className="rounded border bg-white px-2 py-1.5 text-teal-900 hover:bg-teal-100"
                   onClick={() => setAddDraft({ ...addDraft, later: false, error: undefined,

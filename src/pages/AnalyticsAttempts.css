@@ -80,3 +80,61 @@
     grid-column: span 1;
   }
 }
+
+/* Faculty workspace. One reading surface with ruled sections and fixed 0–5 scales. */
+.faculty-review { color: #142f41; container-type: inline-size; }
+.faculty-review :is(section,details) { border-radius:0; box-shadow:none; border-width:0; }
+.faculty-review > section, .faculty-review > details,
+.faculty-review > div[tabindex] > section { border-top:1px solid #cbd9dc; padding:1.25rem 0; }
+.faculty-review > section:first-child { border:0; padding:0; }
+.faculty-review h2 { color:#123648; font-size:1.15rem; line-height:1.35; letter-spacing:-.015em; font-weight:650; }
+.faculty-review #analytics-filters { padding-inline:0; }
+.faculty-review :is(button,select,input) { border-radius:4px; }
+.faculty-review :focus-visible { outline:3px solid #0f766e; outline-offset:2px; }
+.faculty-review [tabindex="-1"] { scroll-margin-top:1rem; }
+.faculty-links, .faculty-index { display:flex; align-items:center; flex-wrap:wrap; gap:.2rem 1.2rem; padding:.4rem 0; }
+.faculty-review .faculty-links button, .faculty-index button, .faculty-comparison button:not(.faculty-row) {
+  color:#08665e; padding:.55rem .125rem; font-size:.85rem; font-weight:600; text-decoration:underline; text-underline-offset:.26em; border:0;
+}
+.faculty-review .faculty-links .bg-amber-50 { color:#85400c; }
+.faculty-review section[aria-label="Completion and feedback"] { padding:0 0 .65rem; }
+.faculty-counts { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border-top:3px solid #105952; background:#f2f7f7; }
+.faculty-counts > div { padding:.9rem; }
+.faculty-counts > div > p:nth-child(2) { font-size:clamp(1.15rem, 2.4cqi, 1.65rem); color:#153e50; }
+.faculty-comparison > p { font-size:.8rem; color:#445e6b; margin:.4rem 0 .8rem; }
+.faculty-row { display:grid; width:100%; grid-template-columns:1.5fr .93fr 1fr 1.1fr 1fr 1fr; gap:.85rem; align-items:center;
+  font-size:.88rem; text-align:left; font-variant-numeric:tabular-nums; padding:.9rem .5rem; border-bottom:1px solid #d6e1e3; overflow-wrap:anywhere; }
+.faculty-labels { background:#f2f7f7; font-size:.77rem; color:#3b5563; font-weight:600; padding-block:.55rem; }
+.faculty-row strong { color:#08665e; text-decoration:underline; text-underline-offset:.2rem; }
+.faculty-row > span > small { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+.faculty-row:is(:hover,[aria-pressed=true]) { background:#e3f2ed; }
+.faculty-value { display:grid; gap:.3rem; }
+.faculty-value small { color:#455b69; }
+.faculty-value > span:last-child { background:#dbe7eb; height:.34rem; }
+.faculty-value i { display:block; height:100%; background:#10776e; }
+.faculty-row > span:nth-child(5) i { background:#365f8c; }
+.faculty-print { background:#085e57; color:white; padding:.55rem .85rem; font-size:.875rem; font-weight:600; }
+@container (max-width: 825px) {
+  .faculty-counts { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .faculty-labels { display:none; }
+  .faculty-review button.faculty-row { grid-template-columns:repeat(3,minmax(0,1fr)); gap:.7rem; }
+  .faculty-row > span > small { display:block; position:static; clip-path:none; width:auto; height:auto; color:#445e6b; }
+}
+@container (max-width: 480px) {
+  .faculty-review button.faculty-row { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .faculty-review .faculty-links, .faculty-index { gap:0 .8rem; }
+  .faculty-review .faculty-links button, .faculty-index button { min-height:44px; }
+  .faculty-counts > div { padding:.65rem; }
+}
+@media print {
+  body:has(.faculty-sheet) :is(header,footer,nav,aside) { display:none !important; }
+  body:has(.faculty-sheet) :is(main,main > div) { height:auto; overflow:visible; }
+  .faculty-sheet { display:block; font-size:10pt; color:#162c3a; }
+  .faculty-sheet h1 { font-size:18pt; font-weight:700; }
+  .faculty-sheet h2 { font-size:12pt; font-weight:600; margin-top:1em; break-after:avoid; }
+  .faculty-sheet p { margin:.5em 0; overflow-wrap:anywhere; }
+  .faculty-sheet table { margin-top:1em; width:100%; border-collapse:collapse; }
+  .faculty-sheet :is(td,th) { padding:5pt; border-bottom:1px solid #9baeb5; text-align:left; }
+  .faculty-sheet tr { break-inside:avoid; }
+  .faculty-review { container-type:normal; }
+}

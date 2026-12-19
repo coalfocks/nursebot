@@ -29,6 +29,10 @@ it('applies school/learner scope to named safety review and Excel, with prominen
  expect(mocks.eq).toHaveBeenCalledWith('is_sandbox', false);
  expect(screen.queryByText('Eligible attempts')).not.toBeInTheDocument();
  expect(screen.getByText('Completed with feedback')).toBeInTheDocument();
+ expect(screen.getByText('Average completion time')).toBeVisible();
+ expect(screen.queryByRole('button',{name:'Print learner report'})).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'Compare specialties'}));
+ expect(screen.getByRole('heading',{name:'Specialty / cohort comparison'}).parentElement?.parentElement?.parentElement).toHaveFocus();
  expect(screen.getAllByText(/3 learners/).length).toBeGreaterThan(0);
  const details = screen.getByText('Learner attempts and evidence links (3)').closest('details');
  expect(details).not.toHaveAttribute('open');
@@ -48,6 +52,17 @@ it('applies school/learner scope to named safety review and Excel, with prominen
  fireEvent.change(screen.getByLabelText('Learner'), { target: { value: 'synthetic-learner-1' } });
  expect(screen.queryByText('Synthetic contraindicated order')).not.toBeInTheDocument();
  expect(screen.getByText('Based on one evaluation')).toBeInTheDocument();
+ const print = vi.fn(() => {
+   const report = document.querySelector('.faculty-sheet');
+   expect(report).toHaveTextContent('Synthetic Learner 2');
+   expect(report).not.toHaveTextContent('Synthetic Learner 1');
+   expect(report?.querySelectorAll('tbody tr')).toHaveLength(1);
+   expect(report).toHaveTextContent('20 min');
+ });
+ vi.stubGlobal('print', print);
+ fireEvent.click(screen.getByRole('button',{name:'Print learner report'}));
+ expect(print).toHaveBeenCalledTimes(1);
+ vi.unstubAllGlobals();
  expect(screen.getByText(/No stable behavior keys have been saved/)).toBeInTheDocument();
  fireEvent.click(screen.getByRole('button', { name: 'Download Excel' }));
  await waitFor(() => expect(mocks.download).toHaveBeenCalled());

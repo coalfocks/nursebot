@@ -1,5 +1,5 @@
 import { hasCalendarDate, writtenTime } from '../lib/studentDisplayTime';
-import { courseNoteDob } from '../lib/courseNoteDob';
+import { admissionNarrative, courseNoteDob } from '../lib/courseNoteDob';
 import { ChartHistoryEditor } from './ChartHistoryEditor';
 import { duplicateAssessment, samePair, authoredNursing, chartHeading, chartCategory, orderChartRows, parseHistory, validHistory, type ChartEntry } from '../lib/chartHistory';
 import { useEffect, useState, useMemo } from 'react';
@@ -355,7 +355,7 @@ function VisitNotes({ patient, assignmentId, attemptStartedAt, forceBaseline, is
     [notes, patient.attendingPhysician],
   );
   const displayText = (value: string, source?: ClinicalNote) =>
-    redactStaffIdentity(source ? courseNoteDob(value, patient, source) : value, { staffNames, patientNames: [patient.firstName, patient.lastName] });
+    redactStaffIdentity(source ? admissionNarrative(courseNoteDob(value, patient, source), source) : value, { staffNames, patientNames: [patient.firstName, patient.lastName] });
   const noteTime = (item: ReaderItem) => {
     if (item.type === 'Delivery' || item.historicalEntry) return 'Time unavailable';
     if (item.openingHistoryAndPhysical || item.openingNurseNote || !item.assignmentId)

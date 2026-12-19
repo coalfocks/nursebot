@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { atCaseStart } from '../../../lib/coursePatient';
-import { courseNoteDob } from './courseNoteDob';
+import { admissionNarrative, courseNoteDob } from './courseNoteDob';
 
 const patient = { dateOfBirth: '2022-07-18',
   courseProfile: { at: '2026-12-18T00:00:00Z', priorDob: '2022-07-18', priorKg: null, age: 3 } };
@@ -26,4 +26,26 @@ describe('teaching note birth dates', () => {
       expect(courseNoteDob(body, active, {...note,...change})).toBe(body);
     }
   });
+});
+
+it('keeps age, clinical dates and the original record while omitting H&P demographics and teaching cues', () => {
+  const line = 'Name | DOB 07/18/2022 | Age 3 | Full code';
+  expect(admissionNarrative(line,note)).toBe('Name | Age 3 | Full code');
+  expect(admissionNarrative(body,note)).toBe('Patient Name: Example\n\nAge: 3 years\nSeen July 18, 2022');
+  expect(admissionNarrative('Date: 10/12/2026, 09:00 | Service: Obstetrics',note)).toBe('Service: Obstetrics');
+  expect(admissionNarrative(line,{...note,type:'Progress'})).toBe(line);
+  const hint = 'Sustained atrial fibrillation and event-specific therapy are not present at this baseline.';
+  expect(admissionNarrative('Reassess. '+hint,note)).toBe('Reassess.');
+  expect(admissionNarrative(hint,{...note,assignmentId:'x'})).toBe(hint);
+});
+
+it('preserves date-prefixed prose and leaves signed, learner and assignment content alone', () => {
+  for (const text of ['Date: 12/18/2026 – anticoagulation held for active bleeding',
+    'DOB: 02/18/1991 listed incorrectly per patient','Date: 12/18/2026, 14:00 ECG obtained']) {
+    expect(admissionNarrative(text,note)).toBe(text);
+  }
+  for (const change of [{signed:true},{assignmentId:'a'},{overrideScope:'assignment'},{author:'Learner'}] as const) {
+    expect(admissionNarrative(body,{...note,...change})).toBe(body);
+  }
+  expect(admissionNarrative('Reassess perfusion; the later overnight examination is not documented here.',note)).toBe('Reassess perfusion.');
 });

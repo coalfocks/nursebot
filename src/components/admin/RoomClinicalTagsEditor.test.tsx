@@ -20,3 +20,18 @@ describe('Room clinical tags editor', () => {
     expect(within(screen.getByRole('list', { name: 'Clinical tags' })).getAllByRole('listitem')).toHaveLength(2);
   });
 });
+
+it('limits each room to three topics without silently trimming existing labels', async () => {
+  const user = userEvent.setup();
+  const save = vi.fn(async (items: string[]) => items);
+  render(<RoomClinicalTagsEditor labels={['A','B','C','D']} suggestions={[]} onSave={save} />);
+  const input = screen.getByLabelText('Clinical tag');
+  expect(input).toBeDisabled();
+  await user.click(screen.getByRole('button', {name:'Remove D'}));
+  expect(input).toBeDisabled();
+  await user.click(screen.getByRole('button', {name:'Remove C'}));
+  await user.type(input,'Diuresis{Enter}');
+  expect(input).toBeDisabled();
+  await user.click(screen.getByRole('button',{name:'Save tags'}));
+  expect(save).toHaveBeenCalledWith(['A','B','Diuresis'],['A','B','C','D']);
+});
