@@ -114,15 +114,15 @@ export function stageMonitoring(orders: MedicalOrder[], patient: Pick<Patient, '
   if (patient.roomId !== 41 || patient.room?.replace(/\s/g, '').toUpperCase() !== 'L&D05C' ||
       (assignmentId && !(Date.parse(startedAt ?? '') >= Date.parse('2026-12-18T18:00:00Z')))) return orders;
   const title = 'Nursing - Labor induction and gestational hypertension monitoring';
+  const template = "Order for: Labor induction and gestational hypertension monitoring\nRequested action: Continuous electronic fetal and uterine monitoring. Maternal vital signs and blood pressure per labor protocol; assess headache, visual changes, RUQ/epigastric pain and dyspnea. Notify OB promptly for sustained BP >=160 systolic or >=110 diastolic, abnormal fetal tracing or new preeclampsia symptoms. Maintain IV access, intake/output, clear liquid diet while in labor, activity with assistance.";
   const updated = 'Nursing - Postpartum blood pressure and maternal monitoring';
   if (orders.some(o => o.patientId === patient.id && o.orderName === updated && !o.deletedAt)) return orders;
   return orders.map(order => {
     if (order.category !== 'Nursing' || order.status !== 'Active' || order.deletedAt ||
         order.assignmentId || order.overrideScope === 'assignment' || order.patientId !== patient.id ||
         (order.roomId != null && order.roomId !== patient.roomId) || order.orderName !== title ||
-        !order.instructions?.includes('Continuous electronic fetal and uterine monitoring.') ||
-        !order.instructions.includes('per labor protocol')) return order;
+        order.priority !== 'Routine' || order.instructions !== template) return order;
     return { ...order, orderName: updated, instructions:
-      'Maternal vital signs and blood pressure per postpartum hypertension protocol. Assess headache, visual changes, epigastric or right upper quadrant pain and dyspnea. Monitor respiratory rate, oxygen saturation, reflexes and urine output per magnesium protocol while receiving magnesium. Maintain IV access and record intake and output. Notify OB promptly for new symptoms or sustained severe blood pressure elevation.' };
+      'Maternal vital signs and blood pressure per postpartum hypertension protocol. Assess headache, visual changes, epigastric or right upper quadrant pain and dyspnea. Monitor respiratory rate, oxygen saturation, reflexes and urine output per magnesium protocol while receiving magnesium. Maintain IV access and record intake and output. Notify OB promptly for sustained BP >=160 systolic or >=110 diastolic or new preeclampsia symptoms. Activity with assistance.' };
   });
 }

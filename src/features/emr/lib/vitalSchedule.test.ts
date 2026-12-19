@@ -62,16 +62,17 @@ it('keeps distinct intervals in disconnected series without showing calendar gap
 
 it('separates postpartum monitoring from induction without changing past, learner or sibling orders', () => {
   const c = {id:'p', roomId:41,room:'L&D 05 C'};
-  const item = order('Continuous electronic fetal and uterine monitoring. Maternal vital signs per labor protocol',
+  const item = order("Order for: Labor induction and gestational hypertension monitoring\nRequested action: Continuous electronic fetal and uterine monitoring. Maternal vital signs and blood pressure per labor protocol; assess headache, visual changes, RUQ/epigastric pain and dyspnea. Notify OB promptly for sustained BP >=160 systolic or >=110 diastolic, abnormal fetal tracing or new preeclampsia symptoms. Maintain IV access, intake/output, clear liquid diet while in labor, activity with assistance.",
     {roomId:41, orderName:'Nursing - Labor induction and gestational hypertension monitoring'});
   const shown = stageMonitoring([item], c);
   expect(shown[0].instructions).toContain('postpartum');
+  expect(shown[0].instructions).toContain('>=160 systolic or >=110 diastolic');
   expect(shown[0].instructions).not.toMatch(/fetal|labor protocol/i);
   expect(vitalSchedule(shown,c).label).toBe('Per protocol');
   expect(stageMonitoring([item],c,'a','2026-12-20')[0]).toEqual(shown[0]);
   for (const before of [undefined,'invalid','2026-12-10']) expect(stageMonitoring([item],c,'a',before)[0]).toBe(item);
   for (const room of ['L&D 05 A','L&D 05 B']) expect(stageMonitoring([item],{...c,room})[0]).toBe(item);
-  for (const other of [{roomId:22},{assignmentId:'a'},{patientId:'q'},{instructions:'Customized'},{status:'Discontinued' as const}]) {
+  for (const other of [{roomId:22},{assignmentId:'a'},{patientId:'q'},{instructions:'Customized'},{instructions:item.instructions+' Notify OB immediately for SBP > 160'},{priority:'STAT' as const},{status:'Discontinued' as const}]) {
     const source = {...item,...other};
     expect(stageMonitoring([source],c)[0]).toBe(source);
   }

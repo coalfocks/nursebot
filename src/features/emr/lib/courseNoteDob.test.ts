@@ -38,3 +38,14 @@ it('keeps age, clinical dates and the original record while omitting H&P demogra
   expect(admissionNarrative('Reassess. '+hint,note)).toBe('Reassess.');
   expect(admissionNarrative(hint,{...note,assignmentId:'x'})).toBe(hint);
 });
+
+it('preserves date-prefixed prose and leaves signed, learner and assignment content alone', () => {
+  for (const text of ['Date: 12/18/2026 – anticoagulation held for active bleeding',
+    'DOB: 02/18/1991 listed incorrectly per patient','Date: 12/18/2026, 14:00 ECG obtained']) {
+    expect(admissionNarrative(text,note)).toBe(text);
+  }
+  for (const change of [{signed:true},{assignmentId:'a'},{overrideScope:'assignment'},{author:'Learner'}] as const) {
+    expect(admissionNarrative(body,{...note,...change})).toBe(body);
+  }
+  expect(admissionNarrative('Reassess perfusion; the later overnight examination is not documented here.',note)).toBe('Reassess perfusion.');
+});

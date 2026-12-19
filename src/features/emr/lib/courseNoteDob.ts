@@ -34,13 +34,21 @@ export function courseNoteDob(text: string, patient: Header, note: Source) {
 // Reader-only formatting. Never change the stored note, learner submission or audit trail.
 export function admissionNarrative(text: string, note: Source) {
   if (note.type !== 'H&P') return text;
-  const teaching = !note.assignmentId && note.overrideScope !== 'assignment' && !/^(student|learner)\b/i.test(note.author ?? '');
-  const cleaned = text.split(/\r?\n/).map(line => {
-    const fields = line.split('|').filter(part => !/^\s*(?:DOB|date of birth|birthdate|birthday|date)\s*:?\s*(?:[A-Z]+\s+\d|\d)/i.test(part));
-    return fields.join('|').trimEnd();
+  if (note.signed || note.assignmentId || note.overrideScope === 'assignment' ||
+      /^(student|learner|prior stage\b)/i.test(note.author?.trim() ?? '')) return text;
+  // Only standalone header fields. A clinical sentence prefixed by a date remains intact.
+  const demographic = /^\s*(?:DOB|date of birth|birthdate|birthday)\s*:?\s*(?:[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{2}-\d{2})\s*$/i;
+  const stamp = /^\s*Date:\s*\d{1,2}\/\d{1,2}\/\d{4}(?:,?\s+\d{1,2}:\d{2}(?:\s*[AP]M)?)?\s*$/i;
+  const cleaned = text.split(/\r?\n/).map((line, i) => {
+    if (i >= 10) return line;
+    return line.split('|').filter(part => !demographic.test(part) && !stamp.test(part)).join('|');
   }).join('\n').replace(/\n{3,}/g,'\n\n').trim();
-  return teaching ? cleaned
+  return cleaned
+    .replace('Source describes normal admission labs; existing chart has stable postoperative anemia and mild liver-test elevations, without later-event ABG or arrhythmia results.', 'Admission labs normal. Stable postoperative anemia and mild liver-test elevations.')
+    .replace('No later hypotension or confirmed rupture is represented in this baseline.', '')
+    .replace('; the later overnight examination is not documented here.', '.')
+    .replace('otherwise reassuring BMP per case source.', 'otherwise reassuring BMP.')
     .replace('Subsequent deterioration and its diagnostic workup are not part of this admission baseline.', '')
     .replace('Sustained atrial fibrillation and event-specific therapy are not present at this baseline.', '')
-    .trim() : cleaned;
+    .trim();
 }
