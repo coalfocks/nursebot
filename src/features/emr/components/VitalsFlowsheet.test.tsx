@@ -108,6 +108,19 @@ describe('VitalsFlowsheet', () => {
     expect(screen.getByTestId('readback-pain').textContent).toBe('0');
   });
 
+  it.each([
+    [98.41999999999999, '98.42'],
+    [36.800000000000004, '36.8'],
+    [98.425, '98.425'],
+  ] as const)('removes conversion noise but preserves precise temperature %s in the draft', async (raw, expected) => {
+    api.listFlowsheetVitals.mockResolvedValue([{ ...t1, temperatureRaw: raw }, t3]);
+    render(<VitalsFlowsheet patient={patient} canEdit />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Correct Temperature at 2h earlier' }));
+    expect(screen.getByLabelText('Correct Temperature')).toHaveValue(expected);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(api.correctFlowsheetVital).not.toHaveBeenCalled();
+  });
+
   it('inline correction: validation error keeps the draft and does not call the API', async () => {
     render(<VitalsFlowsheet patient={patient} canEdit />);
     await screen.findAllByTestId('flowsheet-time-column');

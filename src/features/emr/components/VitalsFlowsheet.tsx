@@ -73,7 +73,10 @@ const isAttemptStartUnavailable = (error: unknown) => (error as { name?: string 
 const cellDraftText = (observation: FlowsheetObservation, key: FlowsheetRowKey): string => {
   if (key === 'temperatureRaw') {
     const raw = observation.temperatureRaw ?? observation.temperature;
-    return typeof raw === 'number' ? String(raw) : '';
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return '';
+    // Only trim conversion noise near a displayed hundredth. Keep genuine extra precision editable.
+    const displayed = Number(raw.toFixed(2));
+    return String(Math.abs(raw - displayed) <= Number.EPSILON * Math.abs(raw) ? displayed : raw);
   }
   if (key === 'bloodPressure') {
     const sys = observation.bloodPressureSystolic;
