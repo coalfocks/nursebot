@@ -1,3 +1,4 @@
+import { TelemetryStrip } from './TelemetryStrip';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MonitoringChart, VIEW_WINDOW_SEC } from './MonitoringChart';
 import { formatElapsed, loadMarks, loadTestOrders, saveMarks, saveTestOrders, type KeyValueStorage } from './clock';
@@ -38,6 +39,10 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
   const [markLabel, setMarkLabel] = useState('');
   const [testOrders, setTestOrders] = useState<OxygenTimelineEntry[]>(() => (allowTestOrders ? loadTestOrders(attemptId, storage) : []));
   const request = useRef(0);
+  // A slower live response is still useful until a newer one arrives. A history jump
+  // starts a new group, so late live samples can never replace the reviewed strip.
+  const accepted = useRef(0);
+  const group = useRef(0);
   const [refresh, setRefresh] = useState(0);
   // Full-screen monitor: the strip over the whole viewport (34 px bar + the channel stack), so all four channels fit even when
   // the EMR page chrome (nav, patient list, sticky banner) leaves little room, e.g. at high browser zoom. Presentation only.
@@ -99,20 +104,29 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
 
   const reviewing = reviewEnd != null && reviewEnd < liveEnd;
   const viewEnd = reviewing ? (reviewEnd as number) : liveEnd;
-  const viewStart = viewEnd - VIEW_WINDOW_SEC;
+  const cardiac = !!meta?.telemetryEnabled;
+  const windowSec = cardiac ? 6 : VIEW_WINDOW_SEC;
+  const viewStart = viewEnd - (cardiac ? 8 : VIEW_WINDOW_SEC);
+
+  useEffect(() => {
+    const token = ++group.current;
+    return () => { group.current = token + 1; };
+  }, [source, reviewing, reviewEnd, refresh, ended, cardiac]);
 
   useEffect(() => {
     if (!meta?.enabled) return;
+    const batch = group.current;
+    const current = () => batch === group.current && (cardiac && !reviewing ? id > accepted.current : id === request.current);
     const id = ++request.current;
     source.getWindow({ fromSec: Math.max(0, viewStart), toSec: viewEnd })
-      .then((w) => { if (id === request.current) { setWin(w); setError(''); if (w.traceEndedAtSec != null) setEndedAt(w.traceEndedAtSec); } })
-      .catch((e) => { if (id === request.current) setError(String(e?.message ?? e)); });
-  }, [source, meta?.enabled, viewStart, viewEnd, refresh]);
+      .then((w) => { if (current()) { accepted.current = id; setWin(w); setError(''); if (w.traceEndedAtSec != null) setEndedAt(w.traceEndedAtSec); } })
+      .catch((e) => { if (current()) { accepted.current = id; setError(String(e?.message ?? e)); } });
+  }, [source, meta?.enabled, viewStart, viewEnd, refresh, reviewing, cardiac, reviewEnd, ended]);
 
   // Full screen scrolls inside the section: after a history jump, bring the strip back into view at the top.
   const stripToTop = useCallback(() => { if (fullScreen && sectionRef.current) sectionRef.current.scrollTop = 0; }, [fullScreen]);
   const goLive = useCallback(() => { setReviewEnd(null); stripToTop(); }, [stripToTop]);
-  const scrollBy = (delta: number) => { setReviewEnd(() => Math.min(liveEnd, Math.max(Math.min(VIEW_WINDOW_SEC, liveEnd), viewEnd + delta))); stripToTop(); };
+  const scrollBy = (delta: number) => { setReviewEnd(() => Math.min(liveEnd, Math.max(Math.min(windowSec, liveEnd), viewEnd + delta))); stripToTop(); };
   const addMark = () => {
     const next = [...marks, { id: `m-${Date.now()}-${marks.length}`, atSec: nowSec, label: markLabel.trim() || `Mark ${marks.length + 1}` }];
     setSelectedMarkId(next[next.length - 1].id); setMarks(next); saveMarks(attemptId, storage, next); setMarkLabel('');
@@ -123,7 +137,7 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
     setTestOrders(next); saveTestOrders(attemptId, storage, next);
   };
   const removeMark = (id: string) => { const next = marks.filter((m) => m.id !== id); setMarks(next); saveMarks(attemptId, storage, next); };
-  const jumpToMark = (m: LearnerMark) => { setReviewEnd(Math.min(liveEnd, Math.max(Math.min(VIEW_WINDOW_SEC, liveEnd), m.atSec + 60))); stripToTop(); };
+  const jumpToMark = (m: LearnerMark) => { setReviewEnd(Math.min(liveEnd, Math.max(Math.min(windowSec, liveEnd), m.atSec + (cardiac ? 3 : 60)))); stripToTop(); };
 
   if (!meta) return <p className="text-sm text-slate-600" role="status">{error || 'Loading monitoring…'}</p>;
   if (!meta.enabled) return <p className="rounded border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">Monitoring is not used in this room.</p>;
@@ -143,21 +157,21 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
   // Fetal channels are active only from the moment the source says the monitor was connected (never from settings alone).
   const fetalConnectedAt = win.fetalConnectedAtSec;
   const fetalActive = fetalConnectedAt != null;
-  const activeChannels = [...(fetalActive ? ['Fetal heart rate', 'External TOCO'] : []), 'Maternal pulse', ...(meta.oximetryEnabled ? ['SpO₂ with oxygen support'] : [])];
-  const sliderMin = Math.min(VIEW_WINDOW_SEC, liveEnd);
+  const activeChannels = [...(cardiac ? ['ECG lead II'] : fetalActive ? ['Fetal heart rate', 'External TOCO', 'Maternal pulse'] : ['Maternal pulse']), ...(meta.oximetryEnabled ? ['SpO₂ with oxygen support'] : [])];
+  const sliderMin = Math.min(windowSec, liveEnd);
   // Interval key for the top bar. The FHR part only when the fetal monitor is connected (FHR is drawn).
   // Full-screen bar while reviewing history: the review controls (Return to live) join the 34 px bar, so the badge shows "Review",
   // the clock drops its visible "Attempt time" label (kept for screen readers and in title) and the gaps tighten. That leaves room
   // for the WHOLE interval key next to Exit full screen at 731x411 (1280x720 at 175% zoom). Presentation only.
   const compactBar = fullScreen && reviewing;
-  const intervalKey = fetalActive ? '10 s per division · 1 min bold · FHR 10 bpm/row' : '10 s per division · 1 min bold';
+  const intervalKey = cardiac ? '6 s strip · 0.2 s per large box' : fetalActive ? '10 s per division · 1 min bold · FHR 10 bpm/row' : '10 s per division · 1 min bold';
 
   const statusNotes = (
     <>
         {reviewing && <p role="status" className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs text-amber-900">Showing the tracing up to {formatElapsed(viewEnd)}. {ended ? `The trace ended at ${formatElapsed(liveEnd)}.` : `Live is at ${formatElapsed(liveEnd)}.`}</p>}
         {ended && <p role="status" data-testid="trace-ended" className="rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-xs text-slate-800">{completedCase ? `The case was completed at ${formatElapsed(liveEnd)}. Monitoring stopped there and nothing was recorded after it.` : `Trace ended at ${formatElapsed(liveEnd)}. The monitor recorded nothing after that.`} You can still scroll back through the tracing.</p>}
-        <p className={fetalActive ? 'sr-only' : 'text-sm text-slate-600'} data-testid="active-channels">
-          Active channels: {activeChannels.join(', ')}.{!fetalActive && ' Fetal monitoring is not connected.'}
+        <p className={fetalActive || cardiac ? 'sr-only' : 'text-sm text-slate-600'} data-testid="active-channels">
+          Active channels: {activeChannels.join(', ')}.{!fetalActive && !cardiac && ' Fetal monitoring is not connected.'}
         </p>
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
     </>
@@ -180,10 +194,14 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
           <button type="button" onClick={() => setFullScreen((f) => !f)} aria-pressed={fullScreen} data-testid="monitor-fullscreen-toggle" className="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-50">{fullScreen ? 'Exit full screen' : 'Full screen'}</button>
         </div>
       </div>
-      <MonitoringChart fitFrame window={win} viewStartSec={viewStart} viewEndSec={viewEnd} fetal={fetalActive} fetalConnectedAtSec={fetalConnectedAt} oximetry={meta.oximetryEnabled} marks={marks} hoverSec={hoverSec} onHover={setHoverSec} reviewing={reviewing} endedAtSec={endedAt} />
+      {cardiac ? (
+        error || (reviewing ? win.toSec !== viewEnd : Math.abs(win.toSec - viewEnd) > 3)
+          ? <p role="status" className="p-4 text-sm">Waiting for current telemetry…</p>
+          : <TelemetryStrip data={win} live={!reviewing && !ended} />
+      ) : <MonitoringChart fitFrame window={win} viewStartSec={viewStart} viewEndSec={viewEnd} fetal={fetalActive} fetalConnectedAtSec={fetalConnectedAt} oximetry={meta.oximetryEnabled} marks={marks} hoverSec={hoverSec} onHover={setHoverSec} reviewing={reviewing} endedAtSec={endedAt} />}
       <div className={fullScreen ? 'shrink-0 space-y-1 p-2' : 'shrink-0 space-y-1'}>
       {statusNotes}
-      <div className={meta.oximetryEnabled || hoverSec != null ? 'flex flex-wrap items-center justify-between gap-x-2 rounded border border-sky-200 bg-sky-50 px-2 py-1 text-xs text-sky-950' : 'min-h-[1.625rem]'}>
+      {!cardiac && <div className={meta.oximetryEnabled || hoverSec != null ? 'flex flex-wrap items-center justify-between gap-x-2 rounded border border-sky-200 bg-sky-50 px-2 py-1 text-xs text-sky-950' : 'min-h-[1.625rem]'}>
       <p className="tabular-nums empty:hidden" data-testid="hover-readout">
         {hoverSec != null && win && (<>At {formatElapsed(hoverSec)}{fetalActive && (hoverSec < (fetalConnectedAt as number) ? <> · Fetal monitor not connected</> : <> · FHR {show(at(win.fhr), 'bpm')} · TOCO {show(at(win.toco), 'relative')}</>)} · Maternal pulse {show(at(win.maternal), 'bpm')}</>)}
       </p>
@@ -194,14 +212,14 @@ export default function EmrMonitoringTab({ attemptId, source, clock, storage, ti
           {' · '}Support: <strong>{supportHere ? supportLabel(supportHere) : ''}</strong>
         </p>
       )}
-      </div>
+      </div>}
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex min-w-0 flex-[1_1_28rem] flex-wrap items-center gap-1" aria-label="Review history">
         <button type="button" onClick={() => scrollBy(-PAGE_SEC * 5)} disabled={viewEnd <= sliderMin} className="rounded border border-slate-300 px-2 py-1 text-xs disabled:opacity-40">&laquo; 5 min</button>
-        <button type="button" onClick={() => scrollBy(-PAGE_SEC)} disabled={viewEnd <= sliderMin} className="rounded border border-slate-300 px-2 py-1 text-xs disabled:opacity-40">&lsaquo; 1 min</button>
+        <button type="button" onClick={() => scrollBy(cardiac ? -6 : -PAGE_SEC)} disabled={viewEnd <= sliderMin} className="rounded border border-slate-300 px-2 py-1 text-xs disabled:opacity-40">&lsaquo; {cardiac ? '6 s' : '1 min'}</button>
         <input type="range" aria-label="Scroll tracing" min={sliderMin} max={Math.max(sliderMin, liveEnd)} value={viewEnd} disabled={liveEnd <= sliderMin}
           onChange={(e) => { const v = Number(e.target.value); setReviewEnd(v >= liveEnd ? null : v); }} className="min-w-[7rem] flex-1" />
-        <button type="button" onClick={() => scrollBy(PAGE_SEC)} disabled={!reviewing} className="rounded border border-slate-300 px-2 py-1 text-xs disabled:opacity-40">1 min &rsaquo;</button>
+        <button type="button" onClick={() => scrollBy(cardiac ? 6 : PAGE_SEC)} disabled={!reviewing} className="rounded border border-slate-300 px-2 py-1 text-xs disabled:opacity-40">{cardiac ? '6 s' : '1 min'} &rsaquo;</button>
         <button type="button" onClick={() => scrollBy(PAGE_SEC * 5)} disabled={!reviewing} className="rounded border border-slate-300 px-2 py-1 text-xs disabled:opacity-40">5 min &raquo;</button>
       </div>
       <div className="flex min-w-0 flex-[1_1_24rem] flex-wrap items-center gap-1">

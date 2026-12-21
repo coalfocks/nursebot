@@ -53,9 +53,9 @@ export function collectionLabel(value?: string, anchor?: string) {
   return elapsed + (seconds > 0 ? ' earlier' : ' later');
 }
 
-export function priorCollectionTime(offset: string, anchor: number, later = false) {
+export function priorCollectionTime(offset: string, anchor: number, later = false, unit: 'hours' | 'minutes' = 'hours') {
   if (!/^\d{1,3}(?:\.\d{1,3})?$/.test(offset.trim()) || !Number.isFinite(anchor)) return null;
-  return new Date(anchor + (later ? 1 : -1) * Math.round(Number(offset) * 3600000)).toISOString();
+  return new Date(anchor + (later ? 1 : -1) * Math.round(Number(offset) * (unit === 'minutes' ? 60000 : 3600000))).toISOString();
 }
 
 export function nextOpenOffset(hours: number, anchor: number, times: string[]) {
@@ -72,8 +72,9 @@ export function nextOpenOffset(hours: number, anchor: number, times: string[]) {
  * spacing within each window without implying a continuous months-long stay.
  * Number vitals in chronological order regardless of the current sort direction.
  */
-export function collectionTimeline(rows: { id: string; timestamp?: string }[], anchor?: string) {
+function timeline(rows: { id: string; timestamp?: string }[], anchor?: string) {
   const result = new Map<string, string>();
+  const groups = new Map<string, string>();
   const start = Date.parse(anchor ?? '');
   const ordered = rows.map(row => ({ ...row, ms: Date.parse(row.timestamp ?? '') }))
     .filter(row => Number.isFinite(row.ms))
@@ -83,6 +84,7 @@ export function collectionTimeline(rows: { id: string; timestamp?: string }[], a
   for (const row of ordered) {
     const label = collectionLabel(row.timestamp, anchor);
     if (!Number.isFinite(start) || (label !== 'Earlier series' && label !== 'Later series')) {
+      groups.set(row.id, 'Current series');
       result.set(row.id, label);
       continue;
     }
@@ -91,6 +93,7 @@ export function collectionTimeline(rows: { id: string; timestamp?: string }[], a
       origin = row.ms;
     }
     const prefix = (row.ms < start ? 'Prior' : 'Later') + ' series ' + series;
+    groups.set(row.id, prefix);
     const elapsed = collectionLabel(row.timestamp, new Date(origin).toISOString());
     result.set(row.id, prefix + (row.ms === origin ? ' · start' : ' +' + elapsed.replace(/ later$/, '')));
   }
@@ -104,7 +107,34 @@ export function collectionTimeline(rows: { id: string; timestamp?: string }[], a
     sequence.set(label, index);
     result.set(id, label + ' · ' + index);
   }
-  return (row: { id: string; timestamp?: string }) => result.get(row.id) ?? collectionLabel(row.timestamp, anchor);
+  return { groups, label: (row: { id: string; timestamp?: string }) => result.get(row.id) ?? collectionLabel(row.timestamp, anchor) };
+}
+
+export function collectionTimeline(rows: { id: string; timestamp?: string }[], anchor?: string) {
+  return timeline(rows, anchor).label;
+}
+
+// Each recording window has its own elapsed axis. Untimed readings remain in the table only.
+export function trendSeries<T extends { id: string; timestamp?: string }>(rows: T[], anchor?: string) {
+  const { groups, label } = timeline(rows, anchor);
+  const windows = new Map<string, T[]>();
+  for (const row of rows) {
+    const group = groups.get(row.id);
+    if (!group) continue;
+    if (!windows.has(group)) windows.set(group, []);
+    windows.get(group)!.push(row);
+  }
+  return Array.from(windows, ([name, entries]) => {
+    const ms = (row: T) => Date.parse(row.timestamp!);
+    entries.sort((a, b) => ms(a) - ms(b) || a.id.localeCompare(b.id));
+    const start = ms(entries[0]);
+    return { name, start, points: entries.map(row => ({ row, label: label(row), seconds: (ms(row) - start) / 1000 })) };
+  }).sort((a, b) => b.start - a.start);
+}
+
+export function oxygenAtCollection(vital: { oxygenDevice?: string; oxygenFlowLpm?: number }) {
+  return [vital.oxygenDevice?.trim(), vital.oxygenFlowLpm != null ? vital.oxygenFlowLpm + ' L/min' : ''].filter(Boolean).join(' · ');
+
 }
 
 // The three teaching stages share an induction template. Keep A/B and the
@@ -125,4 +155,20 @@ export function stageMonitoring(orders: MedicalOrder[], patient: Pick<Patient, '
     return { ...order, orderName: updated, instructions:
       'Maternal vital signs and blood pressure per postpartum hypertension protocol. Assess headache, visual changes, epigastric or right upper quadrant pain and dyspnea. Monitor respiratory rate, oxygen saturation, reflexes and urine output per magnesium protocol while receiving magnesium. Maintain IV access and record intake and output. Notify OB promptly for sustained BP >=160 systolic or >=110 diastolic or new preeclampsia symptoms. Activity with assistance.' };
   });
+}
+
+// A proposal only. The author confirms that these were routine observations, that
+// the last row is the event and that the resulting history fits the admission.
+export function routineHistory<T extends { id: string; timestamp: string; assignmentId?: string | null }>(rows: T[]) {
+  const current = [...rows].sort((a,b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+  const event = Date.parse(current[0]?.timestamp);
+  const series = current.filter(row => event - Date.parse(row.timestamp) <= 31 * 86400000);
+  if (rows.some(row => row.assignmentId || !Number.isFinite(Date.parse(row.timestamp))) ||
+      series.length < 3 || series.length > 96 ||
+      series.some((row,i) => i && Date.parse(row.timestamp) === Date.parse(series[i-1].timestamp))) return [];
+  const proposal = series.map((row, i) => {
+    const timestamp = new Date(event - (i === 0 ? 0 : i === 1 ? 30 : (i - 1) * 240) * 60000).toISOString();
+    return { row, timestamp, changed: Date.parse(row.timestamp) !== Date.parse(timestamp) };
+  });
+  return proposal.some(p => p.changed) ? proposal : [];
 }

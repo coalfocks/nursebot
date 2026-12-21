@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { collectionLabel, collectionTimeline, nextOpenOffset, priorCollectionTime, stageMonitoring, vitalSchedule } from './vitalSchedule';
+import { routineHistory, trendSeries, oxygenAtCollection, collectionLabel, collectionTimeline, nextOpenOffset, priorCollectionTime, stageMonitoring, vitalSchedule } from './vitalSchedule';
 import type { MedicalOrder } from './types';
 
 const patient = { id: 'p', roomId: 1 };
@@ -77,4 +77,32 @@ it('separates postpartum monitoring from induction without changing past, learne
     expect(stageMonitoring([source],c)[0]).toBe(source);
   }
   expect(item.instructions).toContain('fetal');
+});
+
+it('keeps imported series distinct and uses elapsed seconds, including brief rechecks', () => {
+  const latest = '2026-01-01T06:00:00Z';
+  const anchor = Date.parse(latest);
+  const windows = trendSeries([
+    { id: 'event', timestamp: latest }, { id: 'old', timestamp: '2024-01-01T00:00:00Z' },
+    { id: 'routine', timestamp: priorCollectionTime('4', anchor)! },
+    { id: 'repeat', timestamp: priorCollectionTime('30', anchor, false, 'minutes')! },
+    { id: 'missing' },
+  ], latest);
+  expect(windows.map(w => w.name)).toEqual(['Current series','Prior series 1']);
+  expect(windows[0].points.map(p => p.seconds)).toEqual([0, 12600, 14400]);
+  expect(windows[0].points.map(p => p.label)).toEqual(['4h earlier','30m earlier','Latest']);
+  expect(priorCollectionTime('15', anchor, true, 'minutes')).toBe('2026-01-01T06:15:00.000Z');
+  expect(oxygenAtCollection({})).toBe('');
+  expect(oxygenAtCollection({ oxygenFlowLpm: 0 })).toBe('0 L/min');
+  expect(oxygenAtCollection({ oxygenDevice: 'Nasal cannula', oxygenFlowLpm: 2 })).toBe('Nasal cannula · 2 L/min');
+});
+
+it('never respaces duplicate, untimed or attempt data, or merges separate windows', () => {
+  const rows = [0, 30, 60, 90, 60000].map((m,i) => ({ id:String(i), timestamp:new Date(100000000000 - m * 60000).toISOString() }));
+  const proposal = routineHistory(rows);
+  expect(proposal.map(p => (100000000000 - Date.parse(p.timestamp)) / 60000)).toEqual([0,30,240,480]);
+  expect(proposal.map(p => p.changed)).toEqual([false,false,true,true]);
+  expect(routineHistory([...rows, rows[1]])).toEqual([]);
+  expect(routineHistory([...rows, { id:'m', timestamp:'' }])).toEqual([]);
+  expect(routineHistory(rows.map(r=>({...r, assignmentId:'att'})))).toEqual([]);
 });

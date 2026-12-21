@@ -5,7 +5,7 @@ import type { Patient } from '../lib/types';
 import type { FlowsheetObservation } from '../lib/vitalFlowsheet';
 
 const { api } = vi.hoisted(() => ({
-  api: { listFlowsheetVitals: vi.fn(), correctFlowsheetVital: vi.fn(), addFlowsheetObservation: vi.fn() },
+  api: { spaceRoutineHistory: vi.fn(), listFlowsheetVitals: vi.fn(), correctFlowsheetVital: vi.fn(), addFlowsheetObservation: vi.fn() },
 }));
 vi.mock('../lib/api', () => ({ emrApi: api }));
 
@@ -174,4 +174,35 @@ describe('VitalsFlowsheet', () => {
     rerender(<VitalsFlowsheet patient={patient} canEdit accountId="b" />);
     await waitFor(() => expect(screen.queryByTestId('add-observation-dialog')).toBeNull());
   });
+});
+
+it.each(['A','B','C'])('appends a check in L&D 05 %s relative to that stage only', async stage => {
+  const room = 'L&D 05 ' + stage;
+  const roomId = { A:39, B:40, C:41 }[stage]!;
+  api.addFlowsheetObservation.mockResolvedValue({ ok:false, error:'Rejected' });
+  render(<VitalsFlowsheet patient={{ ...patient, room, roomId }} canEdit />);
+  fireEvent.click(await screen.findByText('Next check · ' + room));
+  expect(screen.getByLabelText('Offset unit')).toHaveValue('minutes');
+  expect(screen.getByLabelText('Time direction')).toHaveValue('later');
+  expect(screen.queryByText('Review q4h timing')).toBeNull();
+  fireEvent.change(screen.getByLabelText('Collection time'), { target: { value:'17' } });
+  fireEvent.change(screen.getByLabelText('New Heart rate'), { target: { value:'84' } });
+  fireEvent.click(screen.getByText('Save new observation'));
+  await waitFor(() => expect(api.addFlowsheetObservation).toHaveBeenCalledWith(
+    expect.objectContaining({ roomId, collectedAt:'2026-12-12T10:17:00.000Z' }), expect.anything()));
+});
+
+it('previews routine timing without writing, then verifies the corrected heads', async () => {
+  const set = [t1, obs('t2','2026-12-12T09:30:00Z'), t3];
+  api.listFlowsheetVitals.mockResolvedValueOnce(set).mockResolvedValueOnce([
+    { ...t1, id:'t1b', correctsVitalId:t1.id, timestamp:'2026-12-12T06:00:00Z' }, set[1],t3,
+  ]);
+  api.spaceRoutineHistory.mockResolvedValue(1);
+  render(<VitalsFlowsheet patient={patient} canEdit schedule={{ label:'q4h', hours:4 }} />);
+  fireEvent.click(await screen.findByText('Review q4h timing'));
+  expect(screen.getByRole('dialog')).toHaveTextContent('4h earlier');
+  expect(api.spaceRoutineHistory).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Apply to future attempts'));
+  expect(await screen.findByRole('status')).toHaveTextContent('Verified 1 updated');
+  expect(api.spaceRoutineHistory).toHaveBeenCalledTimes(1);
 });

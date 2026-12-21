@@ -68,7 +68,7 @@ export function createServerLearnerSource(assignmentId: string, clock: ReturnTyp
       const m = await monitoringFetch<MetaBody>(`${base}/meta`, { method: 'POST', body: {} });
       clock.sync(m.elapsedSec, m.ended);
       const { enabled, fetalChannelsEnabled, oximetryEnabled } = m;
-      return { enabled, fetalChannelsEnabled, oximetryEnabled };
+      return { enabled, fetalChannelsEnabled, oximetryEnabled, ...(m.telemetryEnabled ? { telemetryEnabled: true } : {}) };
     },
     async getWindow(request) {
       const w = await monitoringFetch<WindowBody>(`${base}/window`, { method: 'POST', body: { fromSec: request.fromSec, toSec: request.toSec } });
@@ -82,7 +82,7 @@ export function createServerLearnerSource(assignmentId: string, clock: ReturnTyp
 /* ---------- Super Admin ---------- */
 export interface MonitoringRoomRow { room_id: number; room_number: string; has_config: boolean; config_version: number | null; enabled: boolean }
 export const listMonitoringRooms = () => monitoringFetch<MonitoringRoomRow[]>('/rooms');
-export const getMonitoringRoomConfig = (roomId: number) => monitoringFetch<{ config: AuthorConfig | null; version: number }>(`/rooms/${roomId}/config`);
+export const getMonitoringRoomConfig = (roomId: number) => monitoringFetch<{ config: AuthorConfig | null; version: number; telemetrySupported?: boolean }>(`/rooms/${roomId}/config`);
 export const saveMonitoringRoomConfig = (roomId: number, config: AuthorConfig, expectedVersion: number) =>
   monitoringFetch<{ version: number }>(`/rooms/${roomId}/config`, { method: 'PUT', body: { config, expectedVersion } });
 

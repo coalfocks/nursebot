@@ -1985,7 +1985,7 @@ export default function EmrDashboard() {
 
             {monitoring.status === 'enabled' && (
               <TabsContent value="monitoring" className={fitMonitor ? 'min-h-0' : 'mt-6'}>
-                <EmrMonitoringTab attemptId={monitoring.attemptId} source={monitoring.source} clock={monitoring.clock} storage={window.localStorage} />
+                <EmrMonitoringTab key={monitoring.attemptId} attemptId={monitoring.attemptId} source={monitoring.source} clock={monitoring.clock} storage={window.localStorage} />
               </TabsContent>
             )}
 

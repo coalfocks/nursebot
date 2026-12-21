@@ -94,7 +94,10 @@ export async function handleRequest(req: Request, deps: RouterDeps): Promise<Res
     if (parts[0] === 'rooms' && parts.length === 1 && req.method === 'GET') return json(200, await rpc('emr_monitoring_list_rooms', { p_user: user }));
     if (parts[0] === 'rooms' && parts.length === 3 && /^\d{1,15}$/.test(parts[1]) && parts[2] === 'config') {
       const roomId = Number(parts[1]);
-      if (req.method === 'GET') return json(200, await rpc('emr_monitoring_get_config', { p_user: user, p_room_id: roomId }));
+      if (req.method === 'GET') {
+        const settings = await rpc('emr_monitoring_get_config', { p_user: user, p_room_id: roomId });
+        return json(200, { ...(settings as Record<string, unknown>), telemetrySupported: true });
+      }
       if (req.method === 'PUT') {
         // Authorize first, then validate: a caller who may not save learns nothing from validation messages.
         if ((await rpc('emr_monitoring_is_super_admin', { p_user: user })) !== true) throw new ApiError(403, 'forbidden', 'Not allowed.');

@@ -1655,6 +1655,17 @@ export const emrApi = {
     return resolved.filter((row) => scopedIds.has(row.id));
   },
 
+  async spaceRoutineHistory(patientId: string, roomId: number, rows: FlowsheetObservation[], signal: AbortSignal) {
+    const { data, error } = await flowsheetRpc('emr_vitals_routine_history', {
+      p_patient_id: patientId, p_room_id: roomId,
+      p_snapshot: rows.map(({ id, version, timestamp }) => ({ id, version: version ?? 1, timestamp })),
+    }, signal);
+    if (error?.code === 'PGRST202') throw new Error('Timing changes are not available on this server yet.');
+    if (error?.code === 'PT409') throw new Error('The chart changed. Review the latest history before trying again.');
+    if (error || typeof data !== 'number') throw new Error('Timing change unconfirmed. Reload the chart to verify.');
+    return data;
+  },
+
   /** Super Admin: correct one reading in one exact room (audited new version; the original row is kept). */
   async correctFlowsheetVital(
     input: { vitalId: string; patientId: string; roomId: number; baseVersion: number; values: FlowsheetValues; clientRequestId?: string },

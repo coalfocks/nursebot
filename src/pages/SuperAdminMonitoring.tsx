@@ -38,6 +38,9 @@ export default function SuperAdminMonitoring() {
     return { config: config ?? defaultConfig(), revision: version };
   }, []);
   const saveConfig = useCallback(async (stageId: string, config: AuthorConfig, baseRevision: number | null) => {
+    if (config.telemetry && !(await getMonitoringRoomConfig(Number(stageId))).telemetrySupported) {
+      throw new Error('Cardiac telemetry is not available on this server yet. Your draft is unchanged.');
+    }
     const { version } = await saveMonitoringRoomConfig(Number(stageId), config, baseRevision ?? 0);
     return { revision: version };
   }, []);
