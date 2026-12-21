@@ -1,3 +1,4 @@
+import { TelemetryEditor, TelemetryPreview } from './TelemetryEditor';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MonitoringChart } from './MonitoringChart';
 import OximetryAuthoring from './OximetryAuthoring';
@@ -104,7 +105,7 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
   const dirty = draft != null && base != null && JSON.stringify(draft) !== JSON.stringify(base.config);
   const reloading = reload.phase === 'reloading';
   const editorState: EditorState = reloading ? 'reloading' : reload.phase === 'failed' ? 'reload-failed' : conflict ? 'conflict' : status.kind;
-  const preview = useMemo(() => (draft && errors.length === 0 ? sampleStage(draft, 0, draft.stageDurationSec) : null), [draft, errors.length]);
+  const preview = useMemo(() => (draft && !draft.telemetry && errors.length === 0 ? sampleStage(draft, 0, draft.stageDurationSec) : null), [draft, errors.length]);
 
   // No silent loss: closing/reloading the tab or following an in-app link with a dirty draft, or a save or reload in flight, asks first.
   useEffect(() => {
@@ -219,7 +220,16 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
           <fieldset disabled={reloading} aria-busy={reloading} className="m-0 min-w-0 space-y-5 border-0 p-0" data-testid="editor-fields">
           <div className="grid gap-4 rounded-md border border-slate-200 p-4 md:grid-cols-2">
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.enabled} onChange={(e) => set({ enabled: e.target.checked })} />Show the Monitoring tab for this stage</label>
-            <Field label="Fetal strip starts (FHR and external TOCO)" hint="Maternal pulse and SpO₂ never depend on this. Until the strip starts, learners get no fetal data, no strip and no hint of what is coming.">
+            <label className="text-sm font-medium">Monitor type
+              <select className={inputCls} value={draft.telemetry ? 'ecg' : 'ob'} onChange={e => {
+                if (e.target.value === 'ecg') set({ fetalChannelsEnabled: false, telemetry: { segments: [{ atSec: 0, bpm: draft.maternal.baselineBpm, rhythm: 'sinus' }] } });
+                else if (window.confirm('Remove the cardiac rhythm plan from this draft? Review the fetal connection setting before saving.')) set({ telemetry: undefined });
+              }}>
+                <option value="ob">Obstetric monitoring</option>
+                <option value="ecg">Cardiac telemetry</option>
+              </select>
+            </label>
+            {!draft.telemetry && <Field label="Fetal strip starts (FHR and external TOCO)" hint="Maternal pulse and SpO₂ never depend on this. Until the strip starts, learners get no fetal data, no strip and no hint of what is coming.">
               <select className={inputCls} value={fetalStartMode(draft)} onChange={(e) => {
                 const m = e.target.value as FetalStartMode;
                 // Off keeps the chosen timing so switching back on restores it.
@@ -227,11 +237,13 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
               }}>
                 {(Object.keys(FETAL_MODE_LABELS) as FetalStartMode[]).map((m) => <option key={m} value={m}>{FETAL_MODE_LABELS[m]}</option>)}
               </select>
-            </Field>
+            </Field>}
             <NumberInput label="Stage length (seconds)" value={draft.stageDurationSec} onChange={(n) => set({ stageDurationSec: n })} />
             <NumberInput label="Seed (same seed = same tracing for every learner)" value={draft.seed} onChange={(n) => set({ seed: n })} />
+            {!draft.telemetry && <>
             <NumberInput label="Maternal pulse baseline (bpm)" value={draft.maternal.baselineBpm} onChange={(n) => set({ maternal: { ...draft.maternal, baselineBpm: n } })} />
             <NumberInput label="Maternal pulse variability (bpm)" value={draft.maternal.variabilityBpm} onChange={(n) => set({ maternal: { ...draft.maternal, variabilityBpm: n } })} />
+            </>}
           </div>
 
           {draft.fetalChannelsEnabled && (
@@ -290,6 +302,7 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
             </>
           )}
 
+          {draft.telemetry && <TelemetryEditor plan={draft.telemetry} duration={draft.stageDurationSec} change={telemetry => set({telemetry})} />}
           <OximetryAuthoring draft={draft} set={set} />
 
           <fieldset className="rounded-md border border-slate-200 p-4">
@@ -301,7 +314,7 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
                   <Field label={`Gap ${i + 1} channel`}>
                     <select className={inputCls} value={g.channel} onChange={(e) => setGap(g.id, { channel: e.target.value as GapChannel })}>
                       {draft.fetalChannelsEnabled && <><option value="fhr">Fetal heart rate</option><option value="toco">Contractions (external TOCO)</option></>}
-                      <option value="maternal">Maternal pulse</option>{draft.oximetry && <option value="spo2">SpO₂ (pulse oximetry)</option>}{(draft.fetalChannelsEnabled || draft.oximetry) && <option value="all">All channels</option>}
+                      <option value="maternal">{draft.telemetry ? 'ECG' : 'Maternal pulse'}</option>{draft.oximetry && <option value="spo2">SpO₂ (pulse oximetry)</option>}{(draft.fetalChannelsEnabled || draft.oximetry) && <option value="all">All channels</option>}
                     </select>
                   </Field>
                   <NumberInput label="Start (s)" value={g.startSec} onChange={(n) => setGap(g.id, { startSec: n })} />
@@ -341,8 +354,8 @@ export default function MonitoringAuthoring({ profile, stages, loadConfig, saveC
           )}
 
           <div className="rounded-md border-2 border-dashed border-amber-400 p-3">
-            <p className="mb-2 text-sm font-semibold text-amber-900">Author preview: the whole stage, including events learners have not reached. Learners never see this.</p>
-            {preview ? <MonitoringChart window={preview} viewStartSec={0} viewEndSec={draft.stageDurationSec} fetal={draft.fetalChannelsEnabled} oximetry={!!activeOximetry(draft)} showSupportStrip marks={[]} hoverSec={null} onHover={() => {}} reviewing={false} /> : <p className="text-sm text-slate-500">Fix the problems above to see the tracing.</p>}
+            <p className="mb-2 text-sm font-semibold text-amber-900">{draft.telemetry ? 'Author preview · Select a change or scrub through case time. Learners only see elapsed tracing.' : 'Author preview: the whole stage, including events learners have not reached. Learners never see this.'}</p>
+            {draft.telemetry && !errors.length ? <TelemetryPreview key={stageId} config={draft} /> : preview ? <MonitoringChart window={preview} viewStartSec={0} viewEndSec={draft.stageDurationSec} fetal={draft.fetalChannelsEnabled} oximetry={!!activeOximetry(draft)} showSupportStrip marks={[]} hoverSec={null} onHover={() => {}} reviewing={false} /> : <p className="text-sm text-slate-500">Fix the problems above to see the tracing.</p>}
           </div>
         </>
       )}

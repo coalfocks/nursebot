@@ -53,7 +53,7 @@ export default function LiveMonitorReading({ source, clock, tickMs = 1000 }: { s
         <p className="text-slate-700" data-testid="live-ended">The monitor trace has ended. There is no live reading.</p>
       ) : (
         <dl className="grid grid-cols-2 gap-x-3 gap-y-1">
-          <dt className="text-slate-600">Maternal pulse</dt><dd className="font-semibold tabular-nums" data-testid="live-maternal">{show(reading.maternal, 'bpm')}</dd>
+          <dt className="text-slate-600">{meta.telemetryEnabled ? 'Heart rate' : 'Maternal pulse'}</dt><dd className="font-semibold tabular-nums" data-testid="live-maternal">{show(reading.maternal, 'bpm')}</dd>
           {meta.oximetryEnabled && (<><dt className="text-slate-600">SpO₂</dt><dd className="font-semibold tabular-nums" data-testid="live-spo2">{show(reading.spo2, '%')}</dd></>)}
           {meta.oximetryEnabled && (
             <>

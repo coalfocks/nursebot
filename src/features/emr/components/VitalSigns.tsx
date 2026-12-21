@@ -1,4 +1,4 @@
-import { collectionTimeline, stageMonitoring, vitalSchedule, type VitalSchedule } from '../lib/vitalSchedule';
+import { oxygenAtCollection, trendSeries, collectionTimeline, stageMonitoring, vitalSchedule, type VitalSchedule } from '../lib/vitalSchedule';
 import { useEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
 import { Button } from './ui/Button';
@@ -13,7 +13,6 @@ import {
   Tooltip,
   ResponsiveContainer,
   ComposedChart,
-  Bar,
 } from 'recharts';
 import { Activity, Heart, Thermometer, Gauge, Droplets, Zap, Sparkles } from 'lucide-react';
 import { generateVitalSigns } from '../lib/aiLabGenerator';
@@ -106,6 +105,7 @@ export function VitalSignsComponent({ patient, assignmentId, attemptStartedAt }:
     `${accountId ?? 'anon'}:${patient.id}:${patient.roomId ?? 'none'}:${assignmentId ?? 'none'}`,
   );
 
+  const [series, setSeries] = useState<{ identity: typeof requestIdentity; name: string }>();
   const [checks, setChecks] = useState<{ identity: typeof requestIdentity; value: VitalSchedule }>();
   const schedule = checks?.identity === requestIdentity ? checks.value : undefined;
   useEffect(() => {
@@ -483,18 +483,26 @@ export function VitalSignsComponent({ patient, assignmentId, attemptStartedAt }:
   const fahrenheitToCelsius = (f: number | undefined) => normalizeTemperatureC(f);
 
   // Prepare data for trending charts
-  const vitalTrends = vitals
-    .map((vital) => ({
-      time: timeFor(vital),
-      temperature: fahrenheitToCelsius(vital.temperature),
-      systolic: vital.bloodPressureSystolic,
-      diastolic: vital.bloodPressureDiastolic,
-      heartRate: vital.heartRate,
-      respiratoryRate: vital.respiratoryRate,
-      oxygenSaturation: vital.oxygenSaturation,
-      pain: vital.pain,
-    }))
-    .reverse();
+  const windows = trendSeries(vitals, latestVitals?.timestamp);
+  const selected = windows.find(w => series?.identity === requestIdentity && series.name === w.name)
+    ?? windows.find(w => w.name === 'Current series') ?? windows[0];
+  const vitalTrends = (selected?.points ?? []).map(({ row: vital, seconds, label }) => ({
+    seconds, label,
+    temperature: fahrenheitToCelsius(vital.temperature),
+    systolic: vital.bloodPressureSystolic,
+    diastolic: vital.bloodPressureDiastolic,
+    heartRate: vital.heartRate,
+    respiratoryRate: vital.respiratoryRate,
+    oxygenSaturation: vital.oxygenSaturation,
+    pain: vital.pain,
+  }));
+  const elapsed = (seconds: number) => {
+    const minutes = Math.floor(seconds / 60);
+    const parts = [Math.floor(minutes / 60) && Math.floor(minutes / 60) + 'h',
+      minutes % 60 && minutes % 60 + 'm', Math.floor(seconds % 60) && Math.floor(seconds % 60) + 's'];
+    return parts.filter(Boolean).join(' ') || '0';
+  };
+  const trendLabel = (seconds: number) => vitalTrends.find(p => p.seconds === seconds)?.label ?? elapsed(seconds);
 
   const getVitalStatus = (vital: string, value: number | undefined) => {
     if (!value) return 'normal';
@@ -715,6 +723,7 @@ export function VitalSignsComponent({ patient, assignmentId, attemptStartedAt }:
               >
                 {latestVitals.oxygenSaturation == null ? '—' : latestVitals.oxygenSaturation + '%'}
               </div>
+              <div className="text-xs text-slate-600">{oxygenAtCollection(latestVitals)}</div>
             </CardContent>
           </Card>
 
@@ -744,6 +753,15 @@ export function VitalSignsComponent({ patient, assignmentId, attemptStartedAt }:
         </TabsList>
 
         <TabsContent value="trends" className="mt-3">
+          <div className="mb-3 flex flex-wrap items-center gap-3 text-sm text-slate-700">
+            {windows.length > 1 && <label>Recording period
+              <select className="ml-2 rounded border px-2 py-1" value={selected.name}
+                onChange={e => setSeries({ identity: requestIdentity, name: e.target.value })}>
+                {windows.map(w => <option key={w.name} value={w.name}>{w.name} ({w.points.length})</option>)}
+              </select>
+            </label>}
+            {vitalTrends.length ? <span>Time from first reading · {vitalTrends.length} {vitalTrends.length === 1 ? 'reading' : 'readings'} · {elapsed(vitalTrends[vitalTrends.length - 1].seconds)} elapsed</span> : 'No timed readings to plot.'}
+          </div>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <Card>
               <CardHeader>
@@ -756,12 +774,12 @@ export function VitalSignsComponent({ patient, assignmentId, attemptStartedAt }:
                 <ResponsiveContainer width="100%" height={250}>
                   <ComposedChart data={vitalTrends}>
                     <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="time" />
+                    <XAxis type="number" dataKey="seconds" domain={[0, Math.max(1, vitalTrends.at(-1)?.seconds ?? 0)]} tickFormatter={elapsed} allowDecimals={false} minTickGap={24} />
                     <YAxis />
-                    <Tooltip />
-                    <Line type="monotone" dataKey="heartRate" stroke="#ef4444" strokeWidth={2} name="Heart Rate" />
-                    <Line type="monotone" dataKey="systolic" stroke="#3b82f6" strokeWidth={2} name="Systolic BP" />
-                    <Line type="monotone" dataKey="diastolic" stroke="#06b6d4" strokeWidth={2} name="Diastolic BP" />
+                    <Tooltip labelFormatter={trendLabel} />
+                    <Line type="linear" dataKey="heartRate" stroke="#ef4444" strokeWidth={2} name="Heart Rate" />
+                    <Line type="linear" dataKey="systolic" stroke="#3b82f6" strokeWidth={2} name="Systolic BP" />
+                    <Line type="linear" dataKey="diastolic" stroke="#06b6d4" strokeWidth={2} name="Diastolic BP" />
                   </ComposedChart>
                 </ResponsiveContainer>
               </CardContent>
@@ -778,11 +796,11 @@ export function VitalSignsComponent({ patient, assignmentId, attemptStartedAt }:
                 <ResponsiveContainer width="100%" height={250}>
                   <ComposedChart data={vitalTrends}>
                     <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="time" />
+                    <XAxis type="number" dataKey="seconds" domain={[0, Math.max(1, vitalTrends.at(-1)?.seconds ?? 0)]} tickFormatter={elapsed} allowDecimals={false} minTickGap={24} />
                     <YAxis />
-                    <Tooltip />
-                    <Line type="monotone" dataKey="temperature" stroke="#f59e0b" strokeWidth={2} name="Temperature" />
-                    <Bar dataKey="respiratoryRate" fill="#10b981" name="Respiratory Rate" />
+                    <Tooltip labelFormatter={trendLabel} />
+                    <Line type="linear" dataKey="temperature" stroke="#f59e0b" strokeWidth={2} name="Temperature" />
+                    <Line type="linear" strokeWidth={2} dataKey="respiratoryRate" stroke="#10b981" name="Respiratory Rate" />
                   </ComposedChart>
                 </ResponsiveContainer>
               </CardContent>
@@ -799,10 +817,10 @@ export function VitalSignsComponent({ patient, assignmentId, attemptStartedAt }:
                 <ResponsiveContainer width="100%" height={250}>
                   <LineChart data={vitalTrends}>
                     <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="time" />
+                    <XAxis type="number" dataKey="seconds" domain={[0, Math.max(1, vitalTrends.at(-1)?.seconds ?? 0)]} tickFormatter={elapsed} allowDecimals={false} minTickGap={24} />
                     <YAxis domain={[90, 100]} />
-                    <Tooltip />
-                    <Line type="monotone" dataKey="oxygenSaturation" stroke="#8b5cf6" strokeWidth={2} name="SpO₂" />
+                    <Tooltip labelFormatter={trendLabel} />
+                    <Line type="linear" dataKey="oxygenSaturation" stroke="#8b5cf6" strokeWidth={2} name="SpO₂" />
                   </LineChart>
                 </ResponsiveContainer>
               </CardContent>
@@ -819,10 +837,10 @@ export function VitalSignsComponent({ patient, assignmentId, attemptStartedAt }:
                 <ResponsiveContainer width="100%" height={250}>
                   <LineChart data={vitalTrends}>
                     <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="time" />
+                    <XAxis type="number" dataKey="seconds" domain={[0, Math.max(1, vitalTrends.at(-1)?.seconds ?? 0)]} tickFormatter={elapsed} allowDecimals={false} minTickGap={24} />
                     <YAxis domain={[0, 10]} />
-                    <Tooltip />
-                    <Line type="monotone" dataKey="pain" stroke="#f97316" strokeWidth={2} name="Pain Score" />
+                    <Tooltip labelFormatter={trendLabel} />
+                    <Line type="linear" dataKey="pain" stroke="#f97316" strokeWidth={2} name="Pain Score" />
                   </LineChart>
                 </ResponsiveContainer>
               </CardContent>
@@ -845,6 +863,7 @@ export function VitalSignsComponent({ patient, assignmentId, attemptStartedAt }:
                       <TableHead>BP</TableHead>
                       <TableHead>RR</TableHead>
                       <TableHead>SpO₂</TableHead>
+                      <TableHead>O₂ support</TableHead>
                       <TableHead>Pain</TableHead>
                       <TableHead>Collected</TableHead>
                       {isAdmin && <TableHead />}
@@ -876,6 +895,7 @@ export function VitalSignsComponent({ patient, assignmentId, attemptStartedAt }:
                         >
                           {vital.oxygenSaturation == null ? '—' : vital.oxygenSaturation + '%'}
                         </TableCell>
+                        <TableCell>{oxygenAtCollection(vital) || '—'}</TableCell>
                         <TableCell className={getStatusColor(getVitalStatus('pain', vital.pain))}>
                           {vital.pain == null ? '—' : vital.pain + '/10'}
                         </TableCell>

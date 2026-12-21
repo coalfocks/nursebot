@@ -81,6 +81,7 @@ export interface OximetryConfig {
 import type { FetalStartTiming } from './fetalConnection';
 
 export interface AuthorConfig {
+  telemetry?: import('./telemetry').Telemetry;
   version: 1;
   enabled: boolean;
   /** Postpartum rooms turn this off: FHR and TOCO are not shown or generated. Maternal pulse stays. */
@@ -101,6 +102,7 @@ export interface AuthorConfig {
 
 /** Everything a learner is allowed to know about a stage. No events, baselines or schedule. */
 export interface LearnerMeta {
+  telemetryEnabled?: boolean;
   enabled: boolean;
   fetalChannelsEnabled: boolean;
   oximetryEnabled: boolean;
@@ -121,6 +123,7 @@ export interface OxygenTimelineEntry {
 
 /** Samples only (what the chart draws). Authors get this for the whole stage; learners get it clamped by the clock. */
 export interface StageSamples {
+  ecg?: import('./telemetry').Strip;
   /**
    * Second the fetal strip began, or null when there is none (off, or not connected yet): then fhr and toco are empty.
    * Values before this second are null ("not connected"), never backfilled.

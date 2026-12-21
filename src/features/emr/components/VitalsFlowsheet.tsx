@@ -1,4 +1,4 @@
-import { collectionTimeline, nextOpenOffset, priorCollectionTime, type VitalSchedule } from '../lib/vitalSchedule';
+import { routineHistory, collectionLabel, collectionTimeline, nextOpenOffset, priorCollectionTime, type VitalSchedule } from '../lib/vitalSchedule';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from './ui/Button';
 import { emrApi } from '../lib/api';
@@ -55,6 +55,7 @@ type AddDraft = {
   anchor: number;
   origin: 'latest reading' | 'admission' | 'draft opening';
   later: boolean;
+  unit: 'hours' | 'minutes';
   key: string;
   collectedAt: string;
   values: Partial<Record<FlowsheetRowKey, string>>;
@@ -73,7 +74,10 @@ const isAttemptStartUnavailable = (error: unknown) => (error as { name?: string 
 const cellDraftText = (observation: FlowsheetObservation, key: FlowsheetRowKey): string => {
   if (key === 'temperatureRaw') {
     const raw = observation.temperatureRaw ?? observation.temperature;
-    return typeof raw === 'number' ? String(raw) : '';
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return '';
+    // Only trim conversion noise near a displayed hundredth. Keep genuine extra precision editable.
+    const displayed = Number(raw.toFixed(2));
+    return String(Math.abs(raw - displayed) <= Number.EPSILON * Math.abs(raw) ? displayed : raw);
   }
   if (key === 'bloodPressure') {
     const sys = observation.bloodPressureSystolic;
@@ -97,6 +101,8 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
   const [editState, setEdit] = useState<CellEdit | null>(null);
   const [addState, setAddDraft] = useState<AddDraft | null>(null);
   const [readbackState, setReadback] = useState<Readback | null>(null);
+  const [timing, setTiming] = useState<{ key: string; state: 'preview' | 'saving' | 'error' | 'saved'; message?: string }>();
+  const timingState = timing?.key === key ? timing.state : undefined;
   const [expanded, setExpanded] = useState<string | null>(null);
   const loadSeq = useRef(0);
   const controllerRef = useRef<AbortController | null>(null);
@@ -106,7 +112,11 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
   const edit = editState?.key === key ? editState : null;
   const addDraft = addState?.key === key ? addState : null;
   const readback = readbackState?.key === key ? readbackState : null;
+  const grid = useRef<HTMLDivElement>(null);
   const observations = data?.key === key ? data.rows : [];
+  useEffect(() => {
+    if (grid.current) grid.current.scrollLeft = grid.current.scrollWidth;
+  }, [key, observations.length]);
   const status = loadState.key === key ? loadState : { key, status: 'loading' as const };
 
   const isCurrent = (requestKey: string, signal: AbortSignal) => !signal.aborted && keyRef.current === requestKey;
@@ -144,6 +154,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
     setAddDraft(null);
     setReadback(null);
     setExpanded(null);
+    setTiming(undefined);
     setData(null);
     setLoadState({ key, status: 'loading' });
     void load(key, controller.signal);
@@ -164,7 +175,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
   const hasUnconfirmed = Boolean(edit?.pending || addDraft?.pending);
 
   const startEdit = (observation: FlowsheetObservation, rowKey: FlowsheetRowKey) => {
-    if (!editable || inFlightKey.current || hasUnconfirmed) return;
+    if (!editable || inFlightKey.current || hasUnconfirmed || timingState === 'preview') return;
     setReadback(null);
     setEdit({
       key,
@@ -277,16 +288,49 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
     void runEdit(draft, draft.pending, 'save', signal); // same pending = same request key: cannot duplicate
   };
 
-  const openAdd = () => {
-    if (!editable || inFlightKey.current || hasUnconfirmed) return;
+  const stage = /^L&D\s*0?5\s*[ABC]$/i.test(patient.room?.trim() ?? '');
+  const allowRoutine = editable && !stage && !/^(ED|L&D)/i.test(patient.room ?? '') &&
+    schedule && !schedule.extra && (schedule.label === 'q4h' || schedule.label === 'No fixed interval documented');
+  const proposal = allowRoutine ? routineHistory(observations) : [];
+  const applyTiming = async () => {
+    const signal = controllerRef.current?.signal;
+    if (!proposal.length || timingState !== 'preview' || roomId === null || inFlightKey.current || !signal) return;
+    inFlightKey.current = key;
+    setTiming({ key, state: 'saving' });
+    try {
+      const count = await emrApi.spaceRoutineHistory(patient.id, roomId, proposal.map(p => p.row), signal);
+      if (!isCurrent(key, signal)) return;
+      const fresh = await load(key, signal);
+      if (!isCurrent(key, signal)) return;
+      if (!fresh || count !== proposal.filter(p => p.changed).length || !proposal.every(p =>
+        fresh.some(r => (p.changed ? r.correctsVitalId === p.row.id : r.id === p.row.id) &&
+          Date.parse(r.timestamp) === Date.parse(p.timestamp)))) {
+        throw new Error('Could not verify the updated times. Reload the chart to check.');
+      }
+      setTiming({ key, state: 'saved', message: 'Verified ' + count + ' updated times for future attempts.' });
+      onSaved?.();
+    } catch (error) {
+      if (isCurrent(key, signal)) {
+        setTiming({ key, state: 'error', message: error instanceof Error ? error.message : 'Unable to confirm collection times. Reload the chart.' });
+        await load(key, signal);
+        if (isCurrent(key, signal)) onSaved?.();
+      }
+    } finally {
+      if (isCurrent(key, signal)) inFlightKey.current = null;
+    }
+  };
+
+  const openAdd = (later = false) => {
+    if (!editable || inFlightKey.current || hasUnconfirmed || timingState === 'preview') return;
     setReadback(null);
+    setTiming(undefined);
     setEdit(null);
     const admission = Date.parse(patient.admissionDate ?? '');
     const origin = latest ? 'latest reading' : Number.isFinite(admission) ? 'admission' : 'draft opening';
     const anchor = latest ? Date.parse(latest.timestamp) : Number.isFinite(admission) ? admission : Date.now();
     const collectedAt = !latest ? '0' : schedule?.hours
       ? nextOpenOffset(schedule.hours, anchor, observations.map(item => item.timestamp)) : '';
-    setAddDraft({ key, anchor, origin, later: false, collectedAt, values: {}, saving: false });
+    setAddDraft({ key, anchor, origin, later, unit: later ? 'minutes' : 'hours', collectedAt: later ? '' : collectedAt, values: {}, saving: false });
   };
 
   const saveAdd = async () => {
@@ -294,9 +338,9 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
     const signal = controllerRef.current?.signal;
     if (!draft || roomId === null || inFlightKey.current || !signal) return;
     if (draft.pending) return; // unconfirmed: only Recheck / Retry
-    const collectedAt = priorCollectionTime(draft.collectedAt, draft.anchor, draft.later);
+    const collectedAt = priorCollectionTime(draft.collectedAt, draft.anchor, draft.later, draft.unit);
     if (!collectedAt) {
-      setAddDraft({ ...draft, error: 'Enter an offset in hours, e.g. 0.5 for 30 minutes.' });
+      setAddDraft({ ...draft, error: draft.unit === 'minutes' ? 'Enter an offset in minutes.' : 'Enter an offset in hours, e.g. 0.5 for 30 minutes.' });
       return;
     }
     if (observations.some(item => Date.parse(item.timestamp) === Date.parse(collectedAt))) {
@@ -398,11 +442,39 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
           Collected · oldest → newest · actual intervals. {editable ? 'Click a cell to correct that reading.' : null}
         </p>
         {editable && (
-          <Button size="sm" onClick={openAdd} disabled={!!addDraft || status.status !== 'ready' || hasUnconfirmed} data-testid="flowsheet-add-observation">
+          <div className="flex flex-wrap gap-2">
+          {!!proposal.length && !edit && !addDraft && status.status === 'ready' && (
+            <Button size="sm" variant="outline" onClick={() => { setReadback(null); setTiming({ key, state: 'preview' }); }}
+              disabled={timingState === 'saving'}>Review q4h timing</Button>
+          )}
+          {stage && latest && <Button size="sm" variant="outline" disabled={!!addDraft || !!edit || status.status !== 'ready'}
+            onClick={() => openAdd(true)}>Next check · {patient.room}</Button>}
+          <Button size="sm" onClick={() => openAdd()} disabled={timingState === 'preview' || timingState === 'saving' || !!addDraft || status.status !== 'ready' || hasUnconfirmed} data-testid="flowsheet-add-observation">
             + Add observation
           </Button>
+          </div>
         )}
       </div>
+      {editable && stage && <p className="text-xs text-slate-600">Editing {patient.room} only. Next check adds a later reading to this stage for future attempts. Enter the elapsed minutes and only the values measured.</p>}
+      {timingState && timing?.message && <p className="text-sm" role={timingState === 'error' ? 'alert' : 'status'}>{timing.message}</p>}
+      {(timingState === 'preview' || timingState === 'saving') && !!proposal.length && (
+        <div role="dialog" aria-label="Review routine timing" className="space-y-2 rounded border border-teal-400 bg-teal-50 p-3 text-sm">
+          <strong>{patient.room} · Routine checks every 4 hours</strong>
+          <p>Confirm that the latest reading is the event and this stay covers the proposed times. Keep documented rechecks, instability and other ordered intervals unchanged by cancelling.</p>
+          <div className="max-h-48 overflow-auto">
+            <table className="w-full text-left"><thead><tr><th>Current</th><th>Proposed</th><th>BP</th><th>HR</th></tr></thead>
+              <tbody>{proposal.map(({ row, timestamp, changed }) =>
+                <tr className={changed ? 'bg-white' : ''} key={row.id}>
+                  <td>{timeFor(row)}</td><td>{collectionLabel(timestamp, latest?.timestamp)}</td>
+                  <td>{flowsheetCellText(row, 'bloodPressure') ?? '—'}</td><td>{row.heartRate ?? '—'}</td>
+                </tr>)}</tbody>
+            </table>
+          </div>
+          <p>Only times in this recording period change. Values, previous periods and started attempts stay intact.</p>
+          <Button size="sm" disabled={timingState === 'saving'} onClick={() => void applyTiming()}>Apply to future attempts</Button>
+          <Button size="sm" variant="outline" disabled={timingState === 'saving'} onClick={() => setTiming(undefined)}>Cancel</Button>
+        </div>
+      )}
       {addDraft && (
         <div role="dialog" aria-label="Add observation" className="rounded-md border border-teal-300 bg-teal-50 p-3" data-testid="add-observation-dialog">
           <h4 className="font-semibold text-teal-950">New observation</h4>
@@ -414,12 +486,17 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
           </p>}
           <fieldset disabled={addDraft.saving || !!addDraft.pending} className="mb-3 flex min-w-0 flex-wrap items-end gap-2 text-sm">
             <label>
-              Hours from {addDraft.origin}
-              <input aria-label="Collection time" inputMode="decimal" placeholder="e.g. 0.5"
+              {addDraft.unit === 'hours' ? 'Hours' : 'Minutes'} from {addDraft.origin}
+              <input aria-label="Collection time" inputMode="decimal" placeholder={addDraft.unit === 'hours' ? 'e.g. 0.5' : 'e.g. 15'}
                 className="mt-1 block w-36 rounded border px-2 py-1.5"
                 value={addDraft.collectedAt}
                 onChange={event => setAddDraft({ ...addDraft, collectedAt: event.target.value, error: undefined })} />
             </label>
+            <select aria-label="Offset unit" className="rounded border bg-white px-2 py-1.5"
+              value={addDraft.unit}
+              onChange={e => setAddDraft({ ...addDraft, unit: e.target.value === 'minutes' ? 'minutes' : 'hours', collectedAt: '', error: undefined })}>
+              <option value="hours">Hours</option><option value="minutes">Minutes</option>
+            </select>
             <select aria-label="Time direction" className="rounded border bg-white px-2 py-1.5"
               value={addDraft.later ? 'later' : 'earlier'}
               onChange={event => setAddDraft({ ...addDraft, later: event.target.value === 'later', error: undefined })}>
@@ -429,13 +506,13 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
               {[1, 2, 4, 8, 12, 24].filter(h => h !== 1 || schedule?.hours === 1).map(hours =>
                 <button type="button" key={hours}
                   className="rounded border bg-white px-2 py-1.5 text-teal-900 hover:bg-teal-100"
-                  onClick={() => setAddDraft({ ...addDraft, later: false, error: undefined,
+                  onClick={() => setAddDraft({ ...addDraft, later: false, unit: 'hours', error: undefined,
                     collectedAt: nextOpenOffset(hours, addDraft.anchor, observations.map(item => item.timestamp)) })}>
                   q{hours}h{schedule?.hours === hours ? ' · ordered' : ''}
                 </button>)}
             </div>}
           </fieldset>
-          {latest && <p className="mb-3 text-xs text-slate-600">Shortcuts find the next empty earlier slot. For extra checks, enter a custom offset (0.5 = 30 minutes). Orders stay unchanged.</p>}
+          {latest && <p className="mb-3 text-xs text-slate-600">Shortcuts find the next empty earlier slot. For extra checks, choose Minutes or enter fractional hours. Orders stay unchanged.</p>}
           <div className="grid gap-3" style={{gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%, 10.5rem),1fr))'}}>
             {FLOWSHEET_ROWS.map((row) => (
               <label key={row.key} className="text-sm">
@@ -505,7 +582,13 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
       {observations.length === 0 ? (
         <p className="text-sm text-muted-foreground">No vitals documented.</p>
       ) : (
-        <div className="overflow-x-auto">
+        <>
+        {observations.length > 4 && <div className="mb-1 flex items-center gap-3 text-xs text-teal-800">
+          <span className="mr-auto text-slate-600">{observations.length} observations</span>
+          <button type="button" className="underline" onClick={() => { if (grid.current) grid.current.scrollLeft = 0; }}>First reading</button>
+          <button type="button" className="underline" onClick={() => { if (grid.current) grid.current.scrollLeft = grid.current.scrollWidth; }}>Latest reading</button>
+        </div>}
+        <div className="overflow-x-auto" ref={grid}>
           <table className="min-w-full border text-sm" data-testid="flowsheet-grid">
             <thead>
               <tr>
@@ -513,7 +596,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
                 {observations.map((observation) => (
                   <th
                     key={observation.id}
-                    className={`border px-2 py-1 text-left font-medium ${latest?.id === observation.id ? 'bg-teal-100 text-teal-950' : 'bg-gray-50'}`}
+                    className={`min-w-28 border px-2 py-1 text-left font-medium ${latest?.id === observation.id ? 'bg-teal-100 text-teal-950' : 'bg-gray-50'}`}
                     data-testid="flowsheet-time-column"
                     data-collected-at={observation.timestamp}
                   >
@@ -569,7 +652,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
                               <VitalSaveUnconfirmedNotice state={edit.unconfirmed} onRecheck={recheckEdit} onRetry={retryEdit} />
                             )}
                           </div>
-                        ) : editable ? (
+                        ) : editable && timingState !== 'preview' && timingState !== 'saving' ? (
                           <button
                             type="button"
                             className="w-full text-left hover:bg-yellow-50"
@@ -607,6 +690,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
             </tbody>
           </table>
         </div>
+        </>
       )}
 
 

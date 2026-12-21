@@ -1,3 +1,4 @@
+import { makeStrip, segmentAt } from './telemetry';
 import type {
   AuthorConfig, LearnerMonitoringSource, LearnerWindow, MonitoringChannel, MonitoringEvent, AttemptClock, StageSamples, OximetryConfig,
 } from './types';
@@ -161,6 +162,7 @@ export function sampleStage(config: AuthorConfig, fromSec: number, toSec: number
       }
     }
     if (inGap(config, 'maternal', t)) maternal.push(null);
+    else if (config.telemetry) maternal.push(segmentAt(config.telemetry, t).bpm);
     else {
       let v = config.maternal.baselineBpm + (config.maternal.variabilityBpm / 2) * fractalNoise(config.seed, 'maternal', t, [[25, 0.7], [6, 0.3]]);
       const p = config.contractions;
@@ -188,6 +190,7 @@ export function buildLearnerWindow(config: AuthorConfig, nowSec: number, request
   const connectedAt = config.enabled ? fetalConnectedAt(fetalStartMode(config), fetalState) : null;
   if (!config.enabled || to < from) return { fromSec: from, toSec: from, stepSec: 1, fhr: [], toco: [], maternal: [], spo2: [], supportSegments: [], oxygenTimeline, fetalConnectedAtSec: connectedAt, ...ended };
   const samples = sampleStage(config, from, to, 1);
+  if (config.telemetry) samples.ecg = makeStrip(config, from, to);
   // Fetal data exists for a learner only from the second the monitor was actually connected. Maternal pulse and SpO2 are
   // sampled above without looking at this, so connecting never changes them.
   if (connectedAt == null) return { ...samples, fhr: [], toco: [], fetalConnectedAtSec: null, oxygenTimeline, ...ended };
@@ -197,7 +200,7 @@ export function buildLearnerWindow(config: AuthorConfig, nowSec: number, request
 
 export function createLocalLearnerSource(getConfig: () => AuthorConfig, clock: AttemptClock, getFetalState: () => FetalConnectionState = emptyFetalState): LearnerMonitoringSource {
   return {
-    async getMeta() { const c = getConfig(); return { enabled: c.enabled, fetalChannelsEnabled: c.enabled && fetalStartMode(c) === 'connected', oximetryEnabled: c.enabled && !!activeOximetry(c) }; },
+    async getMeta() { const c = getConfig(); return { ...(c.enabled && c.telemetry ? { telemetryEnabled: true } : {}), enabled: c.enabled, fetalChannelsEnabled: c.enabled && fetalStartMode(c) === 'connected', oximetryEnabled: c.enabled && !!activeOximetry(c) }; },
     async getWindow(request) { return buildLearnerWindow(getConfig(), clock.elapsedSec(), request, getFetalState()); },
   };
 }

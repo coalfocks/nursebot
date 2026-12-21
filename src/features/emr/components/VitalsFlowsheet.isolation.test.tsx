@@ -191,7 +191,9 @@ describe('VitalsFlowsheet chart isolation', () => {
     const { rerender } = render(<VitalsFlowsheet patient={PA} canEdit accountId="sa" />);
     await screen.findAllByTestId('flowsheet-time-column');
     openAddAndFill();
-    rerender(<VitalsFlowsheet patient={PA} canEdit accountId={null} />);
+    await act(async () => {
+      rerender(<VitalsFlowsheet patient={PA} canEdit accountId={null} />);
+    });
     expect(screen.queryByTestId('add-observation-dialog')).toBeNull();
   });
 

@@ -1,3 +1,4 @@
+import { telemetryErrors } from './telemetry';
 import type { AuthorConfig, MonitoringEvent, MonitoringEventKind, SignalGap } from './types';
 import { listContractions, resolveEventStart } from './engine';
 import { validateOximetry } from './oximetry';
@@ -40,7 +41,7 @@ const GAP_CHANNELS = ['fhr', 'toco', 'maternal', 'spo2', 'all'];
 
 /** Returns a list of problems; empty means the config can be saved. */
 export function validateConfig(config: AuthorConfig): string[] {
-  const errors: string[] = [];
+  const errors: string[] = telemetryErrors(config);
   if (config.version !== 1) errors.push('Unsupported config version.');
   if (!inRange(config.stageDurationSec, 60, 14400)) errors.push('Stage length must be 60 to 14,400 seconds.');
   if (!Number.isInteger(config.seed) || config.seed < 0 || config.seed > 0x7fffffff) errors.push('Seed must be a whole number from 0 to 2,147,483,647.');

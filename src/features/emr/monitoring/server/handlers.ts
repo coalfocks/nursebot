@@ -32,6 +32,7 @@ export function metaResponse(ctx: AttemptContext): MetaResponse {
   if (!ctx.enabled || !ctx.config) return DISABLED_META;
   const c = ctx.config;
   return {
+    ...(c.enabled && c.telemetry ? { telemetryEnabled: true } : {}),
     enabled: c.enabled,
     fetalChannelsEnabled: c.enabled && fetalStartMode(c) === 'connected',
     oximetryEnabled: c.enabled && !!activeOximetry(c),
