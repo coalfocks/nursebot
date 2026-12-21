@@ -114,7 +114,7 @@ export const flowsheetCellText = (vital: VitalSigns, key: FlowsheetRowKey): stri
       const raw = vital.temperatureRaw ?? vital.temperature;
       const text = num(raw);
       if (text === null) return null;
-      return `${text} ${typeof raw === 'number' && raw < 50 ? '°C' : '°F'}`;
+      return `${Number(Number(text).toFixed(2))} ${typeof raw === 'number' && raw < 50 ? '°C' : '°F'}`;
     }
     case 'oxygenDevice':
       return vital.oxygenDevice?.trim() ? vital.oxygenDevice : null;

@@ -74,6 +74,12 @@ async function openRooms() {
 const deleteControls = () => screen.getAllByTitle('Delete room');
 
 describe('admin room removal', () => {
+  it('separates program lists without attaching learner labels to rooms', async () => {
+    await openRooms();
+    expect(screen.queryByText(/Medical Student/i)).toBeNull();
+    expect(screen.getByRole('tab', {name:/Medical cases/})).toHaveAttribute('aria-selected','true');
+    expect(screen.getByRole('tab', {name:/Nursing cases/})).toBeInTheDocument();
+  });
   afterEach(() => vi.unstubAllGlobals());
   beforeEach(() => {
     vi.restoreAllMocks();
