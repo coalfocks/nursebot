@@ -1,3 +1,4 @@
+import { reachedRows, useStageFeed } from '../features/emr/lib/stageVitals';
 import { resolveLabTemplates } from '../features/emr/lib/aiLabGenerator';
 import { validateCompleteLabPanel } from '../features/emr/lib/labGeneration';
 import { SchoolTeachingMar } from '../features/emr/components/SchoolTeachingMar';
@@ -269,7 +270,9 @@ export default function EmrDashboard() {
   const vitalsControllerRef = useRef<AbortController | null>(null);
   const vitalsInFlightKey = useRef<string | null>(null);
   const vitalsEditorSeq = useRef(0);
-  const overviewVitals = overviewVitalsState?.key === vitalsKey ? overviewVitalsState.vital : null;
+  const stageFeed = useStageFeed(vitalsKey, selectedPatient?.room, selectedPatient?.roomId, selectedPatient?.id, effectiveAssignmentId);
+  const openingVitals = overviewVitalsState?.key === vitalsKey ? overviewVitalsState.vital : null;
+  const overviewVitals = reachedRows(stageFeed, openingVitals ?? undefined, effectiveAssignmentId).at(-1) ?? openingVitals;
   // One resolved weight for the header (admin + learner): the shared, cutoff-scoped vitals read for this chart, the same
   // entry the Vitals tab shows. A failed read is "Unavailable" + Retry (never the patient record).
   const { weight: headerWeight, retry: retryHeaderWeight, bmi: patientBMI } = useResolvedPatientWeight(
@@ -1406,7 +1409,7 @@ export default function EmrDashboard() {
                         <div className="flex justify-between" data-testid="overview-vitals-collected">
                           <span className="text-sm text-muted-foreground">Collected</span>
                           <span className="text-sm font-medium">
-                            {overviewVitals?.timestamp ? 'Latest reading' : '—'}
+                            {stageFeed?.failed ? 'Last charted · live checks unavailable' : overviewVitals?.timestamp ? 'Latest reading' : '—'}
                           </span>
                         </div>
                       )}
@@ -1921,7 +1924,7 @@ export default function EmrDashboard() {
             </TabsContent>
 
             <TabsContent value="vitals">
-              <VitalSignsComponent attemptStartedAt={noteClock} patient={selectedPatient} assignmentId={effectiveAssignmentId} />
+              <VitalSignsComponent stageFeed={stageFeed} attemptStartedAt={noteClock} patient={selectedPatient} assignmentId={effectiveAssignmentId} />
             </TabsContent>
 
             <TabsContent value="notes">

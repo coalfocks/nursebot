@@ -176,20 +176,14 @@ describe('VitalsFlowsheet', () => {
   });
 });
 
-it.each(['A','B','C'])('appends a check in L&D 05 %s relative to that stage only', async stage => {
+it.each(['A','B','C'])('offers timed checks for L&D 05 %s in author mode only', async stage => {
   const room = 'L&D 05 ' + stage;
-  const roomId = { A:39, B:40, C:41 }[stage]!;
-  api.addFlowsheetObservation.mockResolvedValue({ ok:false, error:'Rejected' });
-  render(<VitalsFlowsheet patient={{ ...patient, room, roomId }} canEdit />);
-  fireEvent.click(await screen.findByText('Next check · ' + room));
-  expect(screen.getByLabelText('Offset unit')).toHaveValue('minutes');
-  expect(screen.getByLabelText('Time direction')).toHaveValue('later');
+  const view = render(<VitalsFlowsheet patient={{ ...patient, room }} canEdit />);
+  expect(await screen.findByText(new RegExp('Schedule automatic checks · ' + room))).toBeTruthy();
   expect(screen.queryByText('Review q4h timing')).toBeNull();
-  fireEvent.change(screen.getByLabelText('Collection time'), { target: { value:'17' } });
-  fireEvent.change(screen.getByLabelText('New Heart rate'), { target: { value:'84' } });
-  fireEvent.click(screen.getByText('Save new observation'));
-  await waitFor(() => expect(api.addFlowsheetObservation).toHaveBeenCalledWith(
-    expect.objectContaining({ roomId, collectedAt:'2026-12-12T10:17:00.000Z' }), expect.anything()));
+  view.rerender(<VitalsFlowsheet patient={{ ...patient, room }} assignmentId="student" canEdit={false} />);
+  await screen.findAllByTestId('flowsheet-time-column');
+  expect(screen.queryByText(/Schedule automatic/)).toBeNull();
 });
 
 it('previews routine timing without writing, then verifies the corrected heads', async () => {

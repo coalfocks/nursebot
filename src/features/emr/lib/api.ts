@@ -1,3 +1,4 @@
+import { dayOneView } from './dayOne';
 import { atCaseStart, currentCoursePatient, readProfile } from '../../../lib/coursePatient';
 import { projectOpeningLabHistory, readOpeningLabHistory, type OpeningLabSet } from './openingLabHistory';
 import { isBaselineLab, MAX_BASELINE_OFFSET_HOURS } from './labSets';
@@ -1652,7 +1653,19 @@ export const emrApi = {
     const scopedIds = new Set(scoped.map((row) => row.id));
     const predecessors = rows.filter((row) => !scopedIds.has(row.id));
     const resolved = resolveFlowsheetVitals([...scoped, ...predecessors], { roomId: roomId ?? null, assignmentId, attemptStartedAt });
-    return resolved.filter((row) => scopedIds.has(row.id));
+    const heads = resolved.filter((row) => scopedIds.has(row.id));
+    if (roomId !== 57 || !assignmentId) return heads;
+    const compact = dayOneView(heads, roomId);
+    if (compact === heads) return heads;
+    const { data: enabled, error: unavailable } = await flowsheetRpc('emr_day_one_display_enabled',
+      { p_patient: patientId, p_assignment: assignmentId }, signal);
+    return !unavailable && enabled === true ? compact : heads;
+  },
+
+  async dayOneDisplay(patientId: string, enable = false) {
+    const { data, error } = await flowsheetRpc('emr_day_one_display_enabled', { p_patient:patientId, p_enable:enable });
+    if (error || typeof data !== 'boolean') throw new Error('Day-one view could not be verified.');
+    return data;
   },
 
   async spaceRoutineHistory(patientId: string, roomId: number, rows: FlowsheetObservation[], signal: AbortSignal) {
