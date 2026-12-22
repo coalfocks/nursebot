@@ -1,3 +1,4 @@
+import {eligibleRows} from '../_shared/study-report.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.50.0';
 import { corsHeaders } from '../_shared/cors.ts';
 
@@ -492,8 +493,9 @@ Deno.serve(async (req) => {
         assignments.push(row);
       }
     } while (assignments.length < total);
-    const completed = assignments.filter(row => row.feedback_status === 'completed');
-    const saved = assignments.filter(row => row.feedback_status !== 'completed' && hasScore(row));
+    const permitted = await eligibleRows(assignments,ids=>serviceClient.rpc('study_report_ids',{p_ids:ids}));
+    const completed = permitted.filter(row => row.feedback_status === 'completed');
+    const saved = permitted.filter(row => row.feedback_status !== 'completed' && hasScore(row));
     const aggregates = buildAggregateMetrics(completed.filter(row => !unscored(row)));
     const studentName = profile.full_name?.trim() || user.email || 'Student';
 

@@ -116,6 +116,17 @@ Deno.serve(async (req) => {
       const scope = await client.from('student_room_assignments').select('id, student_id, school_id').eq('id', assignmentId).maybeSingle();
       if (scope.error) throw new Error('Could not verify access to this assignment');
       if (!scope.data || !(await mayGenerateFor(caller, client, scope.data))) return { forbidden: 'You are not authorized to generate feedback for this assignment.' };
+      // All entry points, including staff reruns and automated jobs, require permission.
+      const permission = await client.rpc('case_use_allowed', {p_assignment: assignmentId, p_research: false});
+      if (permission.error) throw new Error('Unable to verify feedback availability.');
+      if (permission.data !== true) return { refusal: 'Feedback is unavailable for this case.', refusalCode: 'NO_FEEDBACK' };
+      const requireStillEligible=async()=>{
+        const permission = await client.rpc('case_use_allowed',{p_assignment:assignmentId,p_research:false});
+        if(permission.error||permission.data!==true){
+          callerAuthorized=false;
+          throw Error('Feedback unavailable');
+        }
+      };
       callerAuthorized = true;
       const { data: assignment, error: assignmentError } = await client.from('student_room_assignments').select('*, room:room_id (*)').eq('id', assignmentId).single();
       if (assignmentError) throw assignmentError;
@@ -253,6 +264,7 @@ Deno.serve(async (req) => {
       let commentaryDiagnostic = 'unknown';
       const requestCommentary = async (validationNote = ''): Promise<CommentaryResult | null> => {
         try {
+          await requireStillEligible();
           const completion = await openai.chat.completions.create({
             model: PINNED_FEEDBACK_MODEL,
             messages: [{ role: 'system', content: 'Return only the requested JSON object. Do not score or revise the evaluation.' }, { role: 'user', content: `${FEEDBACK_COMMENT_PROMPT}\n\nCASE GOALS:\n${key.goals.join('\n') || 'Not recorded.'}\n\nVERIFIED ATTEMPT TIMELINE:\n${renderTimelineEntriesForEvaluation(scoredEntries)}\n\nLEARNER NOTE:\n${assignment.student_progress_note || 'Not observed.'}\n\nVALID EVIDENCE IDS:\n${evidenceManifest}${validationNote}` }],
@@ -265,6 +277,7 @@ Deno.serve(async (req) => {
           if (validated) return validated;
           commentaryDiagnostic = 'model response failed contract validation';
           console.error('Commentary response failed validation', { response_preview: rawContent.slice(0, 1200), valid_event_count: allowedEventIds.size });
+          await requireStillEligible();
           const repair = await openai.chat.completions.create({
             model: PINNED_FEEDBACK_MODEL,
             messages: [
@@ -303,6 +316,7 @@ Deno.serve(async (req) => {
       }
       const prompt = `SCORING VERSION: ${FEEDBACK_RUBRIC_VERSION} (${ALTHEA_SCORING_PROMPT_VERSION})\n\nFORMATIVE NOTICE: ${formativeNotice}\n\nCASE-SPECIFIC EVALUATION KEY (${key.version}; guide only, not evidence):\n${JSON.stringify(key, null, 2)}\n\nSCORING BOUNDARY: score only learner actions at or after ${start.scoring_start_at}. Baseline chart context and prior/setup events are excluded.\n\nSCORABLE POST-PAGE EVIDENCE IDS:\n${evidenceManifest}\n\nCURRENT ATTEMPT EVIDENCE (${sourceEventIds.length} timestamped events; actor_role/channel are structured fields):\n${renderTimelineEntriesForEvaluation(scoredEntries)}\n\nEVENTS WITH MISSING OR AMBIGUOUS ORDERING (preserve as uncertainty; do not use to infer in-window action, delay, or omission):\n${uncertainTimestampEvents.map((entry) => JSON.stringify({ id: entry.id, occurred_at: entry.timestamp, sequence: entry.sequence ?? null, ordering_ambiguous: true, kind: entry.kind, title: entry.title, actor_role: entry.actor_role, channel: entry.channel, excerpt: entry.body ?? null })).join('\\n') || 'None.'}\n\nSOURCE COVERAGE (explicit; available_empty = the source was read successfully and returned zero rows, which is a complete empty source; unavailable = could not be read, so dependent components must be not scored):\n${JSON.stringify(coverage, null, 2)}\n\nProgress note: ${assignment.student_progress_note || 'Not observed'}`;
       const requestEvaluationSection = async (sectionInstructions: string, maxCompletionTokens: number) => {
+        await requireStillEligible();
         const completion = await openai.chat.completions.create({
           model: PINNED_FEEDBACK_MODEL,
           messages: [

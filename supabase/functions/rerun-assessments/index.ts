@@ -1,3 +1,4 @@
+import {eligibleRows} from '../_shared/study-report.ts';
 import { parseRerunRequest } from './request.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.38.4';
 import { mayRerunFor, resolveCaller } from '../_shared/admin-auth.ts';
@@ -121,9 +122,8 @@ Deno.serve(async (req) => {
       return new Response(JSON.stringify({ error: 'Not authorized to rerun one or more of these assignments' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 
-    console.log(`Found ${assignments.length} assignments to rerun`);
-
-    const assignmentIds = assignments.map(a => a.id);
+    const permitted = await eligibleRows(assignments,ids=>supabaseClient.rpc('study_report_ids',{p_ids:ids}));
+    const assignmentIds = permitted.map(a => a.id);
     const errors: string[] = [];
     const refusals: Record<string, string> = {};
     const runIds: string[] = [];
@@ -138,7 +138,7 @@ Deno.serve(async (req) => {
     // Keep the prior saved status/result until generate-feedback saves its run.
 
     // Trigger feedback generation for each assignment
-    for (const assignment of assignments) {
+    for (const assignment of permitted) {
       try {
         console.log(`Triggering feedback generation for assignment ${assignment.id}`);
         
@@ -196,15 +196,15 @@ Deno.serve(async (req) => {
     }
 
     const message = [
-      comments_only ? `Comments updated for ${runIds.length} of ${assignments.length}.`
-        : `New reviews saved for ${runIds.length} of ${assignments.length}.`,
+      comments_only ? `Comments updated for ${runIds.length} of ${permitted.length}.`
+        : `New reviews saved for ${runIds.length} of ${permitted.length}.`,
       unscoredCount && `Unscored reviews (${unscoredCount}).`,
       keptIds.length && `Existing reviews kept (${keptIds.length}).`,
       reusedCount && `Saved scores reused (${reusedCount}).`,
       errors.length && `Unsuccessful requests (${errors.length}).`,
     ].filter(Boolean).join(' ');
     const response: RerunResponse = {
-      success: errors.length === 0 && runIds.length + keptIds.length + reusedCount === assignments.length,
+      success: errors.length === 0 && runIds.length + keptIds.length + reusedCount === permitted.length,
       message,
       assignments_queued: runIds.length,
       assignments_kept: keptIds.length,

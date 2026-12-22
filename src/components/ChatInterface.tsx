@@ -785,7 +785,7 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
           feedback_error: null,
         })
         .eq('id', assignmentId)
-        .select('completed_at')
+        .select('completed_at,feedback_status')
         .single();
 
       if (updateError) throw updateError;
@@ -797,6 +797,14 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
       setStatus('completed');
       // Confirmed (saved and read back): tell this browser's other windows (e.g. an open EMR) to re-check the assignment.
       announceAssignmentCompleted(assignmentId);
+      if (savedRow?.feedback_status === null) {
+        setAssignmentTimeline({ status:'completed', student_progress_note:null, completed_at:savedCompletedAt, completion_hint_views:{} });
+        setShowCompletionConfirm(false);
+        setProgressNoteDraft('');
+        setRefreshAfterQualtrics(true);
+        setShowQualtrics(true);
+        return;
+      }
       setAssignmentTimeline({
         status: 'completed',
         student_progress_note: progressNote,

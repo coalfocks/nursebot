@@ -4,12 +4,8 @@ import { supabase } from '../../lib/supabase';
 import { getSchoolDisplayName, useSchools } from '../../hooks/useSchools';
 import { useAuthStore } from '../../stores/authStore';
 import { isSuperAdmin } from '../../lib/roles';
-import type { Database } from '../../lib/database.types';
-
-type AssignmentRow = Database['public']['Tables']['student_room_assignments']['Row'];
-
 type ExportRow = {
-  student_id_hash: string;
+  study_code: string;
   school: string;
   room_number: string | null;
   specialty: string | null;
@@ -20,24 +16,6 @@ type ExportRow = {
   completed_at: string | null;
   feedback_status: string | null;
 };
-
-type AssignmentForExport = Pick<
-  AssignmentRow,
-  | 'student_id'
-  | 'room_id'
-  | 'communication_score'
-  | 'mdm_score'
-  | 'grade'
-  | 'case_difficulty'
-  | 'completed_at'
-  | 'feedback_status'
-  | 'school_id'
-> & {
-  school: { name: string | null } | null;
-  room: { room_number: string | null; specialty: { name: string | null } | null } | null;
-};
-
-const PAGE_SIZE = 1000;
 
 const formatDateInput = (date: Date) => date.toISOString().slice(0, 10);
 
@@ -53,13 +31,6 @@ const defaultEndDate = () => formatDateInput(new Date());
 const toIsoStart = (value: string) => new Date(`${value}T00:00:00.000Z`).toISOString();
 const toIsoEnd = (value: string) => new Date(`${value}T23:59:59.999Z`).toISOString();
 
-const hashStudentId = async (value: string) => {
-  const encoder = new TextEncoder();
-  const hashBuffer = await crypto.subtle.digest('SHA-256', encoder.encode(value));
-  const hashArray = Array.from(new Uint8Array(hashBuffer));
-  return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
-};
-
 const toCsvValue = (value: string | number | null) => {
   if (value === null) return '';
   const text = String(value);
@@ -71,7 +42,7 @@ const toCsvValue = (value: string | number | null) => {
 
 const buildCsv = (rows: ExportRow[]) => {
   const headers: Array<keyof ExportRow> = [
-    'student_id_hash',
+    'study_code',
     'school',
     'room_number',
     'specialty',
@@ -130,49 +101,6 @@ export default function ExportScoresCard() {
     URL.revokeObjectURL(url);
   };
 
-  const loadAssignments = async () => {
-    const rows: AssignmentForExport[] = [];
-    let from = 0;
-
-    while (true) {
-      let query = supabase
-        .from('student_room_assignments')
-        .select(`
-          student_id,
-          room_id,
-          communication_score,
-          mdm_score,
-          grade,
-          case_difficulty,
-          completed_at,
-          feedback_status,
-          school_id,
-          school:school_id ( name, display_name ),
-          room:room_id ( room_number, specialty:specialty_id ( name ) )
-        `)
-        .eq('status', 'completed')
-        .eq('is_sandbox', false)
-        .gte('completed_at', toIsoStart(startDate))
-        .lte('completed_at', toIsoEnd(endDate))
-        .order('completed_at', { ascending: true })
-        .range(from, from + PAGE_SIZE - 1);
-
-      if (selectedSchoolId) {
-        query = query.eq('school_id', selectedSchoolId);
-      }
-
-      const { data, error: queryError } = await query;
-      if (queryError) throw queryError;
-
-      const page = (data ?? []) as AssignmentForExport[];
-      rows.push(...page);
-      if (page.length < PAGE_SIZE) break;
-      from += PAGE_SIZE;
-    }
-
-    return rows;
-  };
-
   const handleExport = async () => {
     if (!startDate || !endDate) {
       setError('Choose a valid start and end date.');
@@ -189,22 +117,14 @@ export default function ExportScoresCard() {
     setError(null);
 
     try {
-      const assignments = await loadAssignments();
-      const exportRows: ExportRow[] = await Promise.all(
-        assignments.map(async (row) => ({
-          student_id_hash: await hashStudentId(row.student_id),
-          school: row.school?.display_name ?? row.school?.name ?? row.school_id ?? 'Unknown',
-          room_number: row.room?.room_number ?? null,
-          specialty: (row.room as { specialty?: { name: string | null } | null } | null)?.specialty?.name ?? null,
-          communication_score: row.communication_score,
-          mdm_score: row.mdm_score,
-          overall_score: row.grade,
-          case_difficulty: row.case_difficulty,
-          completed_at: row.completed_at,
-          feedback_status: row.feedback_status,
-        })),
-      );
-
+      const run = supabase.rpc.bind(supabase) as unknown as (
+        name:'study_score_export', args:Record<string,unknown>
+      )=>PromiseLike<{data:ExportRow[]|null;error:unknown}>;
+      const result = await run('study_score_export',{
+        p_start:toIsoStart(startDate),p_end:toIsoEnd(endDate),p_school:selectedSchoolId||null,
+      });
+      if (result.error || !Array.isArray(result.data)) throw Error('Could not verify export eligibility.');
+      const exportRows=result.data;
       const csv = buildCsv(exportRows);
       downloadCsv(csv);
       setStatus(`Exported ${exportRows.length} score row${exportRows.length === 1 ? '' : 's'}.`);

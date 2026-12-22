@@ -1,3 +1,4 @@
+import { StudySettings } from '../components/study/StudySettings';
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../stores/authStore';
@@ -5,7 +6,7 @@ import { supabase } from '../lib/supabase';
 import Navbar from '../components/Navbar';
 import AdminLayout from '../components/admin/AdminLayout';
 import { Loader2, Save, Clock, AlertTriangle } from 'lucide-react';
-import { hasAdminAccess } from '../lib/roles';
+import { hasAdminAccess, isStudent } from '../lib/roles';
 
 export default function ProfileSettings() {
   const { user, profile, loadUser } = useAuthStore();
@@ -158,6 +159,8 @@ export default function ProfileSettings() {
       <div className="bg-white shadow rounded-lg p-6">
         <h1 className="text-2xl font-bold text-gray-900 mb-6">Profile Settings</h1>
 
+        {user && isStudent(profile) && profile?.id===user.id &&
+          <StudySettings key={user.id} account={user.id} />}
         {message && (
           <div
             className={`mb-6 p-4 rounded-md ${

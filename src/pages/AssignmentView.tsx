@@ -273,6 +273,14 @@ function AttemptView({ assignmentId, ownerId }: { assignmentId: string; ownerId:
     );
   }
 
+  if (assignment.status === 'completed' && assignment.feedback_status === null &&
+      !assignment.student_progress_note && !savedFeedbackState(assignment).scored) {
+    return <main className="mx-auto my-12 max-w-xl p-6">
+      <h1 className="text-xl font-semibold">Case completed</h1>
+      <p className="my-4">Your completion has been recorded. There is no feedback for this case.</p>
+      <button type="button" onClick={()=>navigate('/assignments?view=completed')}>Back to completed cases</button>
+    </main>;
+  }
   const showSidebar = assignment.status === 'completed';
 
   return (

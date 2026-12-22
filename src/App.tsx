@@ -1,3 +1,4 @@
+import { StudySettings } from './components/study/StudySettings';
 import React, { useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { useAuthStore } from './stores/authStore';
@@ -68,6 +69,8 @@ function App() {
   return (
     <ErrorBoundary>
     <Router>
+      {user && isStudent(profile) && profile?.id===user.id &&
+        <StudySettings key={user.id} account={user.id} firstVisit />}
       <FeedbackProcessor />
       <Routes>
         <Route 

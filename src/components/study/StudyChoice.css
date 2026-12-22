@@ -1,0 +1,17 @@
+.cu-choice{color:#193548;font:15px/1.5 system-ui,sans-serif;padding:22px 0;border-block:1px solid #d9e4e8;margin:0 0 24px}
+.cu-choice h2{font-size:20px;font-weight:650;letter-spacing:-.4px;margin:0}
+.cu-choice p{margin:9px 0 14px}.cu-choice small{display:block;font-size:13px;color:#486170;margin-top:16px}
+.cu-choice .cu-title,.cu-choice .cu-actions{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.cu-choice strong{font-size:14px;color:#075a54}.cu-choice .cu-options{border-left:3px solid #249687;padding:1px 14px;background:#f2f8f7;margin:16px 0}.cu-choice b{color:#075a54;display:block}
+.cu-choice button,.cu-choice a{cursor:pointer;font:600 14px/1.4 system-ui,sans-serif;border-radius:6px;color:#075f63;display:inline-flex;gap:7px;align-items:center;justify-content:center;padding:10px 12px;background:white;border:1px solid #adc7cb;text-decoration:none;min-height:42px}
+.cu-choice button:hover,.cu-choice a:hover{border-color:#116762;text-decoration:underline}
+.cu-choice .cu-primary{background:#08655e;color:white;border-color:#08655e}
+.cu-choice button:disabled{opacity:.5;cursor:default}.cu-choice>button{margin-top:14px}
+.cu-choice form{margin:16px 0 0;padding:16px;background:#f5f8fc}
+.cu-choice label{display:block;font-weight:600;font-size:14px}
+.cu-choice .cu-check{display:flex;align-items:flex-start;gap:9px;margin-bottom:15px;font-weight:400}
+.cu-choice input[type=checkbox]{margin-top:3px;min-width:17px;height:17px;accent-color:#08655e}
+.cu-choice input[type=text]{border:1px solid #859ca8;border-radius:5px;background:white;display:block;width:100%;padding:9px;margin-top:6px;box-sizing:border-box;font-size:16px}
+.cu-choice :focus-visible{outline:3px solid #356ac0;outline-offset:2px}
+.cu-choice [role=status]:not(:empty){color:#075a54;margin-top:11px}.cu-choice [role=alert]{color:#91261a;margin-top:12px}
+@media(max-width:540px){.cu-choice button,.cu-choice a{width:100%;box-sizing:border-box}}

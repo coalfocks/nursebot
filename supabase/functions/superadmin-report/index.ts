@@ -1,3 +1,4 @@
+import {eligibleRows} from '../_shared/study-report.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.50.0';
 import { corsHeaders } from '../_shared/cors.ts';
 import { filterVitalsVisibleToAttempt } from '../_shared/flowsheet-visibility.ts';
@@ -908,7 +909,7 @@ Deno.serve(async (req) => {
   if (req.method !== 'GET' && req.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'Method not allowed' }), {
       status: 405,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      headers: { ...corsHeaders, 'Cache-Control':'private, no-store', 'Content-Type': 'application/json' },
     });
   }
 
@@ -934,7 +935,7 @@ Deno.serve(async (req) => {
     if (!authHeader) {
       return new Response(JSON.stringify({ error: 'Unauthorized' }), {
         status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        headers: { ...corsHeaders, 'Cache-Control':'private, no-store', 'Content-Type': 'application/json' },
       });
     }
 
@@ -954,7 +955,7 @@ Deno.serve(async (req) => {
     if (userError || !user) {
       return new Response(JSON.stringify({ error: 'Unauthorized' }), {
         status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        headers: { ...corsHeaders, 'Cache-Control':'private, no-store', 'Content-Type': 'application/json' },
       });
     }
 
@@ -969,22 +970,26 @@ Deno.serve(async (req) => {
     if (requesterProfileError || requesterProfile?.role !== 'super_admin') {
       return new Response(JSON.stringify({ error: 'Forbidden' }), {
         status: 403,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        headers: { ...corsHeaders, 'Cache-Control':'private, no-store', 'Content-Type': 'application/json' },
       });
     }
 
+    const scope = (ids:string[])=>serviceClient.rpc('study_report_ids',{p_ids:ids});
     if (payload?.action === 'export_assignment_timeline') {
       if (!payload.assignmentId) {
         return new Response(JSON.stringify({ error: 'assignmentId is required' }), {
           status: 400,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          headers: { ...corsHeaders, 'Cache-Control':'private, no-store', 'Content-Type': 'application/json' },
         });
       }
 
+      const requested=[{id:payload.assignmentId}];
+      if (!(await eligibleRows(requested,scope)).length) throw Error('Case review unavailable');
       const timelineExport = await buildTimelineExport(serviceClient, payload.assignmentId);
+      if (!(await eligibleRows(requested,scope)).length) throw Error('Case review unavailable');
       return new Response(JSON.stringify(timelineExport), {
         status: 200,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        headers: { ...corsHeaders, 'Cache-Control':'private, no-store', 'Content-Type': 'application/json' },
       });
     }
 
@@ -1056,7 +1061,7 @@ Deno.serve(async (req) => {
       if (error) throw error;
 
       const page = (data ?? []) as AssignmentEvaluationSourceRow[];
-      evaluationAssignmentsData.push(...page);
+      evaluationAssignmentsData.push(...await eligibleRows(page,scope));
 
       if (page.length < evaluationAssignmentsPageSize) break;
       evaluationAssignmentsFrom += evaluationAssignmentsPageSize;
@@ -1119,18 +1124,20 @@ Deno.serve(async (req) => {
       }
     }
 
+    const allowedRecent = new Set((await eligibleRows(recentAssignmentsRes.data ?? [],scope)).map(r=>r.id));
     const recentAssignments: RecentAssignment[] = (recentAssignmentsRes.data ?? []).map((row) => ({
       id: row.id,
       createdAt: row.created_at,
       status: row.status,
-      feedbackStatus: row.feedback_status,
-      grade: row.grade,
+      feedbackStatus: allowedRecent.has(row.id) ? row.feedback_status : null,
+      grade: allowedRecent.has(row.id) ? row.grade : null,
       schoolId: row.school_id,
       studentName: row.student?.full_name ?? null,
       roomNumber: row.room?.room_number ?? null,
     }));
 
-    const assignmentEvaluationRows: AssignmentEvaluationRow[] = evaluationAssignmentsData.map((row) => ({
+    const reviewed = await eligibleRows(evaluationAssignmentsData,scope);
+    const assignmentEvaluationRows: AssignmentEvaluationRow[] = reviewed.map((row) => ({
       id: row.id,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -1210,7 +1217,7 @@ Deno.serve(async (req) => {
 
     return new Response(JSON.stringify(response), {
       status: 200,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      headers: { ...corsHeaders, 'Cache-Control':'private, no-store', 'Content-Type': 'application/json' },
     });
   } catch (error) {
     console.error('superadmin-report failed', error);
@@ -1221,7 +1228,7 @@ Deno.serve(async (req) => {
       }),
       {
         status: 500,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        headers: { ...corsHeaders, 'Cache-Control':'private, no-store', 'Content-Type': 'application/json' },
       },
     );
   }
