@@ -447,3 +447,18 @@ describe('no automatic reads while offline or between pagehide and pageshow', ()
   });
 });
 
+
+it('waits for the first assignment check before reporting a genuinely missing medication snapshot',async()=>{
+  const pending=deferred<ReturnType<typeof ctx>>();
+  api.getMarAssignmentContext.mockResolvedValueOnce(ctx('completed')).mockReturnValue(pending.promise);
+  auth.profile={id:'u-1',role:'student',school_id:'school-1'};
+  auth.user={id:'u-1'};
+  render(<MemoryRouter initialEntries={['/emr?assignmentId=asg-1&roomId=3102&tab=mar']}><EmrDashboard /></MemoryRouter>);
+  await waitFor(()=>expect(checks()).toBeGreaterThan(0));
+  const mar=await screen.findByRole('tab',{name:'MAR'});
+  fireEvent.mouseDown(mar,{button:0});
+  expect(screen.queryByText(/Medication history is unavailable/)).toBeNull();
+  expect(await screen.findByText('Loading medication history…')).toBeInTheDocument();
+  await act(async()=>pending.resolve(ctx('completed')));
+  expect(await screen.findByText(/no immutable MAR snapshot/)).toBeInTheDocument();
+});

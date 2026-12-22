@@ -1,5 +1,5 @@
 import { StudySnapshot } from './StudySnapshot';
-import { openingSnapshot } from '../lib/studySnapshot';
+import { displayedImagingReport, openingSnapshot } from '../lib/studySnapshot';
 import { contrastSubtitle } from '../lib/imagingContrast';
 import { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
@@ -477,7 +477,7 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
                   <div>
                     <h4 className="text-sm font-semibold text-muted-foreground">Radiology Read</h4>
                     {study.report ? (
-                      <pre className="whitespace-pre-wrap text-sm bg-muted p-4 rounded-lg">{study.report}</pre>
+                      <pre className="whitespace-pre-wrap text-sm bg-muted p-4 rounded-lg">{displayedImagingReport(patient.roomId,study,history?.timing?.[study.id])}</pre>
                     ) : (
                       <p className="text-sm text-muted-foreground">Report pending.</p>
                     )}

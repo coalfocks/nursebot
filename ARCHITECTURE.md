@@ -130,3 +130,9 @@ requires review and a new mapping. The client index is presentation only. The
 server independently intersects requested timing with eligible orders and
 studies. Run supabase/tests/opening-history.mjs with @electric-sql/pglite in an
 isolated test environment. It creates only an in-memory synthetic database.
+
+The MAR waits for the assignment status and version before mounting its reader.
+Confirmed missing snapshots retain their original warning. Order rows omit
+unverified timestamps and do not infer pending results from active imaging orders.
+Only the exact ED 24 opening film after timing publication uses the admission
+symptoms for its displayed indication. Older attempts and source reads stay intact.
