@@ -251,8 +251,8 @@ it('labels imaging orders as current, prior completed or pending without dates',
     order({id:'current',category:'Imaging',orderName:'Current CT',status:'Active',orderTime:'invalid'}),
   ]);
   expect(container.textContent).not.toMatch(/Time unavailable|Invalid Date/);
-  expect(screen.getByText('Ordered: Pending')).toBeInTheDocument();
-  expect(screen.getByText('Ordered: Previously completed')).toBeInTheDocument();
-  expect(screen.getAllByText('Ordered: Current')).toHaveLength(2);
+  expect(screen.getAllByText('Pending')[0]).toBeInTheDocument();
+  expect(screen.getAllByText('Completed')[0]).toBeInTheDocument();
+  expect(screen.getAllByText('Current')).toHaveLength(2);
   expect(writeCount()).toBe(0);
 });

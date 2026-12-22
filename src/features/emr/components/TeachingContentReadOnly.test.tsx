@@ -8,7 +8,7 @@ import type { ImagingStudy, MarAdministrationEvent, Patient } from '../lib/types
 
 // Item 16: case-level teaching content (the case chart with no learner attempt) is Super Admin only.
 // School admins (owning school or not) can VIEW it; learners keep their attempt-scoped chart. Synthetic only.
-const { api, auth, storage, invoke } = vi.hoisted(() => ({
+const { api, auth, storage, invoke, rpc } = vi.hoisted(() => ({
   api: {
     getMarReadiness: vi.fn(), getManualMarReadiness: vi.fn(), readManualMarPacket: vi.fn(),
     getMarAssignmentReader: vi.fn(), listMarEvents: vi.fn(), listOrders: vi.fn(),
@@ -19,11 +19,11 @@ const { api, auth, storage, invoke } = vi.hoisted(() => ({
   },
   auth: { profile: { id: 'syn-super', role: 'super_admin', school_id: null } as Record<string, unknown> },
   storage: vi.fn(),
-  invoke: vi.fn(),
+  invoke: vi.fn(), rpc: vi.fn(),
 }));
 vi.mock('../lib/api', () => ({ emrApi: api }));
 vi.mock('../../../stores/authStore', () => ({ useAuthStore: () => auth }));
-vi.mock('../../../lib/supabase', () => ({ supabase: { storage: { from: storage }, functions: { invoke } } }));
+vi.mock('../../../lib/supabase', () => ({ supabase: { rpc, storage: { from: storage }, functions: { invoke } } }));
 
 const roles = {
   schoolAdminOwning: { id: 'syn-admin-a', role: 'school_admin', school_id: 'syn-school-a' },
@@ -67,6 +67,7 @@ beforeEach(() => {
   api.listOrders.mockResolvedValue([]);
   api.getMarHistoryRevision.mockResolvedValue(1);
   api.getMarBaselineVersion.mockResolvedValue(null);
+  rpc.mockResolvedValue({data:{revision:0},error:null});
   api.listImagingStudies.mockResolvedValue([{ ...study }]);
   api.getRoomContext.mockResolvedValue({ data: null, error: null });
 });
@@ -185,12 +186,25 @@ it.each([false, true])('imaging order and report labels stay case-relative (stud
   ]);
   const {container} = renderImaging({assignmentId:'syn-attempt',studentView});
   await screen.findByText('Pending CT');
-  expect(screen.getByText(/Ordered Previously completed/)).toBeInTheDocument();
-  expect(screen.getByText('Generated Previously completed')).toBeInTheDocument();
-  expect(screen.getByText(/Ordered Current/)).toBeInTheDocument();
-  expect(screen.getByText('Generated Current')).toBeInTheDocument();
-  expect(screen.getByText(/Ordered Pending/)).toBeInTheDocument();
+  expect(screen.getAllByText('Completed').length).toBeGreaterThan(0);
+  expect(screen.getByText('Current')).toBeInTheDocument();
+  expect(screen.getByText('Pending')).toBeInTheDocument();
   expect(screen.getByText('Report pending.')).toBeInTheDocument();
-  expect(container.textContent).not.toMatch(/Time unavailable|Invalid Date|2026-01-01/);
+  expect(container.textContent).not.toMatch(/Time unavailable|Previously completed|Invalid Date|2026-01-01/);
+  expect(api.updateImagingStudy).not.toHaveBeenCalled();
+});
+
+it('shows saved opening history read-only and leaves pending reports alone',async()=>{
+  auth.profile=roles.student;
+  rpc.mockResolvedValue({data:{revision:1,timing:{'syn-study':360,pending:45},reports:[
+    {modality:'CT',minutes:720,title:'Earlier scan',report:'Synthetic prior read.'}
+  ]},error:null});
+  api.listImagingStudies.mockResolvedValue([{...study},{...study,id:'pending',status:'Pending',report:null}]);
+  renderImaging({assignmentId:'syn-attempt',studentView:true});
+  expect(await screen.findByText('Completed · 6 hours ago')).toBeInTheDocument();
+  expect(screen.getByText('Completed · 12 hours ago')).toBeInTheDocument();
+  expect(screen.getByText('Synthetic prior read.')).toBeInTheDocument();
+  expect(screen.getByText('Pending')).toBeInTheDocument();
+  expect(screen.queryByText(/45 minutes|Edit imaging history/)).not.toBeInTheDocument();
   expect(api.updateImagingStudy).not.toHaveBeenCalled();
 });

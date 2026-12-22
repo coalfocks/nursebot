@@ -139,8 +139,14 @@ describe('display names for authored simulation notes', () => {
   it.each(['Physical therapy', 'Occupational Therapy', 'RT Assessment', 'Speech Therapy', 'Lactation', 'Nutrition', 'Social Work', 'Pharmacy'])('keeps %s separate',title=>{
     expect(simulationNoteAuthor({...note,title})).toBeNull();
   });
-  it('requires physician attribution for a generic consult', () => {
-    expect(simulationNoteAuthor({...note,type:'Consult'})).toBeNull();
-    expect(simulationNoteAuthor({...note,type:'Consult',author:'Test Person, MD'})).toBe('Dr. Yost');
+  it('uses consistent fictional consult bylines without exposing staff names or labeling learner work', () => {
+    const consult = { ...note, id:'case-1', type:'Consult', title:'Cardiology consult' } as const;
+    const name = simulationNoteAuthor(consult);
+    expect(name).toMatch(/^Dr[.] [A-Za-z]+ [A-Za-z]+$/);
+    expect(simulationNoteAuthor({...consult,author:'Test Person, MD'})).toBe(name);
+    expect(simulationNoteAuthor({...consult,id:'case-2'})).not.toBe(name);
+    expect(simulationNoteAuthor({...consult,title:'Physical therapy consult'})).toBeNull();
+    expect(simulationNoteAuthor({...consult,assignmentId:'learner'})).toBeNull();
+    expect(simulationNoteAuthor({...consult,author:'Student'})).toBe('Student');
   });
 });

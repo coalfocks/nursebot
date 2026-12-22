@@ -1,3 +1,5 @@
+import { PostpartumStop } from './OpeningChartHistory';
+import { inductionOrder } from '../lib/openingHistory';
 import { imagingDisplayTime } from '../lib/imagingDisplayTime';
 import { stageMonitoring } from '../lib/vitalSchedule';
 import { inferContrast } from '../lib/imagingContrast';
@@ -99,7 +101,7 @@ export function OrdersManagement({
     profile?.id ?? null, profile?.role ?? null, profile?.school_id ?? null, patient.id, patient.roomId ?? null, assignmentId ?? null,
   ]);
   const canWriteOrders = orderAccess.allowed;
-  const canWriteOrder = (order: MedicalOrder) => !projected.has(order) && checkOrderWriteTarget(orderAccess, order) === null;
+  const canWriteOrder = (order: MedicalOrder) => !order.stageStop && !projected.has(order) && checkOrderWriteTarget(orderAccess, order) === null;
   const canEditOrders = isSuperAdmin(profile) && canWriteOrders;
   /** One gated network write: refused (nothing sent) once the chart/attempt/decision moved on. */
   const gated = async <T,>(token: OrderWriteToken, fn: () => Promise<T>): Promise<T> => {
@@ -867,6 +869,10 @@ export function OrdersManagement({
   };
 
   const readOnlyMessage = orderAccess.allowed ? null : ORDER_READ_ONLY_MESSAGES[orderAccess.reason];
+  const stopCandidates = patient.roomId === 41 && patient.room?.replace(/\s/g,'').toUpperCase()==='L&D05C' &&
+    !assignmentId && canEditOrders && orderAccess.allowed && orderAccess.mode === 'author' &&
+    orderAccess.roomId===41 && orderAccess.patientId===patient.id && ordersLoad==='ready' && !ordersHistoryIssue
+    ? orders.filter(o=>inductionOrder(o,patient.id)) : [];
   const displayed = stageMonitoring(orders, patient, assignmentId, attemptStartedAt);
   const projected = new Set(displayed.filter((order, i) => order !== orders[i]));
   const filteredOrders = displayed.filter((order) => matchesCategory(order));
@@ -922,7 +928,7 @@ export function OrdersManagement({
                   {order.frequency && <div>Frequency: {order.frequency}</div>}
                   {order.route && <div>Route: {order.route}</div>}
                   {order.instructions && <div className="whitespace-pre-wrap">Notes: {order.instructions}</div>}
-                  {order.category === 'Imaging' && <div>Ordered: {imagingDisplayTime(order.orderTime, patient.admissionDate, Boolean(assignmentId && order.assignmentId === assignmentId), order.status === 'Completed')}</div>}
+                  {order.category === 'Imaging' && <div>{imagingDisplayTime(Boolean(assignmentId && order.assignmentId === assignmentId), order.status === 'Completed')}</div>}
                 </div>
               </TableCell>
               <TableCell data-label="Priority">
@@ -951,6 +957,7 @@ export function OrdersManagement({
 
   return (
     <div className="emr-orders space-y-6">
+      {stopCandidates.length===1 && <PostpartumStop key={stopCandidates[0].id} patient={patient.id} order={stopCandidates[0].id} reload={reloadOrders} />}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-2xl font-bold">Medical Orders</h2>
@@ -1075,8 +1082,8 @@ export function OrdersManagement({
                           {order.frequency && <div>Frequency: {order.frequency}</div>}
                           {order.route && <div>Route: {order.route}</div>}
                           {order.instructions && <div className="whitespace-pre-wrap">Notes: {order.instructions}</div>}
-                          <div>Ordered: {order.category === 'Imaging' ? imagingDisplayTime(order.orderTime, patient.admissionDate, Boolean(assignmentId && order.assignmentId === assignmentId), order.status === 'Completed') : chartEventTime(order.orderTime, studentCaseClock)}</div>
-                          {order.scheduledTime && <div>Scheduled: {order.category === 'Imaging' ? imagingDisplayTime(order.scheduledTime, patient.admissionDate, Boolean(assignmentId && order.assignmentId === assignmentId), order.status === 'Completed') : chartEventTime(order.scheduledTime, studentCaseClock)}</div>}
+                          <div>{order.category !== 'Imaging' && 'Ordered: '}{order.category === 'Imaging' ? imagingDisplayTime(Boolean(assignmentId && order.assignmentId === assignmentId), order.status === 'Completed') : chartEventTime(order.orderTime, studentCaseClock)}</div>
+                          {order.scheduledTime && order.category !== 'Imaging' && <div>Scheduled: {chartEventTime(order.scheduledTime, studentCaseClock)}</div>}
                           {(canRetryLabGeneration(order, Date.now()) || labLookupFailedOrderIds.has(order.id) || labStatusUnconfirmedOrderIds.has(order.id)) && canWriteOrder(order) && (
                             <div className="flex flex-wrap items-center gap-2 text-red-600" title={order.labGenerationError ?? undefined}>
                               <span>{labStatusUnconfirmedOrderIds.has(order.id)

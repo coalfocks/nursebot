@@ -106,3 +106,18 @@ At case start the displayed DOB is derived from the authored age and calendar da
 
 ### Admission series for overlapping Room 401 import
 Migration 20261222020000 adds an initially empty opt-in. The Vitals editor retains all source columns. Super Admin can select the reviewed admission series for future starts only. The server compares all current source IDs at activation, then verifies the exact ordered IDs, room, learner, patient and Case Start on each attempt. Both Overview and Vitals use emrApi.listFlowsheetVitals. Any source change or unavailable confirmation retains the full import. Case-relative intervals are display-only. No authored measurements or saved attempts are overwritten.
+
+### Opening imaging and stage history
+
+The Super Admin editor publishes room and patient specific revisions through
+emr_opening_history_for_case. Apply 20261222030000 first. The empty table changes
+no cases. Only the chart editor publishes. Reopening verifies the new revision.
+A school may read eligible shared histories. A learner reads only their own
+started encounter at the version current at its start. Study offsets are in
+minutes before simulation start, keyed to reported, completed, non-attempt
+studies. Pending reports stay pending. No persisted calendar time sets the label.
+Stage 05 C alone can display its exact authored induction order as discontinued.
+Shared orders, MAR, prompts, signed work, and imaging records are never rewritten.
+Reverse the client first for rollback. Preserve the revision table and revert
+by publishing corrected history for future starts. Simulated physician consult
+aliases are display-only and leave learner and non-physician attribution intact.

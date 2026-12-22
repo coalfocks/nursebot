@@ -36,7 +36,17 @@ export const learnerSafeAuthorLabel = (author: string | null | undefined): strin
   return SYSTEM_AUTHOR_LABELS.some((pattern) => pattern.test(value)) ? value : null;
 };
 
-type DisplayNote = Pick<ClinicalNote, 'type' | 'title' | 'author' | 'assignmentId' | 'overrideScope' | 'openingNurseNote' | 'openingHistoryAndPhysical'>;
+// A fixed pool of fictional bylines keeps a consult stable in the list and the reader.
+// Never use stored staff names, email, or the signed-in user as a seed.
+const consultantNames = ['Dr. Mira Ellis', 'Dr. Jonah Park', 'Dr. Priya Hale', 'Dr. Lena Ruiz',
+  'Dr. Simon Wells', 'Dr. Nina Patel', 'Dr. Daniel Chen', 'Dr. Amara Brooks'];
+const consultantByline = (key: string) => {
+  let value = 0;
+  for (const ch of key) value = (Math.imul(value, 31) + ch.charCodeAt(0)) >>> 0;
+  return consultantNames[value % consultantNames.length];
+};
+
+type DisplayNote = { id?:string } & Pick<ClinicalNote, 'type' | 'title' | 'author' | 'assignmentId' | 'overrideScope' | 'openingNurseNote' | 'openingHistoryAndPhysical'>;
 
 // Only the rendered byline changes. Protected assignment work keeps its existing learner label.
 export const simulationNoteAuthor = (note: DisplayNote): string | null => {
@@ -49,8 +59,8 @@ export const simulationNoteAuthor = (note: DisplayNote): string | null => {
   const attribution = (note.title + ' ' + note.author).trim();
   if (/\b(?:physical therapy|physiotherapy|occupational therapy|respiratory therapy|speech therapy|therapy note|PT|OT|RT|RRT|SLP|DPT|RD|PharmD|lactation|nutrition|dietitian|social work|case management|pharmac(?:y|ist)|midwife|CNM|NP|APRN|PA-C|student|learner)\b/i.test(attribution)) return null;
   if (note.type === 'Nurse' || /\b(?:nursing|nurse|RN|LPN)\b/i.test(attribution)) return 'Nurse Althea';
-  if (note.type === 'Consult' && !/\b(?:physician|Dr\.?|MD|DO)\b/i.test(attribution)) return null;
-  return ['H&P', 'Progress', 'Consult', 'Discharge'].includes(note.type) ? 'Dr. Yost' : null;
+  if (note.type === 'Consult') return consultantByline(note.id || note.title);
+  return ['H&P', 'Progress', 'Discharge'].includes(note.type) ? 'Dr. Yost' : null;
 };
 
 const CREDENTIALS =

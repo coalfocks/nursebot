@@ -1,3 +1,4 @@
+import { openingHistory, inductionOrder, applyStop } from './openingHistory';
 import { admissionSeries } from './admissionSeries';
 import { dayOneView } from './dayOne';
 import { atCaseStart, currentCoursePatient, readProfile } from '../../../lib/coursePatient';
@@ -1913,7 +1914,7 @@ export const emrApi = {
       return [];
     }
 
-    return (data ?? [])
+    const orders = (data ?? [])
       .map((row) => {
         return mapMedicalOrder(row, patientId);
       })
@@ -1926,6 +1927,15 @@ export const emrApi = {
           assignmentId,
         ),
       );
+    if (roomId === 41 && orders.some(o => inductionOrder(o, patientId))) {
+      try {
+        return applyStop(orders, patientId, roomId, await openingHistory(roomId,patientId,assignmentId));
+      } catch {
+        onError?.('The stage order status could not be verified.');
+        return orders.filter(o => !inductionOrder(o, patientId));
+      }
+    }
+    return orders;
   },
 
   async listMarEvents(
