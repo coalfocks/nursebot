@@ -80,7 +80,7 @@ await pg.exec("set qa.admin='no'");
 assert.deepEqual((await call(58,id(12),null,null,p,[id(10)])).timing,{});
 await pg.exec(`update medical_orders set instructions='Portable AP chest radiograph after central line placement' where category='Imaging'`);
 assert.equal((await call(58,id(12),null,null,p,[id(10)])).timing[id(10)],360);
-await pg.exec(`update medical_orders set order_name='Wrist X-ray' where category='Imaging'`);
+await pg.exec(`update medical_orders set order_name='Left femur X-ray' where category='Imaging'`);
 assert.deepEqual((await call(58,id(12),null,null,p,[id(10)])).timing,{});
 console.log('Chest anatomy direct-RPC gate passed');
 

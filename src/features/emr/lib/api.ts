@@ -2292,8 +2292,9 @@ export const emrApi = {
     patientId: string,
     assignmentId?: string,
     roomId?: number | null,
+    strict = false,
   ): Promise<ImagingStudy[]> {
-    const targetRooms = await getRoomLineage(roomId);
+    const targetRooms = await getRoomLineage(roomId, strict);
     const [{ data, error }, placedOrdersResult] = await Promise.all([
       supabase
         .from('imaging_studies')
@@ -2313,10 +2314,12 @@ export const emrApi = {
 
     if (error) {
       console.error('Error fetching imaging studies', error);
+      if (strict) throw new Error('Imaging study read unavailable.');
       return [];
     }
     if (placedOrdersResult.error) {
       console.error('Error fetching imaging orders for result gating', placedOrdersResult.error);
+      if (strict) throw new Error('Imaging order gate unavailable.');
       return [];
     }
 

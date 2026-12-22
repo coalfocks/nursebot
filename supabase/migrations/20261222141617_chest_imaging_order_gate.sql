@@ -110,9 +110,11 @@ begin
       where s.id=any(p_visible) and s.name<>'' and exists (
         select 1 from ordered o where o.name<>'' and (
           case when s.name ~ '\m(chest|cxr)\M' and s.name !~ '\m(ct|mri|ultrasound)\M' then
-            (o.name || ' ' || lower(o.instructions)) ~ '\m(chest|cxr)\M'
+            (o.name ~ '\m(chest|cxr)\M' or
+              (o.name ~ '^(?:(?:stat|routine|timed|portable|ap) )*(?:x[ -]?ray|radiograph)$'
+                and lower(o.instructions) ~ '\m(chest|cxr)\M'))
             and o.name ~ '\m(x[ -]?ray|radiograph|cxr|chest)\M'
-            and o.name !~ '\m(ct|mri|ultrasound|wrist|ankle|knee|hand|foot|hip|pelvis|shoulder|elbow|spine|abdomen)\M'
+            and o.name !~ '\m(ct|mri|ultrasound)\M'
           else
             strpos(o.name,s.name)>0 or strpos(s.name,o.name)>0
             or exists (select 1 from unnest(array['mri','ct','ultrasound','echocardiogram','echo','x-ray','xray']) as m(term)

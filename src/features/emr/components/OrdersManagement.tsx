@@ -262,7 +262,7 @@ export function OrdersManagement({
     if (contextualRoomId === 59 && effectiveAssignmentId) {
       let studies: ImagingStudy[];
       try {
-        studies = await emrApi.listImagingStudies(patient.id, effectiveAssignmentId, contextualRoomId);
+        studies = await emrApi.listImagingStudies(patient.id, effectiveAssignmentId, contextualRoomId, true);
       } catch {
         if (writeGate.isCurrent(token)) setOrderSaveError('Order saved. Imaging could not be verified; reopen Imaging to check the saved film.');
         return;

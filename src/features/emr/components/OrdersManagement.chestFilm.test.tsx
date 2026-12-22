@@ -28,7 +28,20 @@ it('saves the chest order once and reuses the completed source without generatin
   await act(async () => fireEvent.click(screen.getByText('Save chest request')));
   await waitFor(() => expect(updated).toHaveBeenCalledTimes(1));
   expect(api.addOrder).toHaveBeenCalledTimes(1);
-  expect(api.listImagingStudies).toHaveBeenCalledWith('p','a',59);
+  expect(api.listImagingStudies).toHaveBeenCalledWith('p','a',59,true);
+  expect(api.addImagingStudy).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it('keeps a saved order but refuses duplicate generation if source verification fails', async () => {
+  api.listImagingStudies.mockRejectedValue(new Error('unavailable'));
+  render(<MemoryRouter><OrdersManagement patient={patient} assignmentId="a"
+    orderAccess={{allowed:true,mode:'attempt',patientId:'p',roomId:59,assignmentId:'a'}} /></MemoryRouter>);
+  await waitFor(() => expect(screen.getByRole('button',{name:/New Order/})).not.toBeDisabled());
+  fireEvent.click(screen.getByRole('button',{name:/New Order/}));
+  await act(async () => fireEvent.click(screen.getByText('Save chest request')));
+  expect(await screen.findByText(/Imaging could not be verified/)).toBeInTheDocument();
+  expect(api.addOrder).toHaveBeenCalledTimes(1);
   expect(api.addImagingStudy).not.toHaveBeenCalled();
   expect(invoke).not.toHaveBeenCalled();
 });

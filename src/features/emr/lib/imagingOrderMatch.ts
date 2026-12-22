@@ -9,9 +9,11 @@ export function imagingOrderMatchesStudy(orderName: string, studyName: string, i
   const study = studyName.trim().toLowerCase();
   if (!order || !study) return false;
   if (isChestFilm(study)) {
-    return /\b(chest|cxr)\b/i.test(order + ' ' + instructions)
+    const chestTitle = /\b(chest|cxr)\b/i.test(order);
+    const genericTitle = /^(?:(?:stat|routine|timed|portable|ap) )*(?:x[ -]?ray|radiograph)$/i.test(order);
+    return (chestTitle || (genericTitle && /\b(chest|cxr)\b/i.test(instructions)))
       && /\b(x[ -]?ray|radiograph|cxr|chest)\b/i.test(order)
-      && !/\b(ct|mri|ultrasound|wrist|ankle|knee|hand|foot|hip|pelvis|shoulder|elbow|spine|abdomen)\b/i.test(order);
+      && !/\b(ct|mri|ultrasound)\b/i.test(order);
   }
   if (order === study || order.includes(study) || study.includes(order)) return true;
   return ['mri', 'ct', 'ultrasound', 'echocardiogram', 'echo', 'x-ray', 'xray'].some(
