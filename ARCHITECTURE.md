@@ -136,3 +136,10 @@ Confirmed missing snapshots retain their original warning. Order rows omit
 unverified timestamps and do not infer pending results from active imaging orders.
 Only the exact ED 24 opening film after timing publication uses the admission
 symptoms for its displayed indication. Older attempts and source reads stay intact.
+
+Room 404 chest requests reuse the saved completed film instead of creating an
+AI-generated duplicate. Imaging titles and generic X-ray instructions must identify
+chest anatomy in both client and opening-history RPC gates; unrelated X-rays do
+not unlock it. An already-visited Orders panel stays mounted across tab changes,
+while account/chart/attempt/access changes still invalidate its write token.
+The function-only chest gate migration does not modify saved chart or attempt rows.
