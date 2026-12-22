@@ -1,3 +1,4 @@
+import { imagingDisplayTime } from '../lib/imagingDisplayTime';
 import { stageMonitoring } from '../lib/vitalSchedule';
 import { inferContrast } from '../lib/imagingContrast';
 import { useEffect, useRef, useState } from 'react';
@@ -1073,8 +1074,8 @@ export function OrdersManagement({
                           {order.frequency && <div>Frequency: {order.frequency}</div>}
                           {order.route && <div>Route: {order.route}</div>}
                           {order.instructions && <div className="whitespace-pre-wrap">Notes: {order.instructions}</div>}
-                          <div>Ordered: {chartEventTime(order.orderTime, studentCaseClock)}</div>
-                          {order.scheduledTime && <div>Scheduled: {chartEventTime(order.scheduledTime, studentCaseClock)}</div>}
+                          <div>Ordered: {order.category === 'Imaging' ? imagingDisplayTime(order.orderTime, patient.admissionDate, Boolean(assignmentId && order.assignmentId === assignmentId), order.status === 'Completed') : chartEventTime(order.orderTime, studentCaseClock)}</div>
+                          {order.scheduledTime && <div>Scheduled: {order.category === 'Imaging' ? imagingDisplayTime(order.scheduledTime, patient.admissionDate, Boolean(assignmentId && order.assignmentId === assignmentId), order.status === 'Completed') : chartEventTime(order.scheduledTime, studentCaseClock)}</div>}
                           {(canRetryLabGeneration(order, Date.now()) || labLookupFailedOrderIds.has(order.id) || labStatusUnconfirmedOrderIds.has(order.id)) && canWriteOrder(order) && (
                             <div className="flex flex-wrap items-center gap-2 text-red-600" title={order.labGenerationError ?? undefined}>
                               <span>{labStatusUnconfirmedOrderIds.has(order.id)
