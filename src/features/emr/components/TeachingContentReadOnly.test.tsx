@@ -176,3 +176,21 @@ describe('imaging changes on the case chart', () => {
     expect(screen.queryByTestId('case-read-only-notice')).not.toBeInTheDocument();
   });
 });
+
+it.each([false, true])('imaging order and report labels stay case-relative (studentView=%s)', async studentView => {
+  api.listImagingStudies.mockResolvedValue([
+    { ...study, id:'prior', orderTime:'bad', reportGeneratedAt:'bad' },
+    { ...study, id:'current', assignmentId:'syn-attempt', orderName:'Current CT', orderTime:undefined, reportGeneratedAt:undefined },
+    { ...study, id:'pending', orderName:'Pending CT', status:'Pending', report:null, orderTime:'bad', reportGeneratedAt:'bad' },
+  ]);
+  const {container} = renderImaging({assignmentId:'syn-attempt',studentView});
+  await screen.findByText('Pending CT');
+  expect(screen.getByText(/Ordered Previously completed/)).toBeInTheDocument();
+  expect(screen.getByText('Generated Previously completed')).toBeInTheDocument();
+  expect(screen.getByText(/Ordered Current/)).toBeInTheDocument();
+  expect(screen.getByText('Generated Current')).toBeInTheDocument();
+  expect(screen.getByText(/Ordered Pending/)).toBeInTheDocument();
+  expect(screen.getByText('Report pending.')).toBeInTheDocument();
+  expect(container.textContent).not.toMatch(/Time unavailable|Invalid Date|2026-01-01/);
+  expect(api.updateImagingStudy).not.toHaveBeenCalled();
+});

@@ -13,7 +13,8 @@ import { useAuthStore } from '../../../stores/authStore';
 import { canEditCaseContent, hasAdminAccess } from '../../../lib/roles';
 import { CaseReadOnlyNotice } from '../../../components/admin/CaseReadOnlyNotice';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
-import { firstRuntimeTime, chartEventTime } from '../lib/studentDisplayTime';
+import { imagingDisplayTime } from '../lib/imagingDisplayTime';
+import { firstRuntimeTime } from '../lib/studentDisplayTime';
 
 type PendingUpload = {
   id: string;
@@ -109,11 +110,11 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
     })();
   }, [patient.id, patient.roomId, assignmentId, requestIdentity]);
 
-  const studentCaseClock = firstRuntimeTime(studies.filter((study) => (study.overrideScope ?? 'baseline') !== 'baseline').map((study) => study.orderTime ?? study.reportGeneratedAt)) ?? patient.admissionDate ?? null;
-  const formatDate = (value?: string | null) => {
-    if (!value) return '—';
-    return chartEventTime(value, studentCaseClock);
-  };
+  const currentStudy = (study: ImagingStudy) => Boolean(assignmentId && study.assignmentId === assignmentId);
+  const caseClock = firstRuntimeTime(studies.filter(currentStudy).map(study => study.orderTime)) ?? patient.admissionDate;
+  const studyTime = (study: ImagingStudy, value?: string | null) => imagingDisplayTime(
+    value, caseClock, currentStudy(study), Boolean(study.report?.trim()) || study.status?.toLowerCase() === 'completed',
+  );
 
   const handleCreateStudy = async () => {
     setError('');
@@ -432,7 +433,7 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
                       <CardTitle>{study.orderName || study.studyType}</CardTitle>
                       <p className="text-sm text-muted-foreground">
                         {study.studyType}
-                        {contrastLabel ? ` • ${contrastLabel}` : ''} • Ordered {formatDate(study.orderTime)}
+                        {contrastLabel ? ` • ${contrastLabel}` : ''} • Ordered {studyTime(study, study.orderTime)}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -459,9 +460,9 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
                     ) : (
                       <p className="text-sm text-muted-foreground">Report pending.</p>
                     )}
-                    {study.reportGeneratedAt && (
+                    {study.report?.trim() && (
                       <p className="text-xs text-muted-foreground mt-2">
-                        Generated {formatDate(study.reportGeneratedAt)}
+                        Generated {studyTime(study, study.reportGeneratedAt)}
                       </p>
                     )}
                   </div>
