@@ -1,3 +1,5 @@
+import { StudySnapshot } from './StudySnapshot';
+import { snapshotForReport } from '../lib/studySnapshot';
 import { useState } from 'react';
 import { publishHistory, type History, type OpeningReport } from '../lib/openingHistory';
 import type { ImagingStudy } from '../lib/types';
@@ -5,15 +7,18 @@ import { imagingDisplayTime } from '../lib/imagingDisplayTime';
 import { Button } from './ui/Button';
 
 const field = 'block mt-1 w-full border border-slate-300 bg-white rounded px-2 py-1 text-sm';
-export function PriorReports({rows}:{rows:OpeningReport[]}) {
-  return <>{rows.map((r,i)=><section key={i} className="rounded-lg border border-slate-200 bg-white">
+export function PriorReports({rows,room}:{rows:OpeningReport[];room?:number|null}) {
+  return <>{rows.map((r,i)=>{
+    const frame=snapshotForReport(room,r.report);
+    return <section key={i} className="rounded-lg border border-slate-200 bg-white">
     <header className="flex flex-wrap justify-between items-center gap-2 border-b bg-slate-50 p-4">
       <div><h3 className="font-semibold">{r.title}</h3><span className="text-sm text-slate-600">{r.modality}</span></div>
       <span className="text-sm font-medium text-teal-800">{imagingDisplayTime(false,true,r.minutes)}</span>
     </header>
     <div className="p-4"><h4 className="text-sm text-slate-600 font-semibold">Radiology Read</h4>
-      <p className="mt-2 text-sm whitespace-pre-wrap break-words">{r.report}</p></div>
-  </section>)}</>;
+      <p className="mt-2 text-sm whitespace-pre-wrap break-words">{r.report}</p>
+      {frame && <div className="mt-3"><StudySnapshot key={frame.url} frame={frame}/></div>}</div>
+  </section>;})}</>;
 }
 
 export function EditHistory({room,patient,history,studies,onSaved}:{

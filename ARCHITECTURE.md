@@ -121,3 +121,12 @@ Shared orders, MAR, prompts, signed work, and imaging records are never rewritte
 Reverse the client first for rollback. Preserve the revision table and revert
 by publishing corrected history for future starts. Simulated physician consult
 aliases are display-only and leave learner and non-physician attribution intact.
+
+Opening study snapshots are original synthetic teaching images in public/teaching-scans.
+They contain no identifiers. Reuse a normal view only for compatible normal reports.
+The viewer matches normalized complete report text and room, requires a versioned
+offset or a published prior read, and defers to uploaded images. A changed report
+requires review and a new mapping. The client index is presentation only. The
+server independently intersects requested timing with eligible orders and
+studies. Run supabase/tests/opening-history.mjs with @electric-sql/pglite in an
+isolated test environment. It creates only an in-memory synthetic database.

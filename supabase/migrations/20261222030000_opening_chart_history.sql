@@ -93,11 +93,39 @@ begin
       values(p_room,p_patient,current_revision,actor,p_content);
     result:=p_content;
   end if;
-  -- Assignment responses contain no identifiers for studies outside the existing order gate.
+  -- Recheck the live study and the order gate here, independently of the UI.
+  -- p_visible can only narrow the server-derived intersection.
   if p_assignment is not null and result ? 'timing' then
     result := jsonb_set(result,'{timing}',coalesce((
-      select jsonb_object_agg(key,value) from jsonb_each(result->'timing')
-      where key::uuid=any(p_visible)
+      with recursive lineage(id) as (
+        select p_room
+        union
+        select r.continues_from::bigint from public.rooms r join lineage l on r.id=l.id
+          where r.continues_from is not null and r.continues_from>0 and r.patient_id=p_patient
+      ), ordered(name) as (
+        select lower(btrim(o.order_name)) from public.medical_orders o
+        where o.patient_id=p_patient and o.category='Imaging' and o.deleted_at is null
+          and (
+            (o.override_scope='assignment' and o.assignment_id=p_assignment and (o.room_id is null or o.room_id=p_room))
+            or (o.assignment_id is null and o.override_scope='room' and o.room_id in (select id from lineage))
+            or (o.assignment_id is null and o.override_scope='baseline' and (o.room_id is null or o.room_id in (select id from lineage)))
+          )
+      ), studies as (
+        select i.id,lower(btrim(coalesce(i.order_name,i.study_type))) as name
+        from public.imaging_studies i
+        where i.patient_id=p_patient and i.assignment_id is null and i.deleted_at is null
+          and i.override_scope in ('room','baseline') and (i.room_id=p_room or (i.room_id is null and i.override_scope='baseline'))
+          and lower(i.status::text)='completed' and length(trim(i.report))>0
+      )
+      select jsonb_object_agg(t.key,t.value)
+      from jsonb_each(result->'timing') t join studies s on s.id=t.key::uuid
+      where s.id=any(p_visible) and s.name<>'' and exists (
+        select 1 from ordered o where o.name<>'' and (
+          strpos(o.name,s.name)>0 or strpos(s.name,o.name)>0
+          or exists (select 1 from unnest(array['mri','ct','ultrasound','echocardiogram','echo','x-ray','xray']) as m(term)
+            where strpos(o.name,m.term)>0 and strpos(s.name,m.term)>0)
+        )
+      )
     ),'{}'::jsonb));
   end if;
   return coalesce(result,'{}'::jsonb)||jsonb_build_object('revision',current_revision);

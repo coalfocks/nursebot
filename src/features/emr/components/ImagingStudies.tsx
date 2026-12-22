@@ -1,3 +1,5 @@
+import { StudySnapshot } from './StudySnapshot';
+import { openingSnapshot } from '../lib/studySnapshot';
 import { contrastSubtitle } from '../lib/imagingContrast';
 import { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
@@ -105,11 +107,10 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
   useEffect(() => {
     const request = requestIdentity.capture();
     setRoomMeta(null);
-    if (!patient.roomId) {
-      return;
-    }
+    const room = patient.roomId;
+    if (!room) return;
     void (async () => {
-      const { data, error } = await emrApi.getRoomContext(patient.roomId, assignmentId);
+      const { data, error } = await emrApi.getRoomContext(room, assignmentId);
       if (!requestIdentity.isCurrent(request) || error || !data) return;
       let emrContext: RoomMeta['emr_context'] = data.emr_context ?? null;
       if (typeof emrContext === 'string') {
@@ -357,7 +358,7 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
       {caseChart && canEdit && !loading && history && patient.roomId && patient.roomId!==41 &&
         <EditHistory key={scope} room={patient.roomId} patient={patient.id} studies={studies} history={history}
           onSaved={value=>setSaved({key:scope,history:value})}/>}
-      {history?.reports && <PriorReports rows={history.reports}/>}
+      {history?.reports && <PriorReports room={patient.roomId} rows={history.reports}/>}
       {caseReadOnlyForRole && <CaseReadOnlyNotice />}
 
       {error && <p className="text-sm text-red-600">{error}</p>}
@@ -442,6 +443,7 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
       ) : (
         <div className="space-y-6">
           {studies.map((study) => {
+            const frame = openingSnapshot(patient.roomId,study,history?.timing?.[study.id]);
             const contrastLabel = contrastSubtitle(study.orderName || study.studyType, study.contrast);
             return (
               <Card key={study.id}>
@@ -484,7 +486,7 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
 
                   <div>
                     <h4 className="text-sm font-semibold text-muted-foreground">Images</h4>
-                    {study.images && study.images.length > 0 ? (
+                    {frame ? <StudySnapshot key={frame.url} frame={frame}/> : study.images && study.images.length > 0 ? (
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         {study.images.map((image) => (
                           <div key={image.id} className="space-y-2">
