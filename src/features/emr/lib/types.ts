@@ -178,6 +178,7 @@ export interface VitalSigns {
 }
 
 export interface MedicalOrder {
+  stageStop?: boolean;
   id: string;
   patientId: string;
   assignmentId?: string | null;

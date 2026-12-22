@@ -1,3 +1,5 @@
+import { StudySnapshot } from './StudySnapshot';
+import { openingSnapshot } from '../lib/studySnapshot';
 import { contrastSubtitle } from '../lib/imagingContrast';
 import { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
@@ -13,7 +15,9 @@ import { useAuthStore } from '../../../stores/authStore';
 import { canEditCaseContent, hasAdminAccess } from '../../../lib/roles';
 import { CaseReadOnlyNotice } from '../../../components/admin/CaseReadOnlyNotice';
 import { useRequestIdentity } from '../../../hooks/useRequestIdentity';
-import { firstRuntimeTime, chartEventTime } from '../lib/studentDisplayTime';
+import { imagingDisplayTime } from '../lib/imagingDisplayTime';
+import { EditHistory, PriorReports } from './OpeningChartHistory';
+import { openingHistory, type History } from '../lib/openingHistory';
 
 type PendingUpload = {
   id: string;
@@ -60,6 +64,9 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
   const canEdit = caseChart ? canEditCaseContent(profile) : hasAdminAccess(profile);
   const caseReadOnlyForRole = caseChart && hasAdminAccess(profile) && !canEditCaseContent(profile);
   const [studies, setStudies] = useState<ImagingStudy[]>([]);
+  const [saved, setSaved] = useState<{key:string; history:History|null}>();
+  const scope = JSON.stringify([profile?.id,profile?.role,patient.id,patient.roomId,assignmentId]);
+  const history = saved?.key===scope ? saved.history : undefined;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showCreate, setShowCreate] = useState(false);
@@ -80,22 +87,30 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
     const load = async () => {
       setLoading(true);
       setStudies([]);
+      setSaved(undefined);
       const data = await emrApi.listImagingStudies(patient.id, assignmentId, patient.roomId ?? null);
       if (!requestIdentity.isCurrent(request)) return;
+      const historyRequest = patient.roomId && patient.roomId!==41
+        ? openingHistory(patient.roomId,patient.id,assignmentId,undefined,
+          assignmentId ? data.filter(s=>!s.assignmentId).map(s=>s.id) : undefined).catch(()=>null)
+        : Promise.resolve({revision:0});
+      if (!requestIdentity.isCurrent(request)) return;
+      const value = await historyRequest;
+      if (!requestIdentity.isCurrent(request)) return;
+      setSaved({key:scope, history:value});
       setStudies(data);
       setLoading(false);
     };
     void load();
-  }, [patient.id, patient.roomId, assignmentId, refreshToken, requestIdentity]);
+  }, [patient.id, patient.roomId, assignmentId, refreshToken, requestIdentity, scope]);
 
   useEffect(() => {
     const request = requestIdentity.capture();
     setRoomMeta(null);
-    if (!patient.roomId) {
-      return;
-    }
+    const room = patient.roomId;
+    if (!room) return;
     void (async () => {
-      const { data, error } = await emrApi.getRoomContext(patient.roomId, assignmentId);
+      const { data, error } = await emrApi.getRoomContext(room, assignmentId);
       if (!requestIdentity.isCurrent(request) || error || !data) return;
       let emrContext: RoomMeta['emr_context'] = data.emr_context ?? null;
       if (typeof emrContext === 'string') {
@@ -109,11 +124,11 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
     })();
   }, [patient.id, patient.roomId, assignmentId, requestIdentity]);
 
-  const studentCaseClock = firstRuntimeTime(studies.filter((study) => (study.overrideScope ?? 'baseline') !== 'baseline').map((study) => study.orderTime ?? study.reportGeneratedAt)) ?? patient.admissionDate ?? null;
-  const formatDate = (value?: string | null) => {
-    if (!value) return '—';
-    return chartEventTime(value, studentCaseClock);
-  };
+  const studyTime = (study:ImagingStudy) => imagingDisplayTime(
+    Boolean(assignmentId && study.assignmentId === assignmentId),
+    study.status?.toLowerCase()==='completed' && Boolean(study.report?.trim()),
+    history?.timing?.[study.id],
+  );
 
   const handleCreateStudy = async () => {
     setError('');
@@ -339,6 +354,11 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
         )}
       </div>
 
+      {history===null && <p role="alert">Imaging history could not be verified. Reopen the chart.</p>}
+      {caseChart && canEdit && !loading && history && patient.roomId && patient.roomId!==41 &&
+        <EditHistory key={scope} room={patient.roomId} patient={patient.id} studies={studies} history={history}
+          onSaved={value=>setSaved({key:scope,history:value})}/>}
+      {history?.reports && <PriorReports room={patient.roomId} rows={history.reports}/>}
       {caseReadOnlyForRole && <CaseReadOnlyNotice />}
 
       {error && <p className="text-sm text-red-600">{error}</p>}
@@ -419,10 +439,11 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
           <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
         </div>
       ) : studies.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No imaging studies yet.</p>
+        history && !history.reports?.length ? <p className="text-sm text-muted-foreground">No imaging studies yet.</p> : null
       ) : (
         <div className="space-y-6">
           {studies.map((study) => {
+            const frame = openingSnapshot(patient.roomId,study,history?.timing?.[study.id]);
             const contrastLabel = contrastSubtitle(study.orderName || study.studyType, study.contrast);
             return (
               <Card key={study.id}>
@@ -432,12 +453,13 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
                       <CardTitle>{study.orderName || study.studyType}</CardTitle>
                       <p className="text-sm text-muted-foreground">
                         {study.studyType}
-                        {contrastLabel ? ` • ${contrastLabel}` : ''} • Ordered {formatDate(study.orderTime)}
+                        {contrastLabel ? ` • ${contrastLabel}` : ''}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
                       {study.priority && <Badge variant="outline">{study.priority}</Badge>}
-                      {study.status && <Badge>{study.status}</Badge>}
+                      <Badge>{studyTime(study)}</Badge>
+                      {study.assignmentId && study.status && <Badge>{study.status}</Badge>}
                       {canEdit && (
                         <Button
                           size="sm"
@@ -459,16 +481,12 @@ export function ImagingStudies({ patient, assignmentId, forceBaseline, refreshTo
                     ) : (
                       <p className="text-sm text-muted-foreground">Report pending.</p>
                     )}
-                    {study.reportGeneratedAt && (
-                      <p className="text-xs text-muted-foreground mt-2">
-                        Generated {formatDate(study.reportGeneratedAt)}
-                      </p>
-                    )}
+
                   </div>
 
                   <div>
                     <h4 className="text-sm font-semibold text-muted-foreground">Images</h4>
-                    {study.images && study.images.length > 0 ? (
+                    {frame ? <StudySnapshot key={frame.url} frame={frame}/> : study.images && study.images.length > 0 ? (
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         {study.images.map((image) => (
                           <div key={image.id} className="space-y-2">

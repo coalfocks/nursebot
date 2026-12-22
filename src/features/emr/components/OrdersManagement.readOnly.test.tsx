@@ -243,3 +243,16 @@ it('keeps lengthy instructions in labelled cells for current and completed order
   expectNoOrderControls();
   expect(writeCount()).toBe(0);
 });
+
+it('labels imaging orders as current, prior completed or pending without dates', async () => {
+  const {container} = await renderOrders({profile:roles.adminOther,assignmentId:ATTEMPT,attempt:'active'},[
+    order({id:'prior',category:'Imaging',orderName:'Prior CT',assignmentId:null,status:'Completed',orderTime:'invalid'}),
+    order({id:'pending',category:'Imaging',orderName:'Pending CT',assignmentId:null,status:'Pending',orderTime:'invalid'}),
+    order({id:'current',category:'Imaging',orderName:'Current CT',status:'Active',orderTime:'invalid'}),
+  ]);
+  expect(container.textContent).not.toMatch(/Time unavailable|Invalid Date/);
+  expect(screen.getAllByText('Pending')[0]).toBeInTheDocument();
+  expect(screen.getAllByText('Completed')[0]).toBeInTheDocument();
+  expect(screen.getAllByText('Current')).toHaveLength(2);
+  expect(writeCount()).toBe(0);
+});
