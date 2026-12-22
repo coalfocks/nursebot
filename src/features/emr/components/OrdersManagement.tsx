@@ -922,6 +922,7 @@ export function OrdersManagement({
                   {order.frequency && <div>Frequency: {order.frequency}</div>}
                   {order.route && <div>Route: {order.route}</div>}
                   {order.instructions && <div className="whitespace-pre-wrap">Notes: {order.instructions}</div>}
+                  {order.category === 'Imaging' && <div>Ordered: {imagingDisplayTime(order.orderTime, patient.admissionDate, Boolean(assignmentId && order.assignmentId === assignmentId), order.status === 'Completed')}</div>}
                 </div>
               </TableCell>
               <TableCell data-label="Priority">
