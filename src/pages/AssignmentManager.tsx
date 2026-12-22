@@ -1,3 +1,4 @@
+import { ld05Groups, stageOrder } from '../lib/ld05Sequences';
 import React, { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
@@ -824,6 +825,15 @@ export default function AssignmentManager() {
     if (request.planVersion === PENDING_ASSIGNMENT_PLAN_VERSION && mismatched.length > 0) {
       throw createError('ASSIGNMENT_MAR_VERSION_MISMATCH', `Assignment ${mismatched[0].id} exists but is not pinned to its MAR version ${mismatched[0].case_key_version}. Nothing else was changed; inspect it before retrying.`);
     }
+    const groups = ld05Groups(request.assignments);
+    for (let i=0; i<groups.length; i+=100) {
+      if (!canContinueCreate(scope)) throw new Error('School selection changed.');
+      const chunk = groups.slice(i,i+100);
+      const { data, error } = await withTimeout(assignmentRpc('ld05_link_vital_sequences', { p_groups: chunk }), 'Linking L&D observations');
+      if (error || data !== chunk.length) {
+        throw createError('ASSIGNMENT_CREATE_UNCONFIRMED', 'Assignments exist. L&D observation links were not confirmed. Retry the original request to recheck without duplicating cases.');
+      }
+    }
   };
 
   const finishConfirmedAssignmentCreate = async (request: PendingAssignmentCreate, scope: RequestToken) => {
@@ -1017,7 +1027,7 @@ export default function AssignmentManager() {
           SLOT_PADDING_MINUTES * 60 * 1000,
           extraSpacingUsedMs,
         );
-        const scheduledRooms = [...selectedRooms];
+        const scheduledRooms = stageOrder(selectedRooms);
 
         let currentCaseMs = firstCaseMs;
         for (const [roomIndex, roomId] of scheduledRooms.entries()) {
@@ -2441,6 +2451,8 @@ export default function AssignmentManager() {
                       Minimum window length is {minimumWindowMinutes} minutes{selectedRooms.length > 0 && ` for ${selectedRooms.length} room${selectedRooms.length === 1 ? '' : 's'}`}.
                       {' '}The first case starts within {FIRST_CASE_WINDOW_MINUTES} minutes. Cases start at least {SLOT_PADDING_MINUTES} minutes apart.
                     </p>
+                    {['39','40','41'].every(id => selectedRooms.includes(id)) &&
+                      <p className="mt-1 text-sm text-teal-800">L&amp;D 05 will run in A → B → C order. Completed stages share their recorded vitals automatically within this assignment group.</p>}
                     {windowEndUTCPreview && (
                       <p className="mt-2 text-sm text-blue-600">
                         <strong>Note:</strong> This will be saved as UTC: {windowEndUTCPreview}

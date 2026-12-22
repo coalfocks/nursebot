@@ -16,8 +16,9 @@ export function EarlierChecks({ feed }: { feed?: StageFeed }) {
     <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-left text-sm">
       <thead><tr>{['Stage','Elapsed','BP','HR','RR','Temp °F','SpO₂','O₂ support','Pain'].map(t=><th key={t} className="pr-3">{t}</th>)}</tr></thead>
       <tbody>{earlier.map(r=><tr key={r.stage+r.minute} className="border-t">
-        <td>{r.stage}</td><td>+{r.minute} min</td><td>{r.sys}/{r.dia}</td><td>{r.hr}</td><td>{r.rr}</td>
-        <td>{r.temp}</td><td>{r.sat}%</td><td>{[r.device,r.flow != null ? r.flow+' L/min' : ''].filter(Boolean).join(' · ') || '—'}</td><td>{r.pain ?? '—'}</td>
+        <td>{r.stage}</td><td>{r.minute ? '+' + r.minute + ' min' : 'Opening'}</td>
+        <td>{r.sys ?? '—'}/{r.dia ?? '—'}</td><td>{r.hr ?? '—'}</td><td>{r.rr ?? '—'}</td>
+        <td>{r.temp ?? '—'}</td><td>{r.sat == null ? '—' : r.sat + '%'}</td><td>{[r.device,r.flow != null ? r.flow+' L/min' : ''].filter(Boolean).join(' · ') || '—'}</td><td>{r.pain ?? '—'}</td>
       </tr>)}</tbody>
     </table></div>
   </details> : null;
