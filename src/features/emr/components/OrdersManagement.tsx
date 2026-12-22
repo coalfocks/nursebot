@@ -28,6 +28,25 @@ import { ORDER_READ_ONLY_MESSAGES, ORDER_WRITE_REFUSED, checkOrderWriteTarget, u
 import type { OrderWriteAccess, OrderWriteToken } from '../lib/orderAccess';
 import { CaseReadOnlyNotice } from '../../../components/admin/CaseReadOnlyNotice';
 
+function orderTimeLabel(value?: string | null, clock?: string | null) {
+  const label = chartEventTime(value, clock, 'Case start');
+  return ['Time unavailable', 'Not recorded', 'Chart history'].includes(label) ? null : label;
+}
+
+function orderTiming(order: MedicalOrder, assignmentId?: string | null, clock?: string | null) {
+  const current = Boolean(assignmentId && order.assignmentId === assignmentId);
+  if (order.category === 'Imaging') {
+    if (!current && order.status !== 'Pending' && order.status !== 'Completed') return null;
+    return <div>{imagingDisplayTime(current, order.status === 'Completed')}</div>;
+  }
+  const placed = current ? 'Current' : orderTimeLabel(order.orderTime, clock);
+  const scheduled = orderTimeLabel(order.scheduledTime, clock);
+  return <>
+    {placed && <div>Ordered: {placed}</div>}
+    {scheduled && <div>Scheduled: {scheduled}</div>}
+  </>;
+}
+
 interface OrdersManagementProps {
   attemptStartedAt?: string;
   patient: Patient;
@@ -928,7 +947,7 @@ export function OrdersManagement({
                   {order.frequency && <div>Frequency: {order.frequency}</div>}
                   {order.route && <div>Route: {order.route}</div>}
                   {order.instructions && <div className="whitespace-pre-wrap">Notes: {order.instructions}</div>}
-                  {order.category === 'Imaging' && <div>{imagingDisplayTime(Boolean(assignmentId && order.assignmentId === assignmentId), order.status === 'Completed')}</div>}
+                  {order.category === 'Imaging' && orderTiming(order,assignmentId,studentCaseClock)}
                 </div>
               </TableCell>
               <TableCell data-label="Priority">
@@ -1082,8 +1101,7 @@ export function OrdersManagement({
                           {order.frequency && <div>Frequency: {order.frequency}</div>}
                           {order.route && <div>Route: {order.route}</div>}
                           {order.instructions && <div className="whitespace-pre-wrap">Notes: {order.instructions}</div>}
-                          <div>{order.category !== 'Imaging' && 'Ordered: '}{order.category === 'Imaging' ? imagingDisplayTime(Boolean(assignmentId && order.assignmentId === assignmentId), order.status === 'Completed') : chartEventTime(order.orderTime, studentCaseClock)}</div>
-                          {order.scheduledTime && order.category !== 'Imaging' && <div>Scheduled: {chartEventTime(order.scheduledTime, studentCaseClock)}</div>}
+                          {orderTiming(order, assignmentId, studentCaseClock)}
                           {(canRetryLabGeneration(order, Date.now()) || labLookupFailedOrderIds.has(order.id) || labStatusUnconfirmedOrderIds.has(order.id)) && canWriteOrder(order) && (
                             <div className="flex flex-wrap items-center gap-2 text-red-600" title={order.labGenerationError ?? undefined}>
                               <span>{labStatusUnconfirmedOrderIds.has(order.id)

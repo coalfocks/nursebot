@@ -1,7 +1,7 @@
 import { expect,it } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { StudySnapshot } from './StudySnapshot';
-import { openingSnapshot, snapshotForReport } from '../lib/studySnapshot';
+import { displayedImagingReport, openingSnapshot, snapshotForReport } from '../lib/studySnapshot';
 import type { ImagingStudy } from '../lib/types';
 
 const report="No infiltrate or pulmonary edema.";
@@ -24,4 +24,12 @@ it('opens a captioned image and closes it without disclosing the impression',()=
   expect(dialog.textContent).not.toMatch(/infiltrate|edema|patient|MRN|2026/);
   fireEvent.click(screen.getByRole('button',{name:'Close snapshot'}));
   expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('leaves unrelated films and new learner reports alone even if their modality matches',()=>{
+  const report='Exam: Chest X-ray, portable.\nIndication: Fever.\nFindings: Normal.';
+  const study={roomId:49,status:'Completed',report} as ImagingStudy;
+  expect(displayedImagingReport(49,study,15)).toBe(report);
+  expect(displayedImagingReport(49,{...study,assignmentId:'test'},15)).toBe(report);
+  expect(displayedImagingReport(49,study)).toBe(report);
 });

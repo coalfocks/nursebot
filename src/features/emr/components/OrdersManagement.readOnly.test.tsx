@@ -256,3 +256,15 @@ it('labels imaging orders as current, prior completed or pending without dates',
   expect(screen.getAllByText('Current')).toHaveLength(2);
   expect(writeCount()).toBe(0);
 });
+
+it('does not manufacture a clock for an undated order or an active imaging result',async()=>{
+  const {container}=await renderOrders({profile:roles.adminOther,assignmentId:ATTEMPT,attempt:'active'},[
+    order({id:'prior-med',orderName:'Earlier medication',assignmentId:null,orderTime:'invalid',scheduledTime:'invalid'}),
+    order({id:'current-med',orderName:'Current medication',orderTime:'invalid'}),
+    order({id:'prior-film',category:'Imaging',orderName:'Earlier film',assignmentId:null,status:'Active',orderTime:'invalid'}),
+  ]);
+  expect(container.textContent).not.toMatch(/Time unavailable|Invalid Date|Scheduled:/);
+  expect(screen.queryByText("Pending")).toBeNull();
+  expect(container.textContent).toContain('Ordered: Current');
+  expect(writeCount()).toBe(0);
+});

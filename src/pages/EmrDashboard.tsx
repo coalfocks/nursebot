@@ -824,6 +824,7 @@ export default function EmrDashboard() {
       if (!scope || !matches) {
         setNoteClock(undefined);
         setAssignmentStatus(null);
+        setAssignmentCaseVersion(null);
         setAssignmentStatusKey(assignmentKey);
       } else {
         setNoteClock(scope.attemptStartedAt);
@@ -1977,7 +1978,16 @@ export default function EmrDashboard() {
             </TabsContent>
 
             <TabsContent value="mar">
-              {profile?.role === 'school_admin' && !effectiveAssignmentId ? <SchoolTeachingMar patient={selectedPatient} /> : <MedicationAdministrationRecord
+              {attemptCheckEnabled && assignmentStatusKey !== effectiveAssignmentId ? (
+                offline || attemptCheck === 'failed' || attemptCheck === 'stale' ? (
+                  <div role="alert" className="p-4 text-sm">
+                    Medication history could not be verified.
+                    <button type="button" className="ml-2 underline" disabled={offline} onClick={recheckAttempt}>
+                      {offline ? 'Reconnect to retry' : 'Retry check'}
+                    </button>
+                  </div>
+                ) : <div role="status" className="p-4 text-sm">Loading medication history…</div>
+              ) : profile?.role === 'school_admin' && !effectiveAssignmentId ? <SchoolTeachingMar patient={selectedPatient} /> : <MedicationAdministrationRecord
                 patient={selectedPatient}
                 assignmentId={effectiveAssignmentId}
                 caseVersion={assignmentCaseVersion}

@@ -125,15 +125,19 @@ const frames: Record<string, [string, string]> = {
   ]
 };
 
-export function snapshotForReport(room?:number|null,report?:string|null) {
-  if (!room || !report) return null;
+function reportKey(room:number,report:string) {
   const normalized=report.toLowerCase().replace(/\s+/g,'');
   let a=0,b=1;
   for (const ch of normalized) {
     a=(Math.imul(a,31)+ch.charCodeAt(0))>>>0;
     b=(Math.imul(b,131)+ch.charCodeAt(0))>>>0;
   }
-  const frame=frames[[room,normalized.length,a.toString(36),b.toString(36)].join('-')];
+  return [room,normalized.length,a.toString(36),b.toString(36)].join('-');
+}
+
+export function snapshotForReport(room?:number|null,report?:string|null) {
+  if (!room || !report) return null;
+  const frame=frames[reportKey(room,report)];
   return frame ? {url:'/teaching-scans/'+frame[0]+'.jpg',caption:frame[1]} : null;
 }
 
@@ -141,4 +145,15 @@ export function openingSnapshot(room:number|null|undefined,study:ImagingStudy,mi
   if (!minutes || study.assignmentId || study.overrideScope==='assignment' || study.images?.length ||
       study.status?.toLowerCase()!=='completed' || (study.roomId && study.roomId!==room)) return null;
   return snapshotForReport(room,study.report);
+}
+
+// A published timing revision opts the original authored film into this display
+// correction. An attempt started earlier receives no offset. Keep the original
+// read intact for revision matching, instructor edits and old attempts.
+export function displayedImagingReport(room:number|null|undefined,study:ImagingStudy,minutes?:number) {
+  const original=study.report;
+  if (!original || room!==49 || !minutes || study.assignmentId || study.overrideScope==='assignment'
+      || (study.roomId!=null && study.roomId!==room) || study.status?.toLowerCase()!=='completed'
+      || reportKey(room,original)!=='49-569-zlsa4w-3u4ax3') return original;
+  return original.replace(/^Indication:[^\r\n]*/im,'Indication: Shortness of breath and bilateral leg swelling.');
 }
