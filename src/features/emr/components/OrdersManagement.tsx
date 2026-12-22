@@ -1,3 +1,4 @@
+import { imagingOrderMatchesStudy, isChestFilm } from '../lib/imagingOrderMatch';
 import { PostpartumStop } from './OpeningChartHistory';
 import { inductionOrder } from '../lib/openingHistory';
 import { imagingDisplayTime } from '../lib/imagingDisplayTime';
@@ -256,6 +257,24 @@ export function OrdersManagement({
     effectiveAssignmentId: string | null,
     token: OrderWriteToken,
   ) => {
+    // Use the authored film revealed by this saved order; never create a
+    // second pending/generated study for the same Room 404 chest request.
+    if (contextualRoomId === 59 && effectiveAssignmentId) {
+      let studies: ImagingStudy[];
+      try {
+        studies = await emrApi.listImagingStudies(patient.id, effectiveAssignmentId, contextualRoomId);
+      } catch {
+        if (writeGate.isCurrent(token)) setOrderSaveError('Order saved. Imaging could not be verified; reopen Imaging to check the saved film.');
+        return;
+      }
+      if (!writeGate.isCurrent(token)) return;
+      if (studies.some(study => !study.assignmentId && study.status === 'Completed' && study.report
+        && isChestFilm(study.orderName ?? study.studyType)
+        && imagingOrderMatchesStudy(order.orderName, study.orderName ?? study.studyType, order.instructions ?? ''))) {
+        onImagingStudyUpdated?.();
+        return;
+      }
+    }
     const { studyType, contrast } = deriveImagingDetails(order.orderName);
     const now = order.orderTime || new Date().toISOString();
     const overrideScope = forceBaseline
