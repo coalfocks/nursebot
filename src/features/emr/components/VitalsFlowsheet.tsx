@@ -1,3 +1,6 @@
+import { dayOneView } from '../lib/dayOne';
+import { reachedRows, type StageFeed } from '../lib/stageVitals';
+import { StageVitalSchedule } from './StageVitalSchedule';
 import { routineHistory, collectionLabel, collectionTimeline, nextOpenOffset, priorCollectionTime, type VitalSchedule } from '../lib/vitalSchedule';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from './ui/Button';
@@ -25,6 +28,7 @@ import {
 import { VitalSaveUnconfirmedNotice, type UnconfirmedSaveState } from './VitalSaveUnconfirmedNotice';
 
 interface VitalsFlowsheetProps {
+  stageFeed?: StageFeed;
   patient: Patient;
   assignmentId?: string;
   /** Super Admin authoring view (no learner attempt) for a concrete room. */
@@ -88,7 +92,26 @@ const cellDraftText = (observation: FlowsheetObservation, key: FlowsheetRowKey):
   return text ?? '';
 };
 
-export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, schedule, onSaved }: VitalsFlowsheetProps) {
+function DayOneDisplay({ patientId }: { patientId:string }) {
+  const [state,setState] = useState<'loading'|'ready'|'saved'|'error'>('loading');
+  const check = useCallback(async (enable=false) => {
+    setState('loading');
+    try {
+      if (enable) await emrApi.dayOneDisplay(patientId,true);
+      const saved = await emrApi.dayOneDisplay(patientId);
+      setState(saved ? 'saved' : enable ? 'error' : 'ready');
+    } catch { setState('error'); }
+  },[patientId]);
+  useEffect(()=>{ void check(); },[check]);
+  return <div className="rounded bg-teal-50 p-3 text-sm">
+    <p>Day 1 · Keep intake, 4 hours earlier, 30 minutes earlier and the latest reading for future attempts. All originals remain in this editor.</p>
+    {state === 'saved' ? <p role="status">Short view verified for future attempts.</p> :
+      <button type="button" className="font-medium text-teal-900 underline" disabled={state==='loading'}
+        onClick={()=>void check(state==='ready')}>{state==='loading' ? 'Checking…' : state==='error' ? 'Recheck day-one view' : 'Use short day-one view'}</button>}
+  </div>;
+}
+
+export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, schedule, onSaved, stageFeed }: VitalsFlowsheetProps) {
   const roomId = typeof patient.roomId === 'number' ? patient.roomId : null;
   const editable = canEdit && roomId !== null && !assignmentId;
   // Chart isolation key: account + patient + room (stage) + attempt.
@@ -113,7 +136,9 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
   const addDraft = addState?.key === key ? addState : null;
   const readback = readbackState?.key === key ? readbackState : null;
   const grid = useRef<HTMLDivElement>(null);
-  const observations = data?.key === key ? data.rows : [];
+  const opening = data?.key === key ? data.rows : [];
+  const reached = reachedRows(stageFeed, selectLatestFlowsheetVitals(opening, assignmentId), assignmentId);
+  const observations = reached.length ? [...opening, ...reached] : opening;
   useEffect(() => {
     if (grid.current) grid.current.scrollLeft = grid.current.scrollWidth;
   }, [key, observations.length]);
@@ -289,7 +314,8 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
   };
 
   const stage = /^L&D\s*0?5\s*[ABC]$/i.test(patient.room?.trim() ?? '');
-  const allowRoutine = editable && !stage && !/^(ED|L&D)/i.test(patient.room ?? '') &&
+  const shortDay = editable && patient.room === '402' && dayOneView(observations,roomId) !== observations;
+  const allowRoutine = editable && !shortDay && !stage && !/^(ED|L&D)/i.test(patient.room ?? '') &&
     schedule && !schedule.extra && (schedule.label === 'q4h' || schedule.label === 'No fixed interval documented');
   const proposal = allowRoutine ? routineHistory(observations) : [];
   const applyTiming = async () => {
@@ -320,7 +346,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
     }
   };
 
-  const openAdd = (later = false) => {
+  const openAdd = () => {
     if (!editable || inFlightKey.current || hasUnconfirmed || timingState === 'preview') return;
     setReadback(null);
     setTiming(undefined);
@@ -330,7 +356,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
     const anchor = latest ? Date.parse(latest.timestamp) : Number.isFinite(admission) ? admission : Date.now();
     const collectedAt = !latest ? '0' : schedule?.hours
       ? nextOpenOffset(schedule.hours, anchor, observations.map(item => item.timestamp)) : '';
-    setAddDraft({ key, anchor, origin, later, unit: later ? 'minutes' : 'hours', collectedAt: later ? '' : collectedAt, values: {}, saving: false });
+    setAddDraft({ key, anchor, origin, later:false, unit:'hours', collectedAt, values: {}, saving: false });
   };
 
   const saveAdd = async () => {
@@ -447,15 +473,15 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
             <Button size="sm" variant="outline" onClick={() => { setReadback(null); setTiming({ key, state: 'preview' }); }}
               disabled={timingState === 'saving'}>Review q4h timing</Button>
           )}
-          {stage && latest && <Button size="sm" variant="outline" disabled={!!addDraft || !!edit || status.status !== 'ready'}
-            onClick={() => openAdd(true)}>Next check · {patient.room}</Button>}
           <Button size="sm" onClick={() => openAdd()} disabled={timingState === 'preview' || timingState === 'saving' || !!addDraft || status.status !== 'ready' || hasUnconfirmed} data-testid="flowsheet-add-observation">
             + Add observation
           </Button>
           </div>
         )}
       </div>
-      {editable && stage && <p className="text-xs text-slate-600">Editing {patient.room} only. Next check adds a later reading to this stage for future attempts. Enter the elapsed minutes and only the values measured.</p>}
+      {shortDay && <DayOneDisplay key={key} patientId={patient.id} />}
+      {editable && stage && roomId !== null &&
+        <StageVitalSchedule key={key} room={roomId} name={patient.room!} patient={patient.id} />}
       {timingState && timing?.message && <p className="text-sm" role={timingState === 'error' ? 'alert' : 'status'}>{timing.message}</p>}
       {(timingState === 'preview' || timingState === 'saving') && !!proposal.length && (
         <div role="dialog" aria-label="Review routine timing" className="space-y-2 rounded border border-teal-400 bg-teal-50 p-3 text-sm">

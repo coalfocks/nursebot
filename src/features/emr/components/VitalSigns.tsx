@@ -1,3 +1,5 @@
+import { reachedRows, type StageFeed } from '../lib/stageVitals';
+import { EarlierChecks } from './StageVitalSchedule';
 import { oxygenAtCollection, trendSeries, collectionTimeline, stageMonitoring, vitalSchedule, type VitalSchedule } from '../lib/vitalSchedule';
 import { useEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
@@ -51,13 +53,16 @@ import {
 } from '../lib/vitalEdit';
 
 interface VitalSignsProps {
+  stageFeed?: StageFeed;
   attemptStartedAt?: string;
   patient: Patient;
   assignmentId?: string;
 }
 
-export function VitalSignsComponent({ patient, assignmentId, attemptStartedAt }: VitalSignsProps) {
-  const [vitals, setVitals] = useState<VitalSigns[]>([]);
+export function VitalSignsComponent({ patient, assignmentId, attemptStartedAt, stageFeed }: VitalSignsProps) {
+  const [opening, setVitals] = useState<VitalSigns[]>([]);
+  const scheduled = reachedRows(stageFeed, selectLatestVitals(opening, assignmentId), assignmentId);
+  const vitals = scheduled.length ? [...scheduled.reverse(), ...opening] : opening;
   const [isLoadingVitals, setIsLoadingVitals] = useState(true);
   // The list read failed (distinct from a confirmed read with no rows): show an error + Retry, never "No data".
   const [vitalsLoadFailed, setVitalsLoadFailed] = useState(false);
@@ -745,7 +750,9 @@ export function VitalSignsComponent({ patient, assignmentId, attemptStartedAt }:
 
       {editNotice && <p className="text-sm text-green-700">{editNotice}</p>}
 
-      <Tabs defaultValue="flowsheet" className="w-full">
+      {stageFeed?.failed && <p role="alert" className="text-sm text-amber-900">Live checks unavailable. Showing opening observations. Retrying automatically.</p>}
+      <EarlierChecks feed={stageFeed} />
+      <Tabs defaultValue="flowsheet"  className="w-full">
         <TabsList className="h-auto max-w-full flex-wrap justify-start bg-teal-50">
           <TabsTrigger value="flowsheet">Flowsheet View</TabsTrigger>
           <TabsTrigger value="table">Data Table</TabsTrigger>
@@ -975,7 +982,7 @@ export function VitalSignsComponent({ patient, assignmentId, attemptStartedAt }:
         <TabsContent value="flowsheet" className="mt-3">
           <Card className="min-w-0 rounded-md py-0">
             <CardContent className="p-3">
-              <VitalsFlowsheet
+              <VitalsFlowsheet stageFeed={stageFeed}
                 patient={patient}
                 assignmentId={assignmentId}
                 schedule={schedule}
