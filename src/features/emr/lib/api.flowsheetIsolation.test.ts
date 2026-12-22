@@ -180,3 +180,43 @@ describe('day-one display, room 402', () => {
     expect(await emrApi.listFlowsheetVitals('p',undefined,57)).toHaveLength(13);
   });
 });
+
+describe('prospective admission history', () => {
+  const end = Date.parse('2025-04-02T00:00:00Z');
+  const points = new Map([
+    [0,[1755,100,100,67,20,95]], [32,[960,88,109,72,17,98]],
+    [40,[720,83,110,75,16,99]], [48,[480,90,115,79,19,97]],
+    [55,[240,90,115,79,19,97]], [58,[60,95,118,82,22,95]], [59,[0,128,108,76,20,95]],
+  ]);
+  const original = Array.from({length:60},(_,i)=>{
+    const [m,hr,sys,dia,rr,sat] = points.get(i) ?? [i<32 ? 1755-24*i : i<48 ? (64-i)*30 : i<55 ? 480-32*(i-48) : (59-i)*60, 92,113,79,17,96];
+    return { id:'import-'+i, patient_id:'p', room_id:34, override_scope:'room',
+      heart_rate:hr, blood_pressure_systolic:sys, blood_pressure_diastolic:dia,
+      temperature:i===0 ? 99.7 : 100.3, respiratory_rate:rr, oxygen_saturation:sat,
+      timestamp:new Date(end-60000*m).toISOString() };
+  });
+  const start = { data:{case_started_at:'2026-12-21T11:00:00Z'}, error:null };
+  it.each([true,false,null])('shortens only an explicitly verified import (%s)', async enabled=>{
+    const rows = structuredClone(original);
+    setup({start,rows});
+    rpc.mockImplementation((name:string) => name==='emr_admission_display_enabled'
+      ? thenable({data:enabled,error:enabled===null ? {code:'timeout'} : null})
+      : thenable({data:rows,error:null}));
+    const view = await emrApi.listFlowsheetVitals('p','att',34);
+    expect(rpc).toHaveBeenCalledWith('emr_admission_display_enabled',
+      {p_patient:'p',p_assignment:'att',p_sources:original.map(r=>r.id)});
+    expect(view).toHaveLength(enabled ? 7 : 60);
+    if (enabled) {
+      expect(view.map(r=>(end-Date.parse(r.timestamp))/60000)).toEqual([1200,960,720,480,240,30,0]);
+      expect(view[0]).toMatchObject({heartRate:100,temperature:99.7});
+      expect(view.at(-1)).toMatchObject({heartRate:128,temperature:100.3});
+    }
+    expect(await emrApi.listFlowsheetVitals('p',undefined,34)).toHaveLength(60);
+    expect(rows).toEqual(original);
+    rows[40].heart_rate=147;
+    expect(await emrApi.listFlowsheetVitals('p','att',34)).toHaveLength(60);
+    rows[40].heart_rate=83;
+    rows.splice(15,1);
+    expect(await emrApi.listFlowsheetVitals('p','att',34)).toHaveLength(59);
+  });
+});

@@ -1,3 +1,4 @@
+import { admissionSeries } from '../lib/admissionSeries';
 import { dayOneView } from '../lib/dayOne';
 import { reachedRows, type StageFeed } from '../lib/stageVitals';
 import { StageVitalSchedule } from './StageVitalSchedule';
@@ -92,22 +93,26 @@ const cellDraftText = (observation: FlowsheetObservation, key: FlowsheetRowKey):
   return text ?? '';
 };
 
-function DayOneDisplay({ patientId }: { patientId:string }) {
+function DayOneDisplay({ patientId, sourceKey }: { patientId:string; sourceKey?:string }) {
   const [state,setState] = useState<'loading'|'ready'|'saved'|'error'>('loading');
   const check = useCallback(async (enable=false) => {
     setState('loading');
     try {
-      if (enable) await emrApi.dayOneDisplay(patientId,true);
-      const saved = await emrApi.dayOneDisplay(patientId);
+      const verify = (activate = false) => sourceKey
+        ? emrApi.admissionDisplay(patientId, sourceKey.split(','), activate)
+        : activate ? emrApi.dayOneDisplay(patientId, true) : emrApi.dayOneDisplay(patientId);
+      if (enable) await verify(true);
+      const saved = await verify();
       setState(saved ? 'saved' : enable ? 'error' : 'ready');
     } catch { setState('error'); }
-  },[patientId]);
+  },[patientId,sourceKey]);
   useEffect(()=>{ void check(); },[check]);
   return <div className="rounded bg-teal-50 p-3 text-sm">
-    <p>Day 1 · Keep intake, 4 hours earlier, 30 minutes earlier and the latest reading for future attempts. All originals remain in this editor.</p>
+    {sourceKey ? <p>Room 401 · Show admission at 20 hours, then 16, 12, 8 and 4 hours prior, a 30-minute recheck and the event. All 60 original readings stay in this editor.</p>
+      : <p>Day 1 · Keep intake, 4 hours earlier, 30 minutes earlier and the latest reading for future attempts. All originals remain in this editor.</p>}
     {state === 'saved' ? <p role="status">Short view verified for future attempts.</p> :
       <button type="button" className="font-medium text-teal-900 underline" disabled={state==='loading'}
-        onClick={()=>void check(state==='ready')}>{state==='loading' ? 'Checking…' : state==='error' ? 'Recheck day-one view' : 'Use short day-one view'}</button>}
+        onClick={()=>void check(state==='ready')}>{state==='loading' ? 'Checking…' : state==='error' ? 'Recheck day-one view' : sourceKey ? 'Use admission series' : 'Use short day-one view'}</button>}
   </div>;
 }
 
@@ -315,7 +320,9 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
 
   const stage = /^L&D\s*0?5\s*[ABC]$/i.test(patient.room?.trim() ?? '');
   const shortDay = editable && patient.room === '402' && dayOneView(observations,roomId) !== observations;
-  const allowRoutine = editable && !shortDay && !stage && !/^(ED|L&D)/i.test(patient.room ?? '') &&
+  const admissionKey = editable && patient.room === '401' && admissionSeries(observations, roomId) !== observations
+    ? observations.map(r => r.id).join(',') : undefined;
+  const allowRoutine = editable && patient.room !== '401' && !shortDay && !stage && !/^(ED|L&D)/i.test(patient.room ?? '') &&
     schedule && !schedule.extra && (schedule.label === 'q4h' || schedule.label === 'No fixed interval documented');
   const proposal = allowRoutine ? routineHistory(observations) : [];
   const applyTiming = async () => {
@@ -479,6 +486,7 @@ export function VitalsFlowsheet({ patient, assignmentId, canEdit, accountId, sch
           </div>
         )}
       </div>
+      {admissionKey && <DayOneDisplay key={key + admissionKey} patientId={patient.id} sourceKey={admissionKey} />}
       {shortDay && <DayOneDisplay key={key} patientId={patient.id} />}
       {editable && stage && roomId !== null &&
         <StageVitalSchedule key={key} room={roomId} name={patient.room!} patient={patient.id} />}
