@@ -26,10 +26,11 @@ export function EarlierChecks({ feed }: { feed?: StageFeed }) {
 
 export function StageVitalSchedule({ room, name, patient }: { room:number; name:string; patient:string }) {
   const [open,setOpen] = useState(false);
+  const [mounted,setMounted] = useState(false);
   return <div className="rounded border border-teal-200 bg-teal-50 p-3">
     <button type="button" className="text-sm font-semibold text-teal-950" aria-expanded={open}
-      onClick={()=>setOpen(!open)}>{open ? '−' : '+'} Schedule automatic checks · {name}</button>
-    {open && <PlanEditor room={room} patient={patient} />}
+      onClick={()=>{setMounted(true); setOpen(!open);}}>{open ? '−' : '+'} Schedule automatic checks · {name}</button>
+    {mounted && <div hidden={!open}><PlanEditor room={room} patient={patient} /></div>}
   </div>;
 }
 
@@ -39,13 +40,16 @@ function PlanEditor({ room, patient }: { room:number; patient:string }) {
   const [message,setMessage] = useState('');
   const [busy,setBusy] = useState(false);
   const lock = useRef(false);
+  const [retry,setRetry] = useState(0);
   useEffect(()=>{
     let current = true;
     stagePlan(room,patient).then(p=>{ if(current){ setPlan(p); setDraft(p.readings); } })
-      .catch(()=>{ if(current) setMessage('Schedule unavailable. Close and reopen to retry.'); });
+      .catch(()=>{ if(current) setMessage('Schedule unavailable.'); });
     return ()=>{ current=false; };
-  },[room,patient]);
-  if (!plan) return <p role="status">{message || 'Loading schedule…'}</p>;
+  },[room,patient,retry]);
+  if (!plan) return <p role="status">{message || 'Loading schedule…'}
+    {message && <button type="button" className={button} onClick={()=>{ setMessage(''); setRetry(v=>v+1); }}>Retry</button>}
+  </p>;
   const change = (rows: Partial<Check>[]) => { setDraft(rows); setMessage(''); };
   const save = async () => {
     if (lock.current) return;
@@ -64,14 +68,14 @@ function PlanEditor({ room, patient }: { room:number; patient:string }) {
       if (fresh.revision !== saved.revision || fresh.revision !== plan.revision + 1 ||
           fresh.readings.length !== sorted.length || fresh.readings.some((r,i)=>
             [...fields.map(([k])=>k),'device' as const].some(k=>r[k] !== sorted[i][k]))) {
-        throw new Error('Schedule changed. Close and reopen to verify.');
+        throw new Error('Schedule changed. Refresh the chart to verify.');
       }
       setPlan(fresh); setDraft(fresh.readings); setMessage('Verified for future attempts.');
     } catch (e) { setMessage(e instanceof Error ? e.message : 'Reopen to check the schedule.'); }
     finally { lock.current=false; setBusy(false); }
   };
   return <fieldset disabled={busy} className="mt-2 min-w-0 space-y-3 text-sm">
-    <p>Enter minutes from the start of this stage. Readings appear automatically. Only reached checks follow the learner into the next stage. Pain, device and flow are optional.</p>
+    <p>Use Add observation for opening history. Enter minutes from the start of this stage for new checks. Readings appear automatically. Assign A, B and C together to carry opening vitals and reached checks into the next stage. Pain, device and flow are optional.</p>
     {draft.map((row,i)=><div className="grid grid-cols-3 items-end gap-2 rounded bg-white p-2 md:grid-cols-6" key={i}>
       {fields.map(([key,label,min,max])=><label key={key} className="text-xs">{label}
         <input type="number" min={min} max={max} step={key==='minute' ? 1 : 'any'} className={input} value={row[key] ?? ''}

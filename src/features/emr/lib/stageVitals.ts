@@ -17,7 +17,7 @@ async function query<T>(name: string, args: Record<string, unknown>): Promise<T>
   const invoke = supabase.rpc as unknown as (name: string, args: Record<string,unknown>) =>
     PromiseLike<{ data: T | null; error: { code?: string } | null }>;
   const { data, error } = await invoke.call(supabase, name, args);
-  if (error || !data) throw new Error(error?.code === 'PT409' ? 'Schedule changed. Reopen to review.' : 'Could not verify the schedule. Reopen to check before retrying.');
+  if (error || !data) throw new Error(error?.code === 'PT409' ? 'Schedule changed. Refresh the chart to review.' : 'Could not verify the schedule. Refresh the chart before retrying.');
   return data;
 }
 

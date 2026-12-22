@@ -51,3 +51,16 @@ it('requires complete rows and verifies a fresh read of the exact revision', asy
   expect(rpc).toHaveBeenNthCalledWith(2,'ld05_vital_plan',{p_room:39,p_patient:'p',p_revision:1,p_readings:[r]});
   expect(rpc).toHaveBeenCalledTimes(3);
 });
+
+it('keeps the unsaved minute when the author collapses and reopens the editor', async () => {
+  rpc.mockResolvedValue({data:{revision:0,readings:[]}});
+  render(<StageVitalSchedule room={39} name="L&D 05 A" patient="p"/>);
+  const toggle=screen.getByText(/Schedule automatic/);
+  fireEvent.click(toggle);
+  fireEvent.click(await screen.findByText('Add timed check'));
+  fireEvent.change(screen.getByLabelText('Case minute'),{target:{value:'8'}});
+  fireEvent.click(toggle);
+  fireEvent.click(toggle);
+  expect(screen.getByLabelText('Case minute')).toHaveValue(8);
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
