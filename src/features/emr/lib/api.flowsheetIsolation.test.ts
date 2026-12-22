@@ -152,3 +152,31 @@ describe('weight when loading the vitals for a staged assignment', () => {
   });
 });
 
+
+describe('day-one display, room 402', () => {
+  // The real mixed-unit import includes a sub-minute offset invisible in the time labels.
+  const offsets = [64000,360,300,255,240,210,180,150,144,120,90,30,0];
+  const rows = offsets.map((minutes,i) => ({
+    id:'check-'+i, patient_id:'p', room_id:57, override_scope:'room',
+    timestamp:new Date(1700000000000-minutes*60000-(i===8 ? 34703 : 0)).toISOString(),
+    temperature:i===0 ? 99 : i===8 ? 98.6 : i===12 ? 102 : 37,
+    heart_rate:i===0 ? 120 : i===12 ? 138 : 108,
+    blood_pressure_systolic:i===0 || i===12 ? 95 : 94,
+    blood_pressure_diastolic:i===0 || i===12 ? 60 : 58,
+    oxygen_saturation:i===0 || i===12 ? 98 : 99,
+    respiratory_rate:i===0 ? 22 : 24,
+    pain:[5,0,1,2,1,5,4,3,1,2,2,1,1][i],
+  }));
+  const start = { data:{case_started_at:'2026-12-22T12:00:00Z'}, error:null };
+  it.each([true,false,null])('respects the server decision %s without changing the original list', async enabled=>{
+    setup({start,rows});
+    rpc.mockImplementation((name:string) => name==='emr_day_one_display_enabled'
+      ? thenable({data:enabled,error:enabled==null ? {code:'timeout'} : null})
+      : thenable({data:rows,error:null}));
+    const attempt = await emrApi.listFlowsheetVitals('p','current',57);
+    expect(rpc).toHaveBeenCalledWith('emr_day_one_display_enabled',{p_patient:'p',p_assignment:'current'});
+    expect(attempt.map(r=>r.id)).toEqual((enabled ? [0,4,11,12] : offsets.map((_,i)=>i)).map(i=>'check-'+i));
+    expect(attempt.at(-1)).toMatchObject({heartRate:138,temperature:102});
+    expect(await emrApi.listFlowsheetVitals('p',undefined,57)).toHaveLength(13);
+  });
+});
