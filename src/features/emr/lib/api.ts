@@ -1,3 +1,4 @@
+import { admissionSeries } from './admissionSeries';
 import { dayOneView } from './dayOne';
 import { atCaseStart, currentCoursePatient, readProfile } from '../../../lib/coursePatient';
 import { projectOpeningLabHistory, readOpeningLabHistory, type OpeningLabSet } from './openingLabHistory';
@@ -1654,12 +1655,28 @@ export const emrApi = {
     const predecessors = rows.filter((row) => !scopedIds.has(row.id));
     const resolved = resolveFlowsheetVitals([...scoped, ...predecessors], { roomId: roomId ?? null, assignmentId, attemptStartedAt });
     const heads = resolved.filter((row) => scopedIds.has(row.id));
+    if (roomId === 34 && assignmentId && attemptStartedAt) {
+      const series = admissionSeries(heads, roomId);
+      if (series === heads) return heads;
+      const { data, error: lookupError } = await flowsheetRpc('emr_admission_display_enabled', {
+        p_patient: patientId, p_assignment: assignmentId, p_sources: heads.map(row => row.id),
+      }, signal);
+      return !lookupError && data === true ? series : heads;
+    }
     if (roomId !== 57 || !assignmentId) return heads;
     const compact = dayOneView(heads, roomId);
     if (compact === heads) return heads;
     const { data: enabled, error: unavailable } = await flowsheetRpc('emr_day_one_display_enabled',
       { p_patient: patientId, p_assignment: assignmentId }, signal);
     return !unavailable && enabled === true ? compact : heads;
+  },
+
+  async admissionDisplay(patientId: string, sourceIds: string[], enable = false) {
+    const { data, error } = await flowsheetRpc('emr_admission_display_enabled', {
+      p_patient: patientId, p_sources: sourceIds, p_enable: enable,
+    });
+    if (error || typeof data !== 'boolean') throw new Error('Admission series could not be verified.');
+    return data;
   },
 
   async dayOneDisplay(patientId: string, enable = false) {
