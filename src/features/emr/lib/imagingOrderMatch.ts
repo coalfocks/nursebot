@@ -10,8 +10,10 @@ export function imagingOrderMatchesStudy(orderName: string, studyName: string, i
   if (!order || !study) return false;
   if (isChestFilm(study)) {
     const chestTitle = /\b(chest|cxr)\b/i.test(order);
+    // Only match the requested site. The indication may mention an unrelated chest finding.
+    const requestedChest = /^[\s:,-]*(?:(?:stat|routine|timed|urgent|location|site|please|obtain|a|an|get|order|perform|repeat|bedside|portable|ap|pa|and|lateral|single|one|two|1|2|views?|x[ -]?ray|xr|radiograph|of|the|now)[\s:,-]+)*(?:chest|cxr)\b/i;
     const genericTitle = /^(?:(?:stat|routine|timed|portable|ap) )*(?:x[ -]?ray|radiograph)$/i.test(order);
-    return (chestTitle || (genericTitle && /\b(chest|cxr)\b/i.test(instructions)))
+    return (chestTitle || (genericTitle && requestedChest.test(instructions)))
       && /\b(x[ -]?ray|radiograph|cxr|chest)\b/i.test(order)
       && !/\b(ct|mri|ultrasound)\b/i.test(order);
   }

@@ -112,7 +112,7 @@ begin
           case when s.name ~ '\m(chest|cxr)\M' and s.name !~ '\m(ct|mri|ultrasound)\M' then
             (o.name ~ '\m(chest|cxr)\M' or
               (o.name ~ '^(?:(?:stat|routine|timed|portable|ap) )*(?:x[ -]?ray|radiograph)$'
-                and lower(o.instructions) ~ '\m(chest|cxr)\M'))
+                and lower(o.instructions) ~ '^[\s:,-]*(?:(?:stat|routine|timed|urgent|location|site|please|obtain|a|an|get|order|perform|repeat|bedside|portable|ap|pa|and|lateral|single|one|two|1|2|views?|x[ -]?ray|xr|radiograph|of|the|now)[\s:,-]+)*(?:chest|cxr)\M'))
             and o.name ~ '\m(x[ -]?ray|radiograph|cxr|chest)\M'
             and o.name !~ '\m(ct|mri|ultrasound)\M'
           else

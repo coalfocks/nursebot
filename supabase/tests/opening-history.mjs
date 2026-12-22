@@ -82,6 +82,19 @@ await pg.exec(`update medical_orders set instructions='Portable AP chest radiogr
 assert.equal((await call(58,id(12),null,null,p,[id(10)])).timing[id(10)],360);
 await pg.exec(`update medical_orders set order_name='Left femur X-ray' where category='Imaging'`);
 assert.deepEqual((await call(58,id(12),null,null,p,[id(10)])).timing,{});
+for (const [instructions, match] of [
+  ['Left wrist for pain after fall. No chest pain.', false],
+  ['Right ankle radiograph after fall. Chest exam normal.', false],
+  ['Wrist pain. CXR negative yesterday.', false],
+  ['No CXR indicated', false],
+  ['Location: chest', true],
+  ['Please obtain a CXR', true],
+  ['STAT portable AP chest', true],
+]) {
+  await pg.query("update medical_orders set order_name='X-ray',instructions=$1 where category='Imaging'", [instructions]);
+  const timing = (await call(58,id(12),null,null,p,[id(10)])).timing;
+  assert.deepEqual(timing, match ? { [id(10)]: 360 } : {}, instructions);
+}
 console.log('Chest anatomy direct-RPC gate passed');
 
 await pg.close();
