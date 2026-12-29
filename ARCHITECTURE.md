@@ -136,3 +136,9 @@ Confirmed missing snapshots retain their original warning. Order rows omit
 unverified timestamps and do not infer pending results from active imaging orders.
 Only the exact ED 24 opening film after timing publication uses the admission
 symptoms for its displayed indication. Older attempts and source reads stay intact.
+
+## Narrow grading configuration save (prospective; migration not deployed)
+- `save_room_grading_settings` is a Super Admin-only, security-invoker RPC. It locks the room, checks its expected `updated_at`, and modifies only `difficulty_level`, `emr_context.evaluation.leniencyMultiplier`, and `emr_context.evaluation.noteElements` (plus the revision timestamp). Other JSON/chart/prompt fields are preserved. Invalid/non-object JSON structures fail closed; legacy plain-text EMR content is retained as `context`.
+- RoomEditor exposes a dedicated grading save with no full-room validation or chart save. Difficulty and multiplier are independent; no case mapping or default wording is changed.
+- `generate-feedback` resolves the room through the existing immutable `scenario_baseline` captured at assignment creation. Later room edits cannot change that attempt's difficulty, note criteria, or multiplier. Only those grading settings are overlaid; other live case fields keep their existing evaluator behavior. Legacy assignments without snapshots retain their previous live-room fallback; no historical rows are backfilled or regraded.
+- Criteria use the existing `evaluation.noteElements` → `CaseEvaluationKey.note_elements` path. No evaluator or conversation prompt text changes. Existing multiplier math (including scaled numeric safety deductions and unchanged safety levels) remains unchanged.

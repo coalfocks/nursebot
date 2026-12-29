@@ -2311,6 +2311,11 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      save_room_grading_settings: {
+        Args: { p_room_id: number; p_difficulty: string | null; p_multiplier: number; p_note_elements: Json; p_expected_updated_at: string | null }
+        Returns: Database['public']['Tables']['rooms']['Row']
+      }
+
       get_completed_assignment_clinical_tags: { Args: { p_assignment_id: string }; Returns: string[] }
       save_room_clinical_tags: {
         Args: { p_room_id: number; p_labels: string[]; p_expected_labels: string[] }

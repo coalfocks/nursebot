@@ -135,6 +135,38 @@ export default function RoomEditor({ room, onSave, onCancel, onRoomPatch }: Room
   const [promptPreview, setPromptPreview] = useState<ConversationPromptKind | null>(null);
   const [timelineWarning, setTimelineWarning] = useState<string>('');
   const advancedSettingsVisible = false;
+  const [gradingStatus, setGradingStatus] = useState('');
+  const [gradingSaving, setGradingSaving] = useState(false);
+  const [gradingRevision, setGradingRevision] = useState(room?.updated_at ?? null);
+  useEffect(() => { setGradingRevision(room?.updated_at ?? null); }, [room?.updated_at]);
+  const savedEvaluation = parseRoomEmrContext(room?.emr_context).evaluation as Record<string, unknown> | undefined;
+  const [noteCriteria, setNoteCriteria] = useState(
+    Array.isArray(savedEvaluation?.noteElements) ? savedEvaluation.noteElements.filter((v): v is string => typeof v === 'string').join('\n') : '',
+  );
+  const saveGradingSettings = async () => {
+    if (!room || !isSuperAdmin(profile)) return;
+    setGradingSaving(true);
+    setGradingStatus('');
+    try {
+      const multiplier = Number(evaluationLeniencyMultiplier);
+      if (!evaluationLeniencyMultiplier.trim() || !Number.isFinite(multiplier) || multiplier < 0.75 || multiplier > 1.5) {
+        throw new Error('Multiplier must be between 0.75 and 1.5.');
+      }
+      const { data, error: saveError } = await supabase.rpc('save_room_grading_settings', {
+        p_room_id: room.id, p_difficulty: difficultyLevel, p_multiplier: multiplier,
+        p_note_elements: noteCriteria.split('\n').map(v => v.trim()).filter(Boolean),
+        p_expected_updated_at: gradingRevision,
+      });
+      if (saveError) throw saveError;
+      const saved = data as Room;
+      setGradingRevision(saved.updated_at);
+      onRoomPatch?.(saved);
+      setGradingStatus('Grading settings saved. Existing attempts keep their frozen settings.');
+    } catch (saveError) {
+      setGradingStatus(saveError && typeof saveError === 'object' && 'message' in saveError ? String(saveError.message) : 'Grading save failed.');
+    } finally { setGradingSaving(false); }
+  };
+
   const [specialties, setSpecialties] = useState<Specialty[]>([]);
   
   // Form state
@@ -804,6 +836,7 @@ export default function RoomEditor({ room, onSave, onCancel, onRoomPatch }: Room
       );
       if (normalizedLeniencyMultiplier !== 1) {
         emrContextPayloadObject.evaluation = {
+          ...(existingEmrContext.evaluation as Record<string, unknown> ?? {}),
           leniencyMultiplier: normalizedLeniencyMultiplier,
         };
       }
@@ -1538,6 +1571,26 @@ export default function RoomEditor({ room, onSave, onCancel, onRoomPatch }: Room
           />
         </div>
       </div>
+
+      {isSuperAdmin(profile) && room && (
+        <section className="space-y-3 border-t border-gray-200 pt-6" aria-label="Grading settings">
+          <h3 className="font-semibold">Grading settings</h3>
+          <p className="text-sm text-gray-600">Grading only. Does not edit the chart, prompts or case wording. New attempts freeze these settings when created.</p>
+          <label className="block text-sm">Difficulty
+            <select aria-label="Grading difficulty" value={difficultyLevel || ''} onChange={e => setDifficultyLevel(e.target.value ? e.target.value as 'beginner' | 'intermediate' | 'advanced' : null)} className="ml-2 border rounded">
+              <option value="">Not set</option><option value="beginner">Beginner</option><option value="intermediate">Intermediate</option><option value="advanced">Advanced</option>
+            </select>
+          </label>
+          <label className="block text-sm">Multiplier
+            <input aria-label="Grading multiplier" type="number" min="0.75" max="1.5" step="0.01" value={evaluationLeniencyMultiplier} onChange={e => setEvaluationLeniencyMultiplier(e.target.value)} className="ml-2 border rounded" />
+          </label>
+          <label className="block text-sm">Grading-only note criteria (one per line)
+            <textarea aria-label="Grading-only note criteria" rows={4} value={noteCriteria} onChange={e => setNoteCriteria(e.target.value)} className="block w-full border rounded" />
+          </label>
+          <button type="button" disabled={gradingSaving} onClick={() => void saveGradingSettings()} className="rounded bg-blue-600 px-3 py-2 text-white disabled:opacity-50">{gradingSaving ? 'Saving…' : 'Save grading settings'}</button>
+          {gradingStatus && <p role="status" className="text-sm">{gradingStatus}</p>}
+        </section>
+      )}
 
       {/* Advanced settings remain in state and roomData for backwards-compatible persistence,
           but are intentionally not exposed in the editor UI for now. */}
