@@ -1,11 +1,5 @@
-// Per-room evaluation leniency multiplier (set in RoomEditor as
-// emr_context.evaluation.leniencyMultiplier). It scales the positive component scores,
-// the communication efficiency deduction, and the safety deduction, matching the
-// pre-2b2e379 behavior that the evidence-provenance rewrite dropped.
-// Positive scores use Math.round (round-half-up for non-negative values) capped at the
-// component max. Deductions are pulled toward zero by a lenient room (ceil) and pushed
-// away from zero by a strict room (floor). The safety LEVEL label is never changed by
-// the multiplier; only the numeric safety deduction is scaled.
+// Scale earned points only. Preserve both deductions, their evidence and safety level.
+// Round each credited component to its original integer scale before summing.
 import { canonicalizeEvaluation, type EvaluationScoringResponse, type ScoredComponent } from './evaluation-scoring.ts';
 
 export const LENIENCY_MIN = 0.75;
@@ -36,16 +30,6 @@ export const readRoomLeniencyMultiplier = (room: Record<string, unknown>): numbe
 const scalePositive = (score: number | null, max: number, multiplier: number) =>
   score == null ? null : clamp(Math.round(score * multiplier), 0, max);
 
-// A deduction is pulled toward zero by a lenient room (ceil) and pushed away from
-// zero by a strict room (floor), as in the pre-2b2e379 implementation.
-const scaleDeduction = (score: number | null, multiplier: number) => {
-  if (score == null) return null;
-  if (multiplier === 1) return score;
-  const scaled = multiplier > 1 ? Math.ceil(score / multiplier) : Math.floor(score / multiplier);
-  const normalized = clamp(scaled, -2, 0);
-  return Object.is(normalized, -0) ? 0 : normalized;
-};
-
 const withScore = (component: ScoredComponent, score: number | null): ScoredComponent => ({ ...component, score });
 
 // Returns a new canonical evaluation with the room modifier applied. Totals are
@@ -63,17 +47,17 @@ export const applyLeniencyToEvaluation = (
     communication_breakdown: {
       focused_information_gathering: withScore(c.focused_information_gathering, scalePositive(c.focused_information_gathering.score, 2, multiplier)),
       closed_loop_team_communication: withScore(c.closed_loop_team_communication, scalePositive(c.closed_loop_team_communication.score, 3, multiplier)),
-      efficiency_deduction: withScore(c.efficiency_deduction, scaleDeduction(c.efficiency_deduction.score, multiplier)),
+      efficiency_deduction: c.efficiency_deduction,
     },
     mdm_breakdown: {
       orders_monitoring_quality: withScore(m.orders_monitoring_quality, scalePositive(m.orders_monitoring_quality.score, 3, multiplier)),
       clinical_reasoning_documentation: withScore(m.clinical_reasoning_documentation, scalePositive(m.clinical_reasoning_documentation.score, 2, multiplier)),
-      safety_deduction: withScore(m.safety_deduction, scaleDeduction(m.safety_deduction.score, multiplier)),
+      safety_deduction: m.safety_deduction,
     },
     clinical_reasoning_breakdown: {
       orders_monitoring_quality: withScore(m.orders_monitoring_quality, scalePositive(m.orders_monitoring_quality.score, 3, multiplier)),
       clinical_reasoning_documentation: withScore(m.clinical_reasoning_documentation, scalePositive(m.clinical_reasoning_documentation.score, 2, multiplier)),
-      safety_deduction: withScore(m.safety_deduction, scaleDeduction(m.safety_deduction.score, multiplier)),
+      safety_deduction: m.safety_deduction,
     },
   } as Partial<EvaluationScoringResponse>);
 };

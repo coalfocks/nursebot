@@ -1,8 +1,9 @@
+import { EVALUATION_SYSTEM_PROMPT } from './evaluation-prompts';
 import { describe, expect, it } from 'vitest';
 import { assignmentGradingRoom } from './assignment-grading-room';
 import { readRoomLeniencyMultiplier, applyLeniencyToEvaluation } from './feedback-leniency';
 import { resolveCaseEvaluationKey } from './feedback-contract';
-import { canonicalizeEvaluation } from './evaluation-scoring';
+import { canonicalizeEvaluation, safetyConsistencyErrors } from './evaluation-scoring';
 
 describe('frozen grading configuration', () => {
   it.each([['beginner', 1.5], ['intermediate', 1.4], ['advanced', 1.2]])('pins %s at %s after room edits', (difficulty, multiplier) => {
@@ -40,9 +41,20 @@ describe('requested multipliers on a short observable exchange', () => {
     const result = applyLeniencyToEvaluation(raw, multiplier);
     expect(result.communication_breakdown.focused_information_gathering.score).toBe(focused);
     expect(result.communication_breakdown.closed_loop_team_communication.score).toBe(loop);
-    expect(result.clinical_reasoning_breakdown.safety_deduction.score).toBe(-1);
+    expect(result.clinical_reasoning_breakdown.safety_deduction.score).toBe(-2);
+    expect(safetyConsistencyErrors(result)).toEqual([]);
+    expect(result.mdm_score).toBe(focused + loop - 2);
     expect(result.safety_result.level).toBe('critical');
     expect(result.safety_result.evidence_event_ids).toEqual(['learner-1']);
     expect(result.communication_breakdown.efficiency_deduction.score).toBe(0);
+  });
+});
+
+describe('proportionate cross-cover grading', () => {
+  it('allows a one-message plan and concise documentation without waiving urgent follow-up', () => {
+    expect(EVALUATION_SYSTEM_PROMPT).toContain('A single clear reply can earn full communication credit');
+    expect(EVALUATION_SYSTEM_PROMPT).toContain('Do not require narration of chart review');
+    expect(EVALUATION_SYSTEM_PROMPT).toContain('A single sentence can earn full documentation credit');
+    expect(EVALUATION_SYSTEM_PROMPT).toContain('Preserve required escalation and time-sensitive follow-up');
   });
 });
