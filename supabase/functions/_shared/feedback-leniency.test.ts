@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { applyLeniencyToEvaluation, normalizeLeniencyMultiplier, readRoomLeniencyMultiplier } from './feedback-leniency';
 import { canonicalizeEvaluation } from './evaluation-scoring';
 
-const base = (overrides: Record<string, any> = {}) => canonicalizeEvaluation({
+const base = (overrides: Record<string, unknown> = {}) => canonicalizeEvaluation({
   communication_breakdown: {
     focused_information_gathering: { score: 1, feedback: 'Some gathering.', evidence_event_ids: ['s-1'] },
     closed_loop_team_communication: { score: 2, feedback: 'Loop initiated.', evidence_event_ids: ['s-2'] },
@@ -15,7 +15,7 @@ const base = (overrides: Record<string, any> = {}) => canonicalizeEvaluation({
   },
   safety_result: { level: 'critical', action: 'Ordered X', rationale: 'Severe risk.', evidence_event_ids: ['o-2'] },
   ...overrides,
-} as any);
+});
 
 describe('room leniency modifier on the scoring path', () => {
   it('leaves scores untouched at the default multiplier of 1', () => {
@@ -24,32 +24,17 @@ describe('room leniency modifier on the scoring path', () => {
     expect(applyLeniencyToEvaluation(evaluation, undefined)).toBe(evaluation);
   });
 
-  it('applies a 1.2 room: softens deductions (including safety) and rounds positives, then recomputes totals', () => {
-    const result = applyLeniencyToEvaluation(base(), 1.2);
-    // Round-half-up at 1.2 leaves these small positives unchanged (1.2->1, 2.4->2).
-    expect(result.communication_breakdown.focused_information_gathering.score).toBe(1);
-    expect(result.communication_breakdown.closed_loop_team_communication.score).toBe(2);
-    expect(result.mdm_breakdown.orders_monitoring_quality.score).toBe(2);
-    expect(result.mdm_breakdown.clinical_reasoning_documentation.score).toBe(1);
-    // Deductions are pulled toward zero: ceil(-1/1.2)=0, ceil(-2/1.2)=-1 (safety included).
-    expect(result.communication_breakdown.efficiency_deduction.score).toBe(0);
-    expect(result.mdm_breakdown.safety_deduction.score).toBe(-1);
-    expect(result.communication_score).toBe(3);
-    expect(result.mdm_score).toBe(2);
-  });
-
-  it('keeps the safety level label while scaling its numeric deduction', () => {
-    const result = applyLeniencyToEvaluation(base(), 1.5);
-    expect(result.safety_result.level).toBe('critical');
-    expect(result.mdm_breakdown.safety_deduction.score).toBe(-1);
-    expect(result.clinical_reasoning_score).toBe(result.mdm_score);
-  });
-
-  it('scales a strict 0.8 room in the other direction', () => {
-    const result = applyLeniencyToEvaluation(base(), 0.8);
-    // floor(-1/0.8) = -2 for the efficiency deduction; 1*0.8 rounds to 1.
-    expect(result.communication_breakdown.efficiency_deduction.score).toBe(-2);
-    expect(result.communication_breakdown.focused_information_gathering.score).toBe(1);
+  it.each([
+    [0.8, 2, 1], [1.2, 2, 1], [1.4, 3, 2], [1.5, 4, 3],
+  ])('applies %s only to earned components, retaining both deductions', (factor, communication, mdm) => {
+    const input = base();
+    const result = applyLeniencyToEvaluation(input, factor);
+    expect(result.communication_breakdown.efficiency_deduction).toEqual(input.communication_breakdown.efficiency_deduction);
+    expect(result.mdm_breakdown.safety_deduction).toEqual(input.mdm_breakdown.safety_deduction);
+    expect(result.safety_result).toEqual(input.safety_result);
+    expect(result.communication_score).toBe(communication);
+    expect(result.mdm_score).toBe(mdm);
+    expect(result.clinical_reasoning_score).toBe(mdm);
   });
 
   it('keeps unassessable components null and their totals null', () => {
@@ -112,7 +97,7 @@ describe('1.2 room score mapping across components and safety levels', () => {
         safety_deduction: component(safety.score),
       },
       safety_result: { level: safety.level, action: null, rationale: null, evidence_event_ids: [] },
-    } as any);
+    });
 
   it.each([
     // [raw positive score, max, expected at 1.2, expected at 1.5]
@@ -138,10 +123,10 @@ describe('1.2 room score mapping across components and safety levels', () => {
   });
 
   it.each([
-    // efficiency deduction raw -> at 1.2 (ceil toward zero)
+    // efficiency deduction unchanged at 1.2
     [0, 0],
-    [-1, 0],
-    [-2, -1],
+    [-1, -1],
+    [-2, -2],
   ])('efficiency deduction %i maps to %i at 1.2', (raw, expected) => {
     const out = applyLeniencyToEvaluation(evaluationWith({ gather: 1, loop: 1, orders: 1, reasoning: 1 }, raw, { level: 'none', score: 0 }), 1.2);
     expect(out.communication_breakdown.efficiency_deduction.score).toBe(expected);
@@ -150,10 +135,10 @@ describe('1.2 room score mapping across components and safety levels', () => {
   it.each([
     // [safety level, raw safety deduction, expected deduction at 1.2, expected level]
     ['none', 0, 0, 'none'],
-    ['concern', -1, 0, 'concern'],
-    ['concern', -2, -1, 'concern'],
-    ['critical', -2, -1, 'critical'],
-    ['critical', -1, 0, 'critical'],
+    ['concern', -1, -1, 'concern'],
+    ['concern', -2, -2, 'concern'],
+    ['critical', -2, -2, 'critical'],
+    ['critical', -1, -1, 'critical'],
     ['not_assessed', null, null, 'not_assessed'],
   ] as const)('safety level %s with deduction %s maps to %s at 1.2 (level kept as %s)', (level, raw, expected, expectedLevel) => {
     const out = applyLeniencyToEvaluation(evaluationWith({ gather: 1, loop: 1, orders: 1, reasoning: 1 }, 0, { level, score: raw }), 1.2);
@@ -161,9 +146,9 @@ describe('1.2 room score mapping across components and safety levels', () => {
     expect(out.safety_result.level).toBe(expectedLevel);
   });
 
-  it('pushes a -1 safety deduction to -2 in a strict 0.8 room (floor)', () => {
+  it('retains the -1 safety deduction even at 0.8', () => {
     const out = applyLeniencyToEvaluation(evaluationWith({ gather: 1, loop: 1, orders: 1, reasoning: 1 }, 0, { level: 'concern', score: -1 }), 0.8);
-    expect(out.mdm_breakdown.safety_deduction.score).toBe(-2);
+    expect(out.mdm_breakdown.safety_deduction.score).toBe(-1);
   });
 });
 
