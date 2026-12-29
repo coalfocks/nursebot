@@ -131,3 +131,24 @@ describe('RoomEditor EMR context control', () => {
     await waitFor(() => expect(screen.getByTestId('nurse-prompt-status').textContent).toMatch(/Nurse prompt saved/));
   });
 });
+
+
+describe('RoomEditor narrow grading save', () => {
+  it('saves only grading through the dedicated RPC, without a full room update', async () => {
+    updateRoom.mockReset();
+    rpc.mockReset();
+    rpc.mockResolvedValue({ data: { id: 204, updated_at: '2026-12-29T00:00:00Z' }, error: null });
+    const onSave = vi.fn();
+    render(<RoomEditor room={room} onSave={onSave} onCancel={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Grading difficulty'), { target: { value: 'beginner' } });
+    fireEvent.change(screen.getByLabelText('Grading multiplier'), { target: { value: '1.5' } });
+    fireEvent.change(screen.getByLabelText('Grading-only note criteria'), { target: { value: 'One criterion\nSecond criterion' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save grading settings' }));
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith('save_room_grading_settings', {
+      p_room_id: 204, p_difficulty: 'beginner', p_multiplier: 1.5,
+      p_note_elements: ['One criterion', 'Second criterion'], p_expected_updated_at: null,
+    }));
+    expect(updateRoom).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+});

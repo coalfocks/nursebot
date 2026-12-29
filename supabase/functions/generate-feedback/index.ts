@@ -1,3 +1,4 @@
+import { assignmentGradingRoom } from '../_shared/assignment-grading-room.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.38.4';
 import { OpenAI } from 'https://deno.land/x/openai@v4.68.1/mod.ts';
 import { ALTHEA_SCORING_PROMPT_VERSION, EVALUATION_SYSTEM_PROMPT } from '../_shared/evaluation-prompts.ts';
@@ -136,7 +137,7 @@ Deno.serve(async (req) => {
         const started = await commitFeedback(client, assignment.id, 'pending', null, {});
         if (!started.committed) return declinedCommit(started);
       }
-      const room = (assignment.room ?? {}) as Record<string, unknown>;
+      const room = assignmentGradingRoom((assignment.room ?? {}) as Record<string, unknown>, assignment.scenario_baseline);
       const { data: canonicalManifest, error: manifestError } = await client.rpc('get_assignment_event_manifest', { p_assignment_id: assignmentId });
       if (manifestError) throw manifestError;
       const { events, scoringBoundary } = verifiedFeedbackTimeline(canonicalManifest, assignment.id);
