@@ -82,8 +82,8 @@ Legend:
   - Needs clarification: define unlock behavior and where progress note is stored (clinical_notes vs assignment field).
 - Progress Note entry in-platform.
   - Needs clarification: confirm note schema, required fields, and when to prompt.
-- Qualtrics link after note submission.
-  - Needs clarification: confirm storage for survey URLs and desired modal layout.
+- Keep learners in the completed case while feedback loads. Saving a progress note never opens a survey.
+- The program team sends the final survey separately after the course.
 
 ## 10. Completed Chats Page
 - Remove Professionalism tab.

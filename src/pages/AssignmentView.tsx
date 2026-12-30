@@ -307,6 +307,12 @@ function AttemptView({ assignmentId, ownerId }: { assignmentId: string; ownerId:
               scenarioBaseline={assignment.scenario_baseline}
               assignmentStatus={assignment.status ?? undefined}
               onOpenConsult={() => setConsultantOpen(true)}
+              onCompletionSaved={() => {
+                // Keep the review available even if realtime or the first read fails.
+                setAssignment(prev => prev && prev.status !== 'completed'
+                  ? { ...prev, status: 'completed' } : prev);
+                void fetchAssignment();
+              }}
               onPatientLoaded={setCasePatient}
             />
           </div>

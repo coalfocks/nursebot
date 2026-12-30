@@ -12,6 +12,7 @@ const { writes, dbState, invoke } = vi.hoisted(() => ({
     noPatient: false,
     transcriptReads: 0,
     configReads: 0,
+    failCompletion: false,
     failTranscript: false,
     holdTranscript: false,
     resumeTranscript: undefined as undefined | (() => void),
@@ -34,11 +35,13 @@ vi.mock('../lib/supabase', () => {
   };
   const builder = (table: string) => {
     let single = false;
+    let completing = false;
     const api: Record<string, unknown> = {};
     const chain = () => api;
     for (const method of ['select', 'eq', 'order', 'is', 'in', 'limit', 'neq', 'gte', 'lte']) api[method] = chain;
     for (const op of ['update', 'insert', 'upsert', 'delete']) {
-      api[op] = () => {
+      api[op] = (values?: { status?: string }) => {
+        completing = table === 'student_room_assignments' && op === 'update' && values?.status === 'completed';
         writes.push({ table, op });
         return api;
       };
@@ -46,6 +49,7 @@ vi.mock('../lib/supabase', () => {
     api.single = () => { single = true; return api; };
     api.maybeSingle = api.single;
     api.then = (resolve: (value: unknown) => void) => {
+      if (completing && dbState.failCompletion) return resolve({ data: null, error: { code: 'offline' } });
       if (table === 'chat_messages') {
         dbState.nurseReads++;
         if (dbState.nurseRead === 'error') return resolve({ data: null, error: { code: 'offline' } });
@@ -109,6 +113,7 @@ const renderChat = (props: Partial<React.ComponentProps<typeof ChatInterface>> =
   );
 
 beforeEach(() => {
+  dbState.failCompletion = false;
   dbState.empty = false;
   dbState.nurseRead = 'ready';
   dbState.nurseReads = 0;
@@ -205,6 +210,51 @@ describe('ChatInterface workspace layout', () => {
     expect(writes.filter((write) => write.table === 'student_room_assignments')).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: 'Back to case' }));
     expect(screen.queryByText('Finish this case?')).toBeNull();
+  });
+
+  it('finishes in the current case without opening a survey or waiting for the evaluator', async () => {
+    const onCompletionSaved = vi.fn();
+    renderChat({ onCompletionSaved });
+    await screen.findByText('What are the vitals?');
+    const marker = { id: 'm3', assignment_id: 'a-1', role: 'assistant', content: '<completed>', created_at: new Date().toISOString() };
+    const response = { data: { message: 'ok', chatMessage: marker }, error: null };
+    invoke.mockResolvedValueOnce(response).mockImplementationOnce(() => new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: 'Complete' }));
+    fireEvent.change(screen.getByPlaceholderText('Write your progress note...'), { target: { value: 'Saved assessment' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Complete case' }));
+    await waitFor(() => expect(screen.queryByText('Finish this case?')).toBeNull());
+    expect(document.querySelector('iframe')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Complete' })).toBeDisabled();
+    expect(screen.getByRole('textbox', { name: 'Message the nurse' })).toBeDisabled();
+    expect(onCompletionSaved).toHaveBeenCalledTimes(1);
+    expect(invoke.mock.calls.map(([name]) => name)).toEqual(['chat', 'generate-feedback']);
+    expect(writes.filter(w => w.table === 'student_room_assignments')).toHaveLength(1);
+  });
+
+  it('keeps a failed submission editable without starting feedback or switching to review', async () => {
+    dbState.failCompletion = true;
+    const onCompletionSaved = vi.fn();
+    const alert = vi.fn();
+    vi.stubGlobal('alert', alert);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      renderChat({ onCompletionSaved });
+      await screen.findByText('What are the vitals?');
+      fireEvent.click(screen.getByRole('button', { name: 'Complete' }));
+      const note = screen.getByPlaceholderText('Write your progress note...');
+      fireEvent.change(note, { target: { value: 'Unsaved assessment' } });
+      const save = screen.getByRole('button', { name: 'Complete case' });
+      fireEvent.click(save);
+      await waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
+      expect(note).toHaveValue('Unsaved assessment');
+      expect(save).toBeEnabled();
+      expect(onCompletionSaved).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalled();
+      expect(document.querySelector('iframe')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      error.mockRestore();
+    }
   });
 
   it('disables the composer and Complete once the case is completed', async () => {

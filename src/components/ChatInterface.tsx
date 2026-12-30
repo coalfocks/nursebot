@@ -151,6 +151,8 @@ interface ChatInterfaceProps {
   assignmentStatus?: string;
   /** Opens the consultant portal; rendered in the grouped case action bar. */
   onOpenConsult?: () => void;
+  /** Refresh the current attempt after the completion write succeeds. */
+  onCompletionSaved?: () => void;
   /** Receives the EMR patient this component already loads, for the case banner. */
   onPatientLoaded?: (patient: Patient | null) => void;
 }
@@ -160,7 +162,7 @@ export function ChatInterface(props: ChatInterfaceProps) {
   return <AssignmentChat key={props.assignmentId} {...props} />;
 }
 
-function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, assignmentStatus, onOpenConsult, onPatientLoaded }: ChatInterfaceProps) {
+function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, assignmentStatus, onOpenConsult, onCompletionSaved, onPatientLoaded }: ChatInterfaceProps) {
   const navigate = useNavigate();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [nurseHistory, setNurseHistory] = useState<'loading' | 'ready' | 'failed'>('loading');
@@ -211,8 +213,6 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
   const pendingQuestion = useRef<{ question: string; id: string } | null>(null);
   const sendingQuestion = useRef(false);
 
-  const [showQualtrics, setShowQualtrics] = useState(false);
-  const [refreshAfterQualtrics, setRefreshAfterQualtrics] = useState(false);
   const [progressNoteDraft, setProgressNoteDraft] = useState('');
   const [isSavingProgressNote, setIsSavingProgressNote] = useState(false);
   const [completionHintViews, setCompletionHintViews] = useState<CompletionHintViews>({});
@@ -836,8 +836,7 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
 
       setShowCompletionConfirm(false);
       setProgressNoteDraft('');
-      setRefreshAfterQualtrics(true);
-      setShowQualtrics(true);
+      onCompletionSaved?.();
     } catch (error) {
       console.error('Error completing assignment:', error);
       alert('Error completing assignment. Please try again.');
@@ -1332,36 +1331,6 @@ function AssignmentChat({ assignmentId, roomNumber, roomId, scenarioBaseline, as
               >
                 Back to case
               </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showQualtrics && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-lg shadow-xl w-full max-w-4xl overflow-hidden">
-            <div className="flex items-center justify-between border-b border-gray-200 px-4 py-3">
-              <h3 className="text-base font-semibold">Case Reflection</h3>
-              <button
-                className="inline-flex items-center justify-center rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50"
-                onClick={() => {
-                  setShowQualtrics(false);
-                  if (refreshAfterQualtrics) {
-                    setRefreshAfterQualtrics(false);
-                    navigate(0);
-                  }
-                }}
-              >
-                Close
-              </button>
-            </div>
-            <div className="h-[75vh] w-full">
-              <iframe
-                title="Case Reflection Survey"
-                src="https://blueq.co1.qualtrics.com/jfe/form/SV_7VZqjp5mYkwvJm6"
-                className="h-full w-full"
-                allow="fullscreen"
-              />
             </div>
           </div>
         </div>
