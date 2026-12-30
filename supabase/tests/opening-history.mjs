@@ -27,6 +27,7 @@ alter table medical_orders add column override_scope text default 'room';
 alter table imaging_studies add column order_name text, add column study_type text default 'Ultrasound';
 set qa.admin='yes';`);
 await pg.exec(fs.readFileSync(new URL('../migrations/20261222030000_opening_chart_history.sql',import.meta.url),'utf8'));
+await pg.exec(fs.readFileSync(new URL('../migrations/20261222141617_chest_imaging_order_gate.sql',import.meta.url),'utf8'));
 const call=(room,a=null,v=null,c=null,patient=p,visible=null)=>pg.query('select emr_opening_history_for_case($1,$2,$3,$4,$5,$6) result',[room,patient,a,v,c&&JSON.stringify(c),visible]).then(x=>x.rows[0].result);
 const content={reports:[{title:'XR',report:'Normal study',modality:'X-ray',minutes:300}],timing:{[id(10)]:360}};
 assert.equal((await call(58,null,0,content)).revision,1);
@@ -69,5 +70,31 @@ assert.equal((await call(58)).revision,1);
 await assert.rejects(call(58,null,1,content),/forbidden/);
 await pg.exec(`reset role;update profiles set school_id='${id(14)}';set role authenticated;`);
 await assert.rejects(call(58),/forbidden/);
-await pg.close();
+
 console.log("Passed synthetic SQL reads, writes, study validation, stage isolation, concurrency, school scoping and attempt cutoffs");
+
+// Both the direct RPC and client gate must demand chest anatomy, not modality alone.
+await pg.exec(`reset role;delete from profiles;set qa.admin='yes';update imaging_studies set order_name='Portable AP chest — line position',study_type='X-ray' where id='${id(10)}';
+update medical_orders set order_name='X-ray',instructions='Left wrist pain' where category='Imaging';`);
+await pg.exec("set qa.admin='no'");
+assert.deepEqual((await call(58,id(12),null,null,p,[id(10)])).timing,{});
+await pg.exec(`update medical_orders set instructions='Portable AP chest radiograph after central line placement' where category='Imaging'`);
+assert.equal((await call(58,id(12),null,null,p,[id(10)])).timing[id(10)],360);
+await pg.exec(`update medical_orders set order_name='Left femur X-ray' where category='Imaging'`);
+assert.deepEqual((await call(58,id(12),null,null,p,[id(10)])).timing,{});
+for (const [instructions, match] of [
+  ['Left wrist for pain after fall. No chest pain.', false],
+  ['Right ankle radiograph after fall. Chest exam normal.', false],
+  ['Wrist pain. CXR negative yesterday.', false],
+  ['No CXR indicated', false],
+  ['Location: chest', true],
+  ['Please obtain a CXR', true],
+  ['STAT portable AP chest', true],
+]) {
+  await pg.query("update medical_orders set order_name='X-ray',instructions=$1 where category='Imaging'", [instructions]);
+  const timing = (await call(58,id(12),null,null,p,[id(10)])).timing;
+  assert.deepEqual(timing, match ? { [id(10)]: 360 } : {}, instructions);
+}
+console.log('Chest anatomy direct-RPC gate passed');
+
+await pg.close();

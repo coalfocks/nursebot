@@ -1205,6 +1205,14 @@ export default function EmrDashboard() {
     void runVitalsWrite(draft, draft.pending, 'save', signal); // same request key: cannot duplicate
   };
 
+  // Keep only an already-visited Orders panel alive across tab changes.
+  // Its write gate still invalidates account/chart/attempt/access changes.
+  const ordersPanelKey = JSON.stringify([user?.id, selectedPatient?.id, effectiveAssignmentId]);
+  const [visitedOrdersKey, setVisitedOrdersKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (activeTab === 'orders') setVisitedOrdersKey(ordersPanelKey);
+  }, [activeTab, ordersPanelKey]);
+
   const fitMonitor = !showAdminLayout && activeTab === 'monitoring' && monitoringTab;
   const content = selectedPatient ? (
     <div className={fitMonitor ? 'medical-grid [&>.main-content]:flex [&>.main-content]:min-w-0 [&>.main-content]:flex-col' : 'medical-grid'} style={{ minHeight: showAdminLayout ? 'calc(100vh - 64px)' : undefined }}>
@@ -1961,7 +1969,7 @@ export default function EmrDashboard() {
               />
             </TabsContent>
 
-            <TabsContent value="orders">
+            <TabsContent value="orders" forceMount={activeTab === 'orders' || visitedOrdersKey === ordersPanelKey ? true : undefined}>
               <OrdersManagement
                 attemptStartedAt={noteClock}
                 patient={selectedPatient}

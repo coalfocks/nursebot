@@ -1,3 +1,4 @@
+import { imagingOrderMatchesStudy } from './imagingOrderMatch';
 import { openingHistory, inductionOrder, applyStop } from './openingHistory';
 import { admissionSeries } from './admissionSeries';
 import { dayOneView } from './dayOne';
@@ -277,18 +278,6 @@ const getOpeningLabHistory = async (patientId: string, roomId?: number | null, a
   const history = readOpeningLabHistory(response.data, patientId);
   if (!history) throw new Error('Could not verify opening lab history.');
   return history;
-};
-
-const imagingOrderMatchesStudy = (orderName: string, studyName: string) => {
-  const order = orderName.trim().toLowerCase();
-  const study = studyName.trim().toLowerCase();
-  if (!order || !study) return false;
-  if (order === study || order.includes(study) || study.includes(order)) return true;
-
-  const modality = ['mri', 'ct', 'ultrasound', 'echocardiogram', 'echo', 'x-ray', 'xray'].find(
-    (term) => order.includes(term) && study.includes(term),
-  );
-  return Boolean(modality);
 };
 
 // The stage sequence of a room (this room, then the room it continues from, ...). `issue` says when the walk could not be
@@ -2303,8 +2292,9 @@ export const emrApi = {
     patientId: string,
     assignmentId?: string,
     roomId?: number | null,
+    strict = false,
   ): Promise<ImagingStudy[]> {
-    const targetRooms = await getRoomLineage(roomId);
+    const targetRooms = await getRoomLineage(roomId, strict);
     const [{ data, error }, placedOrdersResult] = await Promise.all([
       supabase
         .from('imaging_studies')
@@ -2315,7 +2305,7 @@ export const emrApi = {
       assignmentId
         ? supabase
             .from('medical_orders')
-            .select('order_name, assignment_id, room_id, override_scope, status')
+            .select('order_name, instructions, assignment_id, room_id, override_scope, status')
             .eq('patient_id', patientId)
             .eq('category', 'Imaging')
             .is('deleted_at', null)
@@ -2324,10 +2314,12 @@ export const emrApi = {
 
     if (error) {
       console.error('Error fetching imaging studies', error);
+      if (strict) throw new Error('Imaging study read unavailable.');
       return [];
     }
     if (placedOrdersResult.error) {
       console.error('Error fetching imaging orders for result gating', placedOrdersResult.error);
+      if (strict) throw new Error('Imaging order gate unavailable.');
       return [];
     }
 
@@ -2341,7 +2333,7 @@ export const emrApi = {
           assignmentId,
         ),
       )
-      .map((order) => order.order_name);
+      .map((order) => ({ name: order.order_name, instructions: order.instructions }));
 
     return (data ?? [])
       .map((row) => mapImagingStudy(row, patientId))
@@ -2357,8 +2349,8 @@ export const emrApi = {
       .filter((study) =>
         !assignmentId ||
         (study.overrideScope === 'assignment' && study.assignmentId === assignmentId) ||
-        placedOrderNames.some((orderName) =>
-          imagingOrderMatchesStudy(orderName, study.orderName ?? study.studyType),
+        placedOrderNames.some((order) =>
+          imagingOrderMatchesStudy(order.name, study.orderName ?? study.studyType, order.instructions ?? ''),
         ),
       );
   },

@@ -462,3 +462,13 @@ it('waits for the first assignment check before reporting a genuinely missing me
   await act(async()=>pending.resolve(ctx('completed')));
   expect(await screen.findByText(/no immutable MAR snapshot/)).toBeInTheDocument();
 });
+
+it('keeps a visited Orders writer mounted when switching tabs and returning', async () => {
+  await settled();
+  const original = last()?.mountId;
+  fireEvent.mouseDown(screen.getByRole('tab', {name:'Labs'}), {button:0});
+  await waitFor(() => expect(screen.getByRole('tab', {name:'Labs'})).toHaveAttribute('data-state','active'));
+  fireEvent.mouseDown(screen.getByRole('tab', {name:'Orders'}), {button:0});
+  await waitFor(() => expect(screen.getByRole('tab', {name:'Orders'})).toHaveAttribute('data-state','active'));
+  expect(last()?.mountId).toBe(original);
+});
