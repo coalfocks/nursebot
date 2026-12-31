@@ -1,3 +1,4 @@
+import { consultantOrderContext } from './order-context.ts';
 import { consultantHistory } from './context.ts';
 import { CONSULTANT_RESPONSE_CONTRACT, ConsultantResponseUnavailable, generateConsultantReply } from './response.ts';
 import { CONSULTANT_DIRECTORY_BY_ID } from '../_shared/consultant-directory.ts';
@@ -92,10 +93,9 @@ Deno.serve(async (req) => {
       messages: [
         { role: 'system', content: behavior },
         { role: 'system', content: CONSULTANT_RESPONSE_CONTRACT },
-        { role: 'system', content: `Trusted application state (not clinical findings): ${JSON.stringify({
-          routing: { serviceId, serviceLabel: service.label, audience },
-          linkedConsultOrder: priorOrder?.consult_order_id ? { exists: true, id: priorOrder.consult_order_id } : { exists: false },
-        })}` },
+        { role: 'system', content: consultantOrderContext({
+          assignmentId: payload.assignmentId, serviceId, serviceLabel: service.label, audience,
+        }, priorOrder?.consult_order_id) },
         ...consultantHistory(thread ?? []),
         { role: 'user', content: JSON.stringify({ routing: { serviceId, serviceLabel: service.label, audience }, message }) },
       ],
