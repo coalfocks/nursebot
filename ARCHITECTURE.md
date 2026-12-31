@@ -64,6 +64,15 @@
 - Context sent to AI includes patient info, room/assignment ids, clinical notes, vitals, prior labs, current orders, and room metadata (emr_context, nurse_context, expected diagnosis/treatment, goals, difficulty, objective, progress note, completion hint).
 - Room creation seeds initial labs; vitals seeding is still manual (via baseline edits/AI). If you need initial vitals at room creation, add an insert into `vital_signs` using `emr_context.initial_vitals`.
 
+## Post-case teaching
+
+Migration `20261229163500` creates an empty private catalog and a table for assignment copies. No case text ships with the migration. Only the database owner should load separately reviewed releases. Keep the schema outside the exposed API schemas. Never put teaching copy into room goals, scenario snapshots or grading inputs.
+
+- Each release identifies one room, its owning school and patient, the assignment version, and one manual or automatic medication record (MAR) source and content hash. Compute the room fingerprint in PostgreSQL using `encode(sha256(convert_to((to_jsonb(room) - 'updated_at')::text, 'UTF8')), 'hex')` in the same time zone used for assignment creation. Independently verify linked chart data before release. The room hash covers only fields in the room snapshot.
+- On a new insert in the `assigned` state, the trigger copies the title and paragraphs only for an eligible learner, a matching room snapshot and exactly one matching MAR snapshot. Existing assignments are never backfilled. Changes to the catalog affect only later inserts. A missing or ambiguous snapshot leaves the assignment without this extra text.
+- On a completed review, the screen and print sheet use `get_completed_assignment_teaching` to read the assignment copy. The RPC requires the same learner and school, a saved review or score component, and no technical or no-activity exclusion. Older reviews and failed lookups retain their saved goals. The feature never recalculates a score.
+- Run `supabase/tests/assigned_teaching.integration.sql` in a fresh disposable cluster only. The test creates roles and commits migrations. The rollback in `supabase/rollbacks/20261229163500_assigned_teaching_rollback.sql` removes the trigger and read path while keeping both private tables. Re-enable by restoring only the functions, grants and trigger.
+
 ## Commands
 - Dev: `npm run dev`
 - Lint: `npm run lint`
