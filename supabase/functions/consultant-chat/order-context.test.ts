@@ -24,3 +24,10 @@ Deno.test('follow-up confirms only supplied scoped link, not another attempt or 
   assertEquals(b.includes('attempt-a'), false);
   assertEquals(b.includes('adult-cardiology'), false);
 });
+
+Deno.test('unasked workflow and internal scope wording are explicitly forbidden', () => {
+  const context = consultantOrderContext({ assignmentId: 'attempt-a', serviceId: 'adult-cardiology', serviceLabel: 'Cardiology', audience: 'adult' });
+  assertStringIncludes(context, 'omit ALL order-status and portal-workflow commentary');
+  assertStringIncludes(context, 'Never expose internal scope wording');
+  assertStringIncludes(context, 'Only within that direct-question branch');
+});
