@@ -1,5 +1,5 @@
 import { consultantHistory } from './context.ts';
-import { ConsultantResponseUnavailable, generateConsultantReply } from './response.ts';
+import { CONSULTANT_RESPONSE_CONTRACT, ConsultantResponseUnavailable, generateConsultantReply } from './response.ts';
 import { CONSULTANT_DIRECTORY_BY_ID } from '../_shared/consultant-directory.ts';
 import { OpenAI } from 'https://deno.land/x/openai@v4.68.1/mod.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
@@ -91,6 +91,7 @@ Deno.serve(async (req) => {
       model: getOpenAIModel('chat'), max_completion_tokens: maxCompletionTokens, response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: behavior },
+        { role: 'system', content: CONSULTANT_RESPONSE_CONTRACT },
         { role: 'system', content: `Trusted application state (not clinical findings): ${JSON.stringify({
           routing: { serviceId, serviceLabel: service.label, audience },
           linkedConsultOrder: priorOrder?.consult_order_id ? { exists: true, id: priorOrder.consult_order_id } : { exists: false },
@@ -135,6 +136,6 @@ Deno.serve(async (req) => {
       if (createdOrderId) await admin.from('medical_orders').delete().eq('id', createdOrderId);
       await admin.from('consultant_requests').update({ status: 'failed' }).eq('id', createdRequestId);
     }
-    return json({ error: error instanceof Error ? error.message : 'Consultant response failed', ...(error instanceof ConsultantResponseUnavailable ? { code: 'CONSULTANT_RESPONSE_UNAVAILABLE', retryable: true } : {}) }, error instanceof ConsultantResponseUnavailable ? 502 : 500);
+    return json({ error: error instanceof ConsultantResponseUnavailable ? error.message : 'The consultant is temporarily unavailable. Please try sending again.', ...(error instanceof ConsultantResponseUnavailable ? { code: 'CONSULTANT_RESPONSE_UNAVAILABLE', retryable: true } : {}) }, error instanceof ConsultantResponseUnavailable ? 502 : 500);
   }
 });
