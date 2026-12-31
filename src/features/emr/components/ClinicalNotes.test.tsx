@@ -2,6 +2,7 @@ import { OpeningHistoryAndPhysicalEditor } from './OpeningHistoryAndPhysicalEdit
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ClinicalNote, Patient } from '../lib/types';
+import { emrApi } from '../lib/api';
 import { parseHistory } from '../lib/chartHistory';
 import { ClinicalNotes } from './ClinicalNotes';
 
@@ -11,6 +12,11 @@ const { listChartNotes, saveRoomOpeningNurseNote, publishOpeningHistoryAndPhysic
   auth: { profile: { role: 'student' } },
 }));
 vi.mock('../../../stores/authStore', () => ({ useAuthStore: () => auth }));
+
+vi.mock('../lib/aiNotes', () => ({
+  generateClinicalNote: async () => 'Initial progress entry',
+  formatNoteForDisplay: (text: string) => text,
+}));
 
 vi.mock('../lib/api', () => ({
   emrApi: {
@@ -86,6 +92,33 @@ describe('ClinicalNotes patient request identity', () => {
     expect(listChartNotes).toHaveBeenNthCalledWith(1, 'A', undefined, null, true, expect.any(Function));
     expect(listChartNotes).toHaveBeenNthCalledWith(2, 'B', undefined, null, true, expect.any(Function));
   });
+});
+
+it('keeps progress note creation and edits in the chart without the retired survey', async () => {
+  const previousRole = auth.profile.role;
+  auth.profile.role = 'super_admin';
+  try {
+    listChartNotes.mockResolvedValueOnce([]);
+    const saved = { ...note('A'), assignmentId: 'a-1', content: 'Initial progress entry' };
+    vi.mocked(emrApi.addClinicalNote).mockResolvedValueOnce(saved);
+    vi.mocked(emrApi.updateClinicalNote).mockResolvedValueOnce({ ...saved, content: 'Edited progress entry' });
+    render(<ClinicalNotes patient={patient('A')} assignmentId="a-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate AI Note' }));
+    fireEvent.change(screen.getByPlaceholderText(/Describe the case/), { target: { value: 'Example' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Progress Note' }));
+    const edit = await screen.findByRole('button', { name: 'Edit' });
+    expect(screen.getByText('Initial progress entry')).toBeVisible();
+    expect(document.querySelector('iframe')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Test Qualtrics/i })).toBeNull();
+    fireEvent.click(edit);
+    fireEvent.change(screen.getByLabelText('Content'), { target: { value: 'Edited progress entry' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('button', { name: 'Edit' });
+    expect(screen.getByText('Edited progress entry')).toBeVisible();
+    expect(document.querySelector('iframe')).toBeNull();
+  } finally {
+    auth.profile.role = previousRole;
+  }
 });
 
 const openEditor = async () => {

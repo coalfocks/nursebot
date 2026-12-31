@@ -28,7 +28,8 @@ vi.mock('../lib/supabase', () => {
 const stableAuth = { user: { id: 'u1' } };
 vi.mock('../stores/authStore', () => ({ useAuthStore: () => stableAuth }));
 vi.mock('../components/Navbar', () => ({ default: () => null }));
-vi.mock('../components/ChatInterface', () => ({ ChatInterface: () => <div data-testid="chat" /> }));
+vi.mock('../components/ChatInterface', () => ({ ChatInterface: ({ onCompletionSaved }: { onCompletionSaved: () => void }) =>
+  <button data-testid="chat" onClick={onCompletionSaved}>Finish saving</button> }));
 vi.mock('../components/ConsultantPortal', () => ({ ConsultantPortal: () => null }));
 vi.mock('../components/CasePatientBanner', () => ({ CasePatientBanner: ({ statusBadge, caseContext }: { statusBadge?: unknown; caseContext?: string }) => <div data-testid="status-badge" data-context={caseContext}>{statusBadge as never}</div> }));
 vi.mock('../lib/roomHelpers', () => ({ fetchSpecialtiesForRoom: async () => [{ name: 'Pediatrics' }] }));
@@ -44,6 +45,21 @@ const setVisibility = (state: 'visible' | 'hidden') => { Object.defineProperty(d
 describe('AssignmentView: missed realtime update while feedback is generating', () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-12T10:00:00Z')); calls.length = 0; channelHandlers = []; ownRow = base(); setVisibility('visible'); vi.spyOn(console, 'log').mockImplementation(() => {}); });
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it('shows the completed case and saved feedback without a realtime event or page reload', async () => {
+    ownRow = { ...base(), status: 'in_progress', feedback_status: null };
+    await mount();
+    expect(screen.queryByRole('complementary', { name: 'Case feedback' })).toBeNull();
+    ownRow = { ...base(), feedback_status: 'pending' };
+    await act(async () => screen.getByRole('button', { name: 'Finish saving' }).click());
+    expect(screen.getByTestId('status-badge')).toHaveTextContent('Completed');
+    expect(screen.getByText('Generating feedback...')).toBeVisible();
+    ownRow = { ...base(), feedback_status: 'completed', communication_score: 78, mdm_score: 82,
+      updated_at: '2026-12-12T10:00:02Z' };
+    await advance(3100);
+    expect(screen.getByText('Feedback ready')).toBeVisible();
+    expect(writes()).toEqual([]);
+  });
 
   it('checks an opener-only failed attempt without regenerating feedback or assigning a grade', async () => {
     ownRow = { ...base(), feedback_status: 'failed', updated_at: '2026-12-12T10:00:00.312471Z' };

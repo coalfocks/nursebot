@@ -43,7 +43,6 @@ function VisitNotes({ patient, assignmentId, attemptStartedAt, forceBaseline, is
   const { profile } = useAuthStore();
   const canEdit = isSuperAdmin(profile);
   const canWriteNotes = isSuperAdmin(profile);
-  const [showQualtrics, setShowQualtrics] = useState(false);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [nurseNoteDraft, setNurseNoteDraft] = useState('');
   const [openingNoteDraft, setOpeningNoteDraft] = useState<{
@@ -60,7 +59,6 @@ function VisitNotes({ patient, assignmentId, attemptStartedAt, forceBaseline, is
     type: 'Progress',
     content: '',
   });
-  const qualtricsUrl = 'https://blueq.co1.qualtrics.com/jfe/form/SV_7VZqjp5mYkwvJm6';
   const requestIdentity = useRequestIdentity(`${patient.id}:${patient.roomId ?? 'none'}:${assignmentId ?? 'none'}`);
 
   // Check if a note is editable by the current user
@@ -117,9 +115,6 @@ function VisitNotes({ patient, assignmentId, attemptStartedAt, forceBaseline, is
     }
     setNotes((prev) => [saved, ...prev]);
     setShowGenerator(false);
-    if (saved.type === 'Progress' && saved.assignmentId) {
-      setShowQualtrics(true);
-    }
   };
 
   const handleAddNurseNote = async () => {
@@ -303,9 +298,6 @@ function VisitNotes({ patient, assignmentId, attemptStartedAt, forceBaseline, is
       setNoteSaveError('This note changed elsewhere. The newer server version is now shown.');
     } else if (updated) {
       setNotes((prev) => prev.map((note) => (note.id === editingNoteId ? { ...note, ...updated } : note)));
-      if ((updated.type ?? noteDraft.type) === 'Progress' && current?.assignmentId) {
-        setShowQualtrics(true);
-      }
     }
     setEditingNoteId(null);
   };
@@ -535,11 +527,6 @@ function VisitNotes({ patient, assignmentId, attemptStartedAt, forceBaseline, is
               {canCorrect ? (correction ? 'Review corrected nurse note' : 'Correct duplicate nurse note') : 'Opening nurse note'}
             </Button>
           )}
-          {canEdit && (
-            <Button variant="outline" onClick={() => setShowQualtrics(true)}>
-              Test Qualtrics
-            </Button>
-          )}
           {canWriteNotes && (
             <Button disabled={Boolean(openingNoteDraft) || editingOpeningHp} onClick={() => setShowGenerator(!showGenerator)} className="flex items-center gap-2">
               <Plus className="h-4 w-4" />
@@ -715,33 +702,6 @@ function VisitNotes({ patient, assignmentId, attemptStartedAt, forceBaseline, is
           </TabsContent>
         ))}
       </Tabs>
-
-      {showQualtrics && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          onClick={() => setShowQualtrics(false)}
-        >
-          <div
-            className="relative w-full max-w-4xl rounded-lg bg-background shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-border px-4 py-3">
-              <h3 className="text-base font-semibold">Case Reflection</h3>
-              <Button variant="ghost" onClick={() => setShowQualtrics(false)}>
-                Close
-              </Button>
-            </div>
-            <div className="h-[75vh] w-full">
-              <iframe
-                title="Case Reflection Survey"
-                src={qualtricsUrl}
-                className="h-full w-full rounded-b-lg"
-                allow="fullscreen"
-              />
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
