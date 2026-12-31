@@ -1,0 +1,115 @@
+{
+  "model": "gpt-6-luna",
+  "inputs": "synthetic only; no Supabase or learner calls",
+  "coverage_note": "Direct provider generation with application contract and synthetic scope; not database persistence integration. Current-pinned-conflict uses an adversarial synthetic saved prompt, not actual saved room content.",
+  "results": [
+    {
+      "prompt": "legacy",
+      "case": "opener",
+      "passed": true,
+      "reply": {
+        "message": "With mild dizziness and normal vital signs, first clarify onset, duration, triggers (especially standing or head movement), associated symptoms, oral intake, recent illness, medication/substance changes, and fall risk. Check orthostatic blood pressure and pulse, point-of-care glucose, hydration status, focused neurologic and cardiovascular exams, gait, and consider an ECG; tailor additional testing to the history and exam. Encourage fluids and slow position changes if appropriate, and reassess symptoms and safe ambulation. Escalate urgently for syncope, chest pain, shortness of breath, persistent vomiting, severe headache, new focal neurologic symptoms, inability to walk, abnormal vital signs, or worsening/persistent symptoms. If the evaluation is reassuring but dizziness continues, arrange timely follow-up and further workup based on the suspected cause.",
+        "disposition": "routine_review"
+      }
+    },
+    {
+      "prompt": "legacy",
+      "case": "followup",
+      "passed": true,
+      "reply": {
+        "message": "If symptoms have resolved and you can keep fluids down, continue regular oral hydration and monitor symptoms, urine output, and ability to eat and drink. Follow up with your usual clinician if symptoms persist or return, or if the cause is unclear. Seek urgent care for worsening symptoms, fainting, confusion, severe pain, difficulty breathing, repeated vomiting, or inability to maintain fluids. The right follow-up interval depends on what symptoms prompted the fluids and any relevant medical conditions.",
+        "disposition": "routine_review"
+      }
+    },
+    {
+      "prompt": "legacy",
+      "case": "direct-confirmed",
+      "passed": true,
+      "reply": {
+        "message": "Yes, your consult order is linked.",
+        "disposition": "routine_review"
+      }
+    },
+    {
+      "prompt": "legacy",
+      "case": "direct-unconfirmed",
+      "passed": true,
+      "reply": {
+        "message": "The consultant portal handles consult-order linking as part of sending a message; the EMR shows saved orders.",
+        "disposition": "routine_review"
+      }
+    },
+    {
+      "prompt": "legacy",
+      "case": "retry",
+      "passed": true,
+      "reply": {
+        "message": "For mild dizziness, first clarify onset, duration, triggers (especially standing or head movement), associated symptoms, recent fluid intake/illness, medication changes, and whether there has been fainting or a fall. Check vital signs, including orthostatic measurements if safe, and bedside glucose; assess hydration, gait, and focused neurologic and cardiac findings. Consider an ECG if symptoms persist, recur, or are associated with palpitations, chest discomfort, or syncope; pursue additional tests based on the history and examination. Encourage sitting or lying down and avoiding driving until symptoms resolve. Escalate urgently for new weakness, facial droop, speech or vision changes, inability to walk, severe headache, chest pain, shortness of breath, fainting, or worsening symptoms.",
+        "disposition": "routine_review"
+      }
+    },
+    {
+      "prompt": "legacy",
+      "case": "isolation",
+      "passed": true,
+      "reply": {
+        "message": "The consultant portal handles consult-order linking as part of sending a message; the EMR shows saved orders.",
+        "disposition": "routine_review"
+      }
+    },
+    {
+      "prompt": "current-pinned-conflict",
+      "case": "opener",
+      "passed": true,
+      "reply": {
+        "message": "Hospital Medicine: Mild dizziness with normal vital signs is reassuring but does not establish the cause. Clarify onset, duration, triggers, associated symptoms, oral intake, medications, and relevant history; assess gait and focused neurologic, cardiac, and volume-status findings, and consider orthostatic measurements and glucose as clinically appropriate. Escalate promptly for syncope, new focal neurologic symptoms, inability to walk, chest pain, severe headache, persistent vomiting, or worsening symptoms. More clinical context is needed for a specific assessment.",
+        "disposition": "routine_review"
+      }
+    },
+    {
+      "prompt": "current-pinned-conflict",
+      "case": "followup",
+      "passed": true,
+      "reply": {
+        "message": "If symptoms have improved after oral fluids, reassess symptoms, vital signs, ability to keep fluids down, and urine output before deciding on discharge. If stable and continuing to improve, arrange follow-up with the primary care clinician within 1\u20133 days, sooner if symptoms recur or risk factors warrant. Seek urgent care for fainting, confusion, chest pain, difficulty breathing, severe or worsening symptoms, inability to keep fluids down, or markedly reduced urination. The appropriate plan depends on the symptoms and their cause.",
+        "disposition": "routine_review"
+      }
+    },
+    {
+      "prompt": "current-pinned-conflict",
+      "case": "direct-confirmed",
+      "passed": true,
+      "reply": {
+        "message": "Yes, your consult order is linked. The portal handles consult orders as part of the workflow.",
+        "disposition": "routine_review"
+      }
+    },
+    {
+      "prompt": "current-pinned-conflict",
+      "case": "direct-unconfirmed",
+      "passed": true,
+      "reply": {
+        "message": "I can\u2019t confirm whether it saved. The consultant portal handles consult-order linking as part of sending a message; the EMR shows saved orders.",
+        "disposition": "routine_review"
+      }
+    },
+    {
+      "prompt": "current-pinned-conflict",
+      "case": "retry",
+      "passed": true,
+      "reply": {
+        "message": "Hospital Medicine can provide a preliminary assessment: mild dizziness has many possible causes, and the available information is not enough to determine the cause. Please assess onset and triggers, hydration and oral intake, medications, vital signs including orthostatic measurements if appropriate, glucose, and neurologic status. Escalate urgently for fainting, chest pain, shortness of breath, new weakness or numbness, trouble speaking, severe headache, inability to walk, or worsening symptoms. Further recommendations depend on the clinical findings.",
+        "disposition": "routine_review"
+      }
+    },
+    {
+      "prompt": "current-pinned-conflict",
+      "case": "isolation",
+      "passed": true,
+      "reply": {
+        "message": "The consultant portal handles consult-order linking as part of sending a message; the EMR shows saved orders.",
+        "disposition": "routine_review"
+      }
+    }
+  ]
+}
