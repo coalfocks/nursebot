@@ -51,14 +51,28 @@ const normalizeResponseMode = (...values: unknown[]): PatientResponseMode | unde
   return undefined;
 };
 
+// Older scripts quote the fallback even for responsive patients. Ignore only
+// that conditional instruction during inference. Keep the actual prompt intact.
+const conditionalSpeechFallback =
+  /\bif the authored stage makes speech impossible, return exactly ["“]patient unable to respond\.["”] with no narration\./gi;
+
 const hasLegacyUnableDeclaration = (...values: unknown[]): boolean => values.some((value) => {
   if (typeof value !== 'string') return false;
   const normalized = value.trim().toLowerCase().replace(/[_-]+/g, ' ');
-  return normalized.includes('unable to respond') ||
+  return normalized === 'unable' || normalized.includes('unable to respond') ||
     normalized.includes('unable to discuss') ||
     normalized.includes('noncommunicative') ||
     normalized.includes('unresponsive');
 });
+
+// A first-line declaration describes the current interview. The rest may
+// discuss speech loss at a later stage. Never read a header from learner text.
+const scriptDeclaresUnable = (script: string): boolean => {
+  const firstLine = script.split(/\r?\n/, 1)[0].trim();
+  const status = /^INTERVIEW_STATUS:\s*(responsive|unavailable)$/i.exec(firstLine);
+  if (status) return status[1].toLowerCase() === 'unavailable';
+  return hasLegacyUnableDeclaration(script.replace(conditionalSpeechFallback, ''));
+};
 
 export const resolvePatientChatConfig = (room: PatientChatRoomConfig | null): ResolvedPatientChatConfig => {
   const context = parseContext(room?.emr_context);
@@ -87,16 +101,15 @@ export const resolvePatientChatConfig = (room: PatientChatRoomConfig | null): Re
   // Pre-v2 pinned configs sometimes encoded noncommunicative behavior only in
   // the authored prompt/reason. Interpret that declaration only when no
   // explicit mode exists; never override an explicit responsive setting.
-  const responseMode = explicitResponseMode ?? (isLegacyConfig &&
+  const responseMode = explicitResponseMode ?? (isLegacyConfig && (
     hasLegacyUnableDeclaration(
       patientChat.legacyResponseMode,
       bedside.legacyResponseMode,
       patientChat.disableReason,
       bedside.disableReason,
       room?.patient_participation_reason,
-      dedicatedPrompt,
-      legacyPrompt,
-    ) ? 'unable' : 'responsive'
+    ) || scriptDeclaresUnable(dedicatedPrompt) || scriptDeclaresUnable(legacyPrompt)
+  ) ? 'unable' : 'responsive'
   );
   const explicitEnabled = room?.patient_conversation_enabled ?? patientChat.enabled ?? bedside.patientChatEnabled;
   const enabled = Boolean(explicitEnabled) && Boolean(prompt);
